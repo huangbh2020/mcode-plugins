@@ -1,0 +1,61 @@
+{
+  "id": "todos",
+  "version": "2.0.0",
+  "displayName": {
+    "zh": "待办事项",
+    "en": "Todos"
+  },
+  "description": {
+    "zh": "滴答清单风格的待办工作台：支持多级嵌套子任务、大文本 Markdown 全屏读写、图片上传与粘贴灯箱、日期时间与重复排期，适配主编辑区三栏与右侧边栏双形态。",
+    "en": "TickTick-inspired task workbench with nested subtasks, long-form Markdown reader/editor, image attachments & lightbox, date/time scheduling, and dual main-tab/sidebar layouts."
+  },
+  "engines": {
+    "mcode": ">=0.1.0"
+  },
+  "pluginApi": 1,
+  "execution": "sandboxed-ui",
+  "capabilities": [
+    "ui:panel",
+    "workspace:read",
+    "storage:own",
+    "settings:own"
+  ],
+  "panels": [
+    {
+      "id": "todos",
+      "title": {
+        "zh": "待办",
+        "en": "Todos"
+      },
+      "entry": "panel.html",
+      "icon": "icon.svg",
+      "allowMainTab": true,
+      "defaultPlacement": "sidebar"
+    }
+  ],
+  "settings": [
+    {
+      "key": "defaultPriority",
+      "title": {
+        "zh": "新建任务默认优先级",
+        "en": "Default priority for new tasks"
+      },
+      "type": "select",
+      "default": "medium",
+      "options": [
+        { "value": "high", "label": { "zh": "高", "en": "High" } },
+        { "value": "medium", "label": { "zh": "中", "en": "Medium" } },
+        { "value": "low", "label": { "zh": "低", "en": "Low" } }
+      ]
+    },
+    {
+      "key": "showCompleted",
+      "title": {
+        "zh": "默认显示已完成任务",
+        "en": "Show completed tasks by default"
+      },
+      "type": "boolean",
+      "default": true
+    }
+  ]
+}

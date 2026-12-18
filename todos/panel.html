@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh" data-theme="dark" data-layout="sidebar">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Todos</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell" id="appShell">
+      <aside class="nav-col" id="navCol"></aside>
+      <div class="pane-resizer" id="resizerNav" role="separator" aria-orientation="vertical"></div>
+
+      <section class="list-col">
+        <div class="list-header">
+          <div class="list-title-wrap">
+            <button class="view-switcher-btn" id="viewSwitcherBtn" type="button">
+              <h1 class="list-title" id="viewTitle"></h1>
+              <span class="head-count-pill" id="viewCountPill"></span>
+              <svg class="ic-xs sw-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <span class="list-subtitle" id="viewSubtitle"></span>
+          </div>
+          <div class="header-actions">
+            <button class="icon-btn sync-status-btn" id="syncStatusBtn" type="button" data-sync-state="local" hidden style="display: none">
+              <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9z"/></svg>
+              <i class="sync-dot"></i>
+            </button>
+            <button class="icon-btn" id="toggleSearchBtn" type="button">
+              <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+            </button>
+            <button class="icon-btn" id="toggleViewModeBtn" type="button">
+              <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="5" height="16" rx="1.2"/><rect x="10" y="4" width="5" height="11" rx="1.2"/><rect x="17" y="4" width="4" height="14" rx="1.2"/></svg>
+            </button>
+            <button class="icon-btn" id="sortBtn" type="button">
+              <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 15l5 5 5-5"/><path d="M7 9l5-5 5 5"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="sidebar-filter-strip" id="sidebarFilterStrip"></div>
+
+        <div class="search-drawer" id="searchDrawer">
+          <div class="search-inline">
+            <svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+            <input id="searchInput" type="text" />
+            <button class="search-clear" id="searchClearBtn" type="button">Esc</button>
+          </div>
+        </div>
+
+        <div class="composer-area">
+          <div class="quick-add" id="qaBar">
+            <div class="quick-add-top">
+              <span class="qa-plus">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+              </span>
+              <input id="qaTitle" type="text" />
+              <div class="qa-inline-hints">
+                <span class="qa-kbd">↵</span>
+              </div>
+            </div>
+            <div class="quick-add-footer">
+              <div class="quick-tools">
+                <button class="soft-pill" id="qaDateBtn" type="button">
+                  <svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+                  <span></span>
+                </button>
+                <button class="soft-pill" id="qaPriorityBtn" type="button">
+                  <span class="list-dot" id="qaPrioDot"></span>
+                  <span></span>
+                </button>
+                <button class="soft-select-btn" id="qaListBtn" type="button"></button>
+              </div>
+              <button class="btn-primary-sm" id="qaSubmitBtn" type="button"></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="task-scroll" id="taskScroll"></div>
+      </section>
+
+      <div class="pane-resizer" id="resizerDetail" role="separator" aria-orientation="vertical"></div>
+      <aside class="detail-col" id="detailCol"></aside>
+    </div>
+
+    <!-- Date & Time Range Popover -->
+    <div class="popover-backdrop" id="popoverBackdrop"></div>
+    <div class="date-popover" id="datePopover"></div>
+
+    <!-- Custom Mcode-style Select Menu Popover -->
+    <div class="select-backdrop" id="selectBackdrop"></div>
+    <div class="select-popover" id="selectPopover"></div>
+
+    <!-- Fullscreen Large-Text Reader/Editor Modal -->
+    <div class="modal-mask" id="readerModalMask">
+      <div class="reader-modal">
+        <div class="reader-head">
+          <strong
+            id="readerModalTitle"
+            style="font-size: 15px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis"
+          ></strong>
+          <div style="display: flex; align-items: center; gap: 8px">
+            <div class="seg-group" id="readerModeSeg">
+              <button class="seg-btn active" data-rmode="split" id="rmSplitBtn"></button>
+              <button class="seg-btn" data-rmode="preview" id="rmPreviewBtn"></button>
+            </div>
+            <button class="btn-primary-sm" id="readerCloseBtn"></button>
+          </div>
+        </div>
+        <div class="reader-split" id="readerSplit">
+          <div class="reader-pane" id="readerEditPane">
+            <div class="reader-pane-title" id="readerEditLabel"></div>
+            <textarea id="readerTextarea"></textarea>
+          </div>
+          <div class="reader-pane">
+            <div class="reader-pane-title" id="readerPreviewLabel"></div>
+            <div class="notes-preview" id="readerPreview"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Image Lightbox Modal -->
+    <div class="modal-mask" id="lightboxMask">
+      <div class="lightbox-box">
+        <img id="lightboxImg" src="" alt="" />
+        <div class="lightbox-bar">
+          <span id="lightboxCaption"></span>
+          <button id="lbPrev"></button>
+          <button id="lbNext"></button>
+          <button id="lbZoomOut">－</button>
+          <button id="lbZoomIn">＋</button>
+          <button id="lbClose"></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Custom In-Page Confirm Dialog -->
+    <div class="modal-mask" id="confirmMask">
+      <div class="confirm-card">
+        <h3 id="confirmTitle"></h3>
+        <p id="confirmDesc"></p>
+        <div class="confirm-actions">
+          <button class="btn-secondary-sm" id="confirmCancelBtn"></button>
+          <button class="btn-danger-sm" id="confirmOkBtn"></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Cloud Sync Configuration Modal -->
+    <div class="modal-mask" id="syncModalMask">
+      <div class="sync-modal" id="syncModalCard"></div>
+    </div>
+
+    <input type="file" id="hiddenFileInput" accept="image/*" multiple style="display: none" />
+    <div class="toast" id="toast"></div>
+
+    <script type="module" src="./app.ts"></script>
+  </body>
+</html>
