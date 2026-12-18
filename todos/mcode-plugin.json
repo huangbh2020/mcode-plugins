@@ -87,11 +87,20 @@
         "en": "Server IP"
       },
       "description": {
-        "zh": "只需填写服务器 IP（无需填写 http://，默认连接 8787 端口）",
-        "en": "Enter server IP only (no http:// needed, defaults to port 8787)"
+        "zh": "只需填写服务器 IP（无需填写 http://）",
+        "en": "Enter server IP only (no http:// needed)"
       },
       "type": "string",
       "default": ""
+    },
+    {
+      "key": "customServerPort",
+      "title": {
+        "zh": "端口",
+        "en": "Port"
+      },
+      "type": "number",
+      "default": 8787
     },
     {
       "key": "customServerUsername",

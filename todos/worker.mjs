@@ -29,17 +29,27 @@ function directRequest(targetUrl, method, headers, body) {
   return new Promise((resolve, reject) => {
     const u = new URL(targetUrl);
     const mod = u.protocol === "http:" ? http : https;
-    const reqHeaders = { ...headers };
+    const reqHeaders = { Connection: "close", ...headers };
     if (body && !reqHeaders["Content-Length"] && !reqHeaders["content-length"]) {
       reqHeaders["Content-Length"] = String(Buffer.byteLength(body));
     }
     const req = mod.request(
       u,
-      { method, headers: reqHeaders, timeout: REQUEST_TIMEOUT_MS },
+      { method, headers: reqHeaders, agent: false, timeout: REQUEST_TIMEOUT_MS },
       (res) => collectResponse(res, resolve, reject),
     );
-    req.on("error", reject);
-    req.on("timeout", () => req.destroy(new Error("Request timed out")));
+    req.on("error", (err) => {
+      if (err && err.message === "socket hang up") {
+        reject(
+          new Error(
+            `连接被服务器断开 (socket hang up, 目标 ${u.origin})：请确认服务器 ${u.port || (u.protocol === "https:" ? 443 : 80)} 端口已启动同步服务且未被防火墙/HTTPS 拦截`,
+          ),
+        );
+        return;
+      }
+      reject(err);
+    });
+    req.on("timeout", () => req.destroy(new Error(`连接超时 (${u.origin})`)));
     if (body) req.write(body);
     req.end();
   });
@@ -94,7 +104,18 @@ async function readSettings(bridge) {
   return res?.values || {};
 }
 
-function normalizeServerBaseUrl(rawInput) {
+function resolvePortNumber(rawPort) {
+  if (rawPort === undefined || rawPort === null || String(rawPort).trim() === "") {
+    return DEFAULT_SYNC_PORT;
+  }
+  const n = Number(rawPort);
+  if (!Number.isInteger(n) || n < 1 || n > 65535) {
+    throw new Error("端口号无效（需为 1-65535 的整数）");
+  }
+  return n;
+}
+
+function normalizeServerBaseUrl(rawInput, rawPort) {
   const raw = String(rawInput || "").trim().replace(/\/+$/, "");
   if (!raw) throw new Error("请先填写服务器 IP");
 
@@ -118,14 +139,27 @@ function normalizeServerBaseUrl(rawInput) {
   if (!parsed.hostname) {
     throw new Error("服务器 IP 格式无效");
   }
+
+  const targetPort = resolvePortNumber(rawPort);
   if (!hasScheme && !parsed.port) {
-    parsed.port = String(DEFAULT_SYNC_PORT);
+    if (targetPort === 443) {
+      parsed.protocol = "https:";
+      parsed.port = "";
+    } else {
+      parsed.port = String(targetPort);
+    }
+  } else if (!hasScheme && parsed.port === "443") {
+    parsed.protocol = "https:";
+    parsed.port = "";
   }
   return parsed.toString().replace(/\/+$/, "");
 }
 
 function assertServerConfig(cfg) {
-  const baseUrl = normalizeServerBaseUrl(cfg.customServerIp ?? cfg.customServerUrl);
+  const baseUrl = normalizeServerBaseUrl(
+    cfg.customServerIp ?? cfg.customServerUrl,
+    cfg.customServerPort,
+  );
   const username = String(cfg.customServerUsername || "").trim();
   const password = String(cfg.customServerPassword || "");
 

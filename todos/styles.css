@@ -2540,6 +2540,35 @@ html[data-layout="sidebar"] .reader-split {
 .sync-input-row .sync-input {
   flex: 1;
 }
+.sync-host-grid {
+  display: grid;
+  grid-template-columns: 1fr 104px;
+  gap: 8px;
+}
+.sync-pass-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.sync-pass-wrap .sync-input {
+  padding-right: 34px;
+}
+.sync-pass-toggle {
+  position: absolute;
+  right: 5px;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--content-subtle);
+  transition: background 0.14s, color 0.14s;
+}
+.sync-pass-toggle:hover {
+  background: var(--surface-hover);
+  color: var(--content);
+}
 
 .sync-check-row {
   display: flex;

@@ -60,6 +60,8 @@ const IC = {
   chevron: `<svg class="ic-sm sel-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>`,
   caret: `<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg>`,
   check: `<svg class="opt-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>`,
+  eye: `<svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`,
+  eyeOff: `<svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`,
 };
 
 function renderProgressRing(done: number, total: number): string {
@@ -348,6 +350,7 @@ interface SyncConfig {
   syncProvider: SyncProvider;
   syncAuto: boolean;
   customServerUrl: string;
+  customServerPort: number;
   customServerUsername: string;
   customServerPassword: string;
 }
@@ -472,6 +475,7 @@ const state: AppState = {
     syncProvider: "local",
     syncAuto: true,
     customServerUrl: "",
+    customServerPort: 8787,
     customServerUsername: "",
     customServerPassword: "",
   },
@@ -2386,16 +2390,19 @@ async function runCloudSync(silent = false): Promise<boolean> {
 
 let syncDraft: SyncConfig | null = null;
 let syncBusyMsg = "";
+let showSyncPassword = false;
 
 function openSyncModal(): void {
   syncDraft = { ...state.syncCfg };
   syncBusyMsg = "";
+  showSyncPassword = false;
   renderSyncModal();
   document.getElementById("syncModalMask")?.classList.add("open");
 }
 
 function closeSyncModal(): void {
   syncDraft = null;
+  showSyncPassword = false;
   document.getElementById("syncModalMask")?.classList.remove("open");
 }
 
@@ -2408,6 +2415,14 @@ function readDraftInputsIntoSyncDraft(): void {
 
   if (document.getElementById("syncServerUrlInput")) {
     syncDraft.customServerUrl = val("syncServerUrlInput").trim();
+  }
+  if (document.getElementById("syncServerPortInput")) {
+    const rawPort = val("syncServerPortInput").trim();
+    const parsedPort = Number(rawPort);
+    syncDraft.customServerPort =
+      rawPort && Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535
+        ? parsedPort
+        : 8787;
   }
   if (document.getElementById("syncServerUserInput")) {
     syncDraft.customServerUsername = val("syncServerUserInput").trim();
@@ -2426,6 +2441,7 @@ async function persistSyncConfig(cfg: SyncConfig): Promise<void> {
     syncProvider: cfg.syncProvider,
     syncAuto: cfg.syncAuto,
     customServerUrl: cfg.customServerUrl,
+    customServerPort: cfg.customServerPort || 8787,
     customServerUsername: cfg.customServerUsername,
     customServerPassword: cfg.customServerPassword,
   });
@@ -2493,12 +2509,15 @@ function renderSyncModal(): void {
         }
       </div>`
     : `
-      <div class="sync-field">
-        <label class="sync-field-label">
-          <span>${zh ? "服务器 IP" : "Server IP"}</span>
-          <span style="font-weight:400;color:var(--content-subtle)">${zh ? "默认端口 8787" : "Default port 8787"}</span>
-        </label>
-        <input class="sync-input" id="syncServerUrlInput" type="text" placeholder="123.45.67.89" value="${escapeHtml(draft.customServerUrl)}" />
+      <div class="sync-host-grid">
+        <div class="sync-field">
+          <label class="sync-field-label"><span>${zh ? "服务器 IP" : "Server IP"}</span></label>
+          <input class="sync-input" id="syncServerUrlInput" type="text" placeholder="123.45.67.89" value="${escapeHtml(draft.customServerUrl)}" />
+        </div>
+        <div class="sync-field">
+          <label class="sync-field-label"><span>${zh ? "端口" : "Port"}</span></label>
+          <input class="sync-input" id="syncServerPortInput" type="number" min="1" max="65535" placeholder="8787" value="${escapeHtml(String(draft.customServerPort || 8787))}" />
+        </div>
       </div>
       <div class="sync-field">
         <label class="sync-field-label"><span>${zh ? "账号" : "Username"}</span></label>
@@ -2506,7 +2525,10 @@ function renderSyncModal(): void {
       </div>
       <div class="sync-field">
         <label class="sync-field-label"><span>${zh ? "密码" : "Password"}</span></label>
-        <input class="sync-input" id="syncServerPassInput" type="password" autocomplete="current-password" placeholder="${zh ? "输入密码" : "Enter password"}" value="${escapeHtml(draft.customServerPassword)}" />
+        <div class="sync-pass-wrap">
+          <input class="sync-input" id="syncServerPassInput" type="${showSyncPassword ? "text" : "password"}" autocomplete="current-password" placeholder="${zh ? "输入密码" : "Enter password"}" value="${escapeHtml(draft.customServerPassword)}" />
+          <button class="sync-pass-toggle" id="toggleSyncPassBtn" type="button" title="${zh ? (showSyncPassword ? "隐藏密码" : "显示密码") : showSyncPassword ? "Hide password" : "Show password"}">${showSyncPassword ? IC.eyeOff : IC.eye}</button>
+        </div>
       </div>
       <label class="sync-check-row">
         <span>${zh ? "数据变更及切回窗口时自动同步" : "Auto-sync on changes & window focus"}</span>
@@ -2799,6 +2821,12 @@ function bindEvents(): void {
         syncDraft.syncProvider = "custom_server";
       }
       syncBusyMsg = "";
+      renderSyncModal();
+      return;
+    }
+    if (target.closest("#toggleSyncPassBtn")) {
+      readDraftInputsIntoSyncDraft();
+      showSyncPassword = !showSyncPassword;
       renderSyncModal();
       return;
     }
@@ -3728,6 +3756,7 @@ async function boot(): Promise<void> {
       syncProvider?: SyncProvider;
       syncAuto?: boolean;
       customServerUrl?: string;
+      customServerPort?: number;
       customServerUsername?: string;
       customServerPassword?: string;
     }>();
@@ -3742,6 +3771,10 @@ async function boot(): Promise<void> {
     if (typeof settings.syncAuto === "boolean") state.syncCfg.syncAuto = settings.syncAuto;
     if (typeof settings.customServerUrl === "string") {
       state.syncCfg.customServerUrl = settings.customServerUrl;
+    }
+    const cfgPort = Number(settings.customServerPort);
+    if (Number.isInteger(cfgPort) && cfgPort >= 1 && cfgPort <= 65535) {
+      state.syncCfg.customServerPort = cfgPort;
     }
     if (typeof settings.customServerUsername === "string") {
       state.syncCfg.customServerUsername = settings.customServerUsername;
