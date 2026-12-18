@@ -60,8 +60,6 @@ const IC = {
   chevron: `<svg class="ic-sm sel-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>`,
   caret: `<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg>`,
   check: `<svg class="opt-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>`,
-  eye: `<svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`,
-  eyeOff: `<svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`,
 };
 
 function renderProgressRing(done: number, total: number): string {
@@ -343,16 +341,16 @@ interface DeletedUndoEntry {
   index: number;
 }
 
-type SyncProvider = "local" | "custom_server";
+type SyncProvider = "local" | "onedrive";
 type SyncPhase = "local" | "idle" | "syncing" | "synced" | "error";
 
 interface SyncConfig {
   syncProvider: SyncProvider;
   syncAuto: boolean;
-  customServerUrl: string;
-  customServerPort: number;
-  customServerUsername: string;
-  customServerPassword: string;
+  onedriveClientId: string;
+  onedriveTenant: "common" | "consumers";
+  onedriveRefreshToken: string;
+  onedriveAccountEmail: string;
 }
 
 interface AppState {
@@ -474,10 +472,10 @@ const state: AppState = {
   syncCfg: {
     syncProvider: "local",
     syncAuto: true,
-    customServerUrl: "",
-    customServerPort: 8787,
-    customServerUsername: "",
-    customServerPassword: "",
+    onedriveClientId: "",
+    onedriveTenant: "common",
+    onedriveRefreshToken: "",
+    onedriveAccountEmail: "",
   },
 };
 
@@ -2176,9 +2174,13 @@ function undoLastDelete(): void {
   showToast(L().toastRestored);
 }
 
-/* ── Cloud Sync Engine & Configuration Modal (Default Local, Optional Server) ── */
+/* ── Cloud Sync Engine & Configuration Modal (Default Local, Optional Microsoft OneDrive) ── */
 
 const SYNC_UPLOADED_IMGS_KEY = "mcode-todos-synced-images";
+const AZURE_APP_REG_URL =
+  "https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade";
+
+let hasBuiltinOneDriveClient = false;
 
 function loadUploadedImageSet(): Set<string> {
   try {
@@ -2202,11 +2204,10 @@ function saveUploadedImageSet(set: Set<string>): void {
 }
 
 function isSyncConfigured(cfg = state.syncCfg): boolean {
-  if (cfg.syncProvider !== "custom_server") return false;
+  if (cfg.syncProvider !== "onedrive") return false;
   return Boolean(
-    cfg.customServerUrl.trim() &&
-      cfg.customServerUsername.trim() &&
-      cfg.customServerPassword,
+    (cfg.onedriveClientId.trim() || hasBuiltinOneDriveClient) &&
+      cfg.onedriveRefreshToken.trim(),
   );
 }
 
@@ -2231,16 +2232,16 @@ function updateSyncStatusButton(): void {
   btn.dataset.syncState = phase;
 
   if (phase === "local") {
-    btn.title = zh ? "数据同步：仅本地（点击配置服务器同步）" : "Sync: Local only (click to configure)";
+    btn.title = zh ? "数据同步：仅本地（点击配置 OneDrive 同步）" : "Sync: Local only (click to configure)";
   } else if (phase === "syncing") {
-    btn.title = zh ? "正在同步…" : "Syncing…";
+    btn.title = zh ? "正在同步至微软 OneDrive…" : "Syncing with OneDrive…";
   } else if (phase === "synced") {
     const tm = formatSyncTime(state.lastSyncedAt);
     btn.title = zh ? `已同步${tm ? ` (${tm})` : ""}` : `Synced${tm ? ` (${tm})` : ""}`;
   } else if (phase === "error") {
     btn.title = zh ? `同步失败：${state.syncError}` : `Sync error: ${state.syncError}`;
   } else {
-    btn.title = zh ? "服务器同步已启用（点击设置或立即同步）" : "Server sync ready";
+    btn.title = zh ? "微软 OneDrive 同步已启用（点击设置或立即同步）" : "OneDrive sync ready";
   }
 }
 
@@ -2273,93 +2274,69 @@ async function runCloudSync(silent = false): Promise<boolean> {
     if (document.getElementById("syncModalMask")?.classList.contains("open")) renderSyncModal();
 
     try {
-      let committedMerged: RemoteTodosPayload | null = null;
+      const pullRes = await window.mcode.plugin.request<{ payload: RemoteTodosPayload | null }>(
+        "sync.pull",
+      );
+      const remote = pullRes?.payload ?? null;
+      const localMaxUpdated = Math.max(
+        0,
+        ...flattenTasks(state.tasks).map((t) => t.updatedAt || 0),
+        ...Object.values(state.tombstones),
+      );
+      const localPayload: RemoteTodosPayload = {
+        schemaVersion: 1,
+        updatedAt: localMaxUpdated,
+        tasks: state.tasks,
+        lists: state.lists,
+        sortBy: state.sortBy,
+        tombstones: state.tombstones,
+      };
 
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const pullRes = await window.mcode.plugin.request<{
-          payload: RemoteTodosPayload | null;
-          revision?: string | null;
-        }>("sync.pull");
-        const remote = pullRes?.payload ?? null;
-        const localMaxUpdated = Math.max(
-          0,
-          ...flattenTasks(state.tasks).map((t) => t.updatedAt || 0),
-          ...Object.values(state.tombstones),
-        );
-        const localPayload: RemoteTodosPayload = {
-          schemaVersion: 1,
-          updatedAt: localMaxUpdated,
-          tasks: state.tasks,
-          lists: state.lists,
-          sortBy: state.sortBy,
-          tombstones: state.tombstones,
-        };
+      const merged = mergeRemotePayloads(localPayload, remote);
+      const mergedImgIds = Array.from(new Set(collectAllImageIds(merged.tasks)));
+      const localImgKeys = new Set(await listStoredImageIds());
+      const uploadedSet = loadUploadedImageSet();
 
-        const merged = mergeRemotePayloads(localPayload, remote);
-        const mergedImgIds = Array.from(new Set(collectAllImageIds(merged.tasks)));
-        const localImgKeys = new Set(await listStoredImageIds());
-        const uploadedSet = loadUploadedImageSet();
-
-        // Upload local images not yet uploaded
-        for (const imgId of mergedImgIds) {
-          if (localImgKeys.has(imgId) && !uploadedSet.has(imgId)) {
-            const rec = await getImageBlob(imgId);
-            if (rec) {
-              const base64 = await blobToBase64(rec.blob);
-              await window.mcode.plugin.request("sync.uploadImage", {
-                image: { id: rec.id, mimeType: rec.mimeType, name: rec.name, base64 },
-              });
-              uploadedSet.add(imgId);
-            }
+      for (const imgId of mergedImgIds) {
+        if (localImgKeys.has(imgId) && !uploadedSet.has(imgId)) {
+          const rec = await getImageBlob(imgId);
+          if (rec) {
+            const base64 = await blobToBase64(rec.blob);
+            await window.mcode.plugin.request("sync.uploadImage", {
+              image: { id: rec.id, mimeType: rec.mimeType, name: rec.name, base64 },
+            });
+            uploadedSet.add(imgId);
           }
-        }
-
-        // Download remote images missing locally
-        for (const imgId of mergedImgIds) {
-          if (!localImgKeys.has(imgId)) {
-            const dl = await window.mcode.plugin.request<{
-              image: { id: string; mimeType: string; name: string; base64: string } | null;
-            }>("sync.downloadImage", { imageId: imgId });
-            if (dl?.image?.base64) {
-              const blob = base64ToBlob(dl.image.base64, dl.image.mimeType);
-              await putImageBlob({
-                id: dl.image.id,
-                blob,
-                mimeType: dl.image.mimeType,
-                name: dl.image.name,
-                sizeBytes: blob.size,
-                createdAt: Date.now(),
-              });
-              uploadedSet.add(imgId);
-            }
-          }
-        }
-        saveUploadedImageSet(uploadedSet);
-
-        try {
-          await window.mcode.plugin.request("sync.push", {
-            payload: merged,
-            baseRevision: pullRes?.revision ?? null,
-          });
-          committedMerged = merged;
-          break;
-        } catch (pushErr) {
-          const pushMsg = pushErr instanceof Error ? pushErr.message : String(pushErr);
-          if (attempt === 0 && pushMsg.startsWith("CONFLICT:")) {
-            continue;
-          }
-          throw pushErr;
         }
       }
 
-      if (!committedMerged) {
-        throw new Error("Sync failed due to repeated conflicts");
+      for (const imgId of mergedImgIds) {
+        if (!localImgKeys.has(imgId)) {
+          const dl = await window.mcode.plugin.request<{
+            image: { id: string; mimeType: string; name: string; base64: string } | null;
+          }>("sync.downloadImage", { imageId: imgId });
+          if (dl?.image?.base64) {
+            const blob = base64ToBlob(dl.image.base64, dl.image.mimeType);
+            await putImageBlob({
+              id: dl.image.id,
+              blob,
+              mimeType: dl.image.mimeType,
+              name: dl.image.name,
+              sizeBytes: blob.size,
+              createdAt: Date.now(),
+            });
+            uploadedSet.add(imgId);
+          }
+        }
       }
+      saveUploadedImageSet(uploadedSet);
 
-      state.tasks = committedMerged.tasks;
-      state.lists = committedMerged.lists;
-      state.sortBy = committedMerged.sortBy;
-      state.tombstones = committedMerged.tombstones;
+      await window.mcode.plugin.request("sync.push", { payload: merged });
+
+      state.tasks = merged.tasks;
+      state.lists = merged.lists;
+      state.sortBy = merged.sortBy;
+      state.tombstones = merged.tombstones;
       state.lastSyncedAt = Date.now();
       state.syncPhase = "synced";
       state.syncError = "";
@@ -2390,19 +2367,20 @@ async function runCloudSync(silent = false): Promise<boolean> {
 
 let syncDraft: SyncConfig | null = null;
 let syncBusyMsg = "";
-let showSyncPassword = false;
+let showOneDriveGuide = true;
+let showOneDriveAdvanced = false;
 
 function openSyncModal(): void {
   syncDraft = { ...state.syncCfg };
   syncBusyMsg = "";
-  showSyncPassword = false;
+  showOneDriveGuide = !syncDraft.onedriveClientId.trim();
+  showOneDriveAdvanced = false;
   renderSyncModal();
   document.getElementById("syncModalMask")?.classList.add("open");
 }
 
 function closeSyncModal(): void {
   syncDraft = null;
-  showSyncPassword = false;
   document.getElementById("syncModalMask")?.classList.remove("open");
 }
 
@@ -2413,22 +2391,11 @@ function readDraftInputsIntoSyncDraft(): void {
   const chk = (id: string) =>
     Boolean((document.getElementById(id) as HTMLInputElement | null)?.checked);
 
-  if (document.getElementById("syncServerUrlInput")) {
-    syncDraft.customServerUrl = val("syncServerUrlInput").trim();
+  if (document.getElementById("syncOneDriveClientId")) {
+    syncDraft.onedriveClientId = val("syncOneDriveClientId").trim();
   }
-  if (document.getElementById("syncServerPortInput")) {
-    const rawPort = val("syncServerPortInput").trim();
-    const parsedPort = Number(rawPort);
-    syncDraft.customServerPort =
-      rawPort && Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535
-        ? parsedPort
-        : 8787;
-  }
-  if (document.getElementById("syncServerUserInput")) {
-    syncDraft.customServerUsername = val("syncServerUserInput").trim();
-  }
-  if (document.getElementById("syncServerPassInput")) {
-    syncDraft.customServerPassword = val("syncServerPassInput");
+  if (document.getElementById("syncOneDrivePersonalOnly")) {
+    syncDraft.onedriveTenant = chk("syncOneDrivePersonalOnly") ? "consumers" : "common";
   }
   if (document.getElementById("syncAutoCheckbox")) {
     syncDraft.syncAuto = chk("syncAutoCheckbox");
@@ -2440,10 +2407,10 @@ async function persistSyncConfig(cfg: SyncConfig): Promise<void> {
   await window.mcode.settings.set({
     syncProvider: cfg.syncProvider,
     syncAuto: cfg.syncAuto,
-    customServerUrl: cfg.customServerUrl,
-    customServerPort: cfg.customServerPort || 8787,
-    customServerUsername: cfg.customServerUsername,
-    customServerPassword: cfg.customServerPassword,
+    onedriveClientId: cfg.onedriveClientId,
+    onedriveTenant: cfg.onedriveTenant,
+    onedriveRefreshToken: cfg.onedriveRefreshToken,
+    onedriveAccountEmail: cfg.onedriveAccountEmail,
   });
   state.syncPhase = cfg.syncProvider === "local" ? "local" : isSyncConfigured(cfg) ? "idle" : "local";
   state.syncError = "";
@@ -2494,46 +2461,156 @@ function renderSyncModal(): void {
     },
     {
       id: "cloud",
-      name: zh ? "服务器同步" : "Server Sync",
-      desc: zh ? "填写服务器 IP 与账号密码自动同步" : "Sign in with server IP & account",
+      name: zh ? "微软 OneDrive" : "Microsoft OneDrive",
+      desc: zh ? "免费 5GB 专属空间，国内可直连同步" : "Sync privately via OneDrive AppFolder",
     },
   ];
 
-  const providerBody = !isCloud
-    ? `
+  const msLogoSvg = `<svg width="16" height="16" viewBox="0 0 21 21"><rect x="1" y="1" width="9" height="9" fill="#f25022"/><rect x="11" y="1" width="9" height="9" fill="#7fba00"/><rect x="1" y="11" width="9" height="9" fill="#00a4ef"/><rect x="11" y="11" width="9" height="9" fill="#ffb900"/></svg>`;
+
+  const hasClientId = Boolean(draft.onedriveClientId.trim() || hasBuiltinOneDriveClient);
+  const authed = Boolean(draft.onedriveRefreshToken.trim());
+
+  let providerBody = "";
+  if (!isCloud) {
+    providerBody = `
       <div class="sync-info-box">
         ${
           zh
-            ? "当前为<b>仅本地模式</b>，所有任务和图片仅保存在当前设备。切换到右侧「服务器同步」并填写服务器 IP、账号与密码即可在多设备间自动同步。"
-            : "Running in <b>Local-Only mode</b>. Switch to Server Sync and enter your server IP, username, and password to sync across devices."
+            ? "当前为<b>仅本地模式</b>，所有任务和图片仅保存在当前设备。切换到右侧「微软 OneDrive」即可将待办与图片安全同步到你自己的 OneDrive 应用专属目录中，已有本地数据不会丢失。"
+            : "Running in <b>Local-Only mode</b>. Switch to Microsoft OneDrive anytime to sync across devices privately without losing local data."
         }
-      </div>`
-    : `
-      <div class="sync-host-grid">
-        <div class="sync-field">
-          <label class="sync-field-label"><span>${zh ? "服务器 IP" : "Server IP"}</span></label>
-          <input class="sync-input" id="syncServerUrlInput" type="text" placeholder="123.45.67.89" value="${escapeHtml(draft.customServerUrl)}" />
+      </div>`;
+  } else if (authed) {
+    providerBody = `
+      <div class="sync-account-card">
+        <div class="sync-account-meta">
+          <strong>${escapeHtml(draft.onedriveAccountEmail || (zh ? "已连接微软账号" : "Microsoft Account Connected"))}</strong>
+          <span>${zh ? "已连接 OneDrive 应用专属目录，数据自动双向合并" : "Connected to OneDrive AppFolder"}</span>
         </div>
-        <div class="sync-field">
-          <label class="sync-field-label"><span>${zh ? "端口" : "Port"}</span></label>
-          <input class="sync-input" id="syncServerPortInput" type="number" min="1" max="65535" placeholder="8787" value="${escapeHtml(String(draft.customServerPort || 8787))}" />
-        </div>
+        <button class="btn-secondary-sm" id="syncOAuthLogoutBtn" type="button">${zh ? "退出登录" : "Sign out"}</button>
       </div>
-      <div class="sync-field">
-        <label class="sync-field-label"><span>${zh ? "账号" : "Username"}</span></label>
-        <input class="sync-input" id="syncServerUserInput" type="text" autocomplete="username" placeholder="${zh ? "输入账号" : "Enter username"}" value="${escapeHtml(draft.customServerUsername)}" />
-      </div>
-      <div class="sync-field">
-        <label class="sync-field-label"><span>${zh ? "密码" : "Password"}</span></label>
-        <div class="sync-pass-wrap">
-          <input class="sync-input" id="syncServerPassInput" type="${showSyncPassword ? "text" : "password"}" autocomplete="current-password" placeholder="${zh ? "输入密码" : "Enter password"}" value="${escapeHtml(draft.customServerPassword)}" />
-          <button class="sync-pass-toggle" id="toggleSyncPassBtn" type="button" title="${zh ? (showSyncPassword ? "隐藏密码" : "显示密码") : showSyncPassword ? "Hide password" : "Show password"}">${showSyncPassword ? IC.eyeOff : IC.eye}</button>
-        </div>
+      <label class="sync-check-row">
+        <span>${zh ? "数据变更及切回窗口时自动同步" : "Auto-sync on changes & window focus"}</span>
+        <input id="syncAutoCheckbox" type="checkbox" ${draft.syncAuto ? "checked" : ""} />
+      </label>
+      <div>
+        <button class="ghost-btn" id="toggleOneDriveAdvBtn" type="button" style="padding-left:2px">
+          <span>${showOneDriveAdvanced ? (zh ? "▾ 收起高级选项" : "▾ Hide advanced") : (zh ? "▸ 高级选项（更换 Client ID）" : "▸ Advanced (Change Client ID)")}</span>
+        </button>
+        ${
+          showOneDriveAdvanced
+            ? `<div class="sync-adv-box" style="margin-top:6px">
+                <div class="sync-field">
+                  <label class="sync-field-label"><span>Microsoft Client ID</span></label>
+                  <input class="sync-input" id="syncOneDriveClientId" type="text" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" value="${escapeHtml(draft.onedriveClientId)}" />
+                </div>
+                <label class="sync-check-row">
+                  <span>${zh ? "仅个人微软账户应用 (consumers)" : "Personal Microsoft accounts only"}</span>
+                  <input id="syncOneDrivePersonalOnly" type="checkbox" ${draft.onedriveTenant === "consumers" ? "checked" : ""} />
+                </label>
+              </div>`
+            : ""
+        }
+      </div>`;
+  } else if (hasBuiltinOneDriveClient && !draft.onedriveClientId.trim()) {
+    providerBody = `
+      <div class="sync-hero-card">
+        <h4>${zh ? "登录你的微软账号即可开始同步" : "Sign in with Microsoft to start syncing"}</h4>
+        <p>${zh ? "待办任务与图片将安全保存在你 OneDrive 的应用专属空间中，不占用或打乱个人网盘文件。" : "Tasks & images are stored privately in your OneDrive AppFolder."}</p>
+        <button class="google-signin-btn" id="syncOAuthLoginBtn" type="button">
+          ${msLogoSvg}
+          <span>${zh ? "使用微软账号登录" : "Sign in with Microsoft"}</span>
+        </button>
       </div>
       <label class="sync-check-row">
         <span>${zh ? "数据变更及切回窗口时自动同步" : "Auto-sync on changes & window focus"}</span>
         <input id="syncAutoCheckbox" type="checkbox" ${draft.syncAuto ? "checked" : ""} />
       </label>`;
+  } else {
+    providerBody = `
+      <div class="sync-guide-card">
+        <div class="sync-guide-head">
+          <strong>${zh ? "首次使用：1 分钟免费获取微软 Client ID" : "1-minute setup: Get a free Microsoft Client ID"}</strong>
+          <button class="btn-secondary-sm" id="toggleOneDriveGuideBtn" type="button" style="padding:2px 8px">
+            ${showOneDriveGuide ? (zh ? "收起引导" : "Hide") : (zh ? "查看引导" : "Guide")}
+          </button>
+        </div>
+        ${
+          showOneDriveGuide
+            ? `<div class="sync-guide-steps">
+                <div class="sync-step">
+                  <span class="sync-step-num">1</span>
+                  <div>
+                    ${
+                      zh
+                        ? `点击打开微软应用注册页，用你的微软账号免费登录后点 <b>「新注册」</b>：`
+                        : `Open Azure App Registrations, sign in, and click <b>New registration</b>:`
+                    }
+                    <div style="margin-top:5px">
+                      <button class="btn-secondary-sm" id="openAzurePortalBtn" type="button">${zh ? "打开微软应用注册页 ↗" : "Open Azure App Registrations ↗"}</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="sync-step">
+                  <span class="sync-step-num">2</span>
+                  <div>
+                    ${
+                      zh
+                        ? `名称随意（如 <b>Mcode Todos</b>），「受支持的账户类型」选择 <b>「任何组织目录中的账户和个人 Microsoft 账户」</b>。`
+                        : `Enter any name (e.g. <b>Mcode Todos</b>) and choose <b>Accounts in any organizational directory and personal Microsoft accounts</b>.`
+                    }
+                  </div>
+                </div>
+                <div class="sync-step">
+                  <span class="sync-step-num">3</span>
+                  <div>
+                    ${
+                      zh
+                        ? `「重定向 URI」平台选择 <b>「移动和桌面应用程序」</b>，地址填入 <span class="sync-inline-code">http://localhost <button class="sync-copy-mini" id="copyRedirectUriBtn" type="button">复制</button></span>，然后点 <b>「注册」</b>。`
+                        : `Under <b>Redirect URI</b>, select <b>Mobile and desktop applications</b>, enter <span class="sync-inline-code">http://localhost <button class="sync-copy-mini" id="copyRedirectUriBtn" type="button">Copy</button></span>, and click <b>Register</b>.`
+                    }
+                  </div>
+                </div>
+                <div class="sync-step">
+                  <span class="sync-step-num">4</span>
+                  <div>
+                    ${
+                      zh
+                        ? `在应用「概述」页复制 <b>「应用程序(客户端) ID」</b> 粘贴到下方即可登录（全程免费，无需密钥）。`
+                        : `Copy the <b>Application (client) ID</b> from Overview and paste it below (no secret needed).`
+                    }
+                  </div>
+                </div>
+              </div>`
+            : ""
+        }
+      </div>
+
+      <div class="sync-field">
+        <label class="sync-field-label">
+          <span>${zh ? "应用程序 (客户端) ID (Client ID)" : "Application (Client) ID"}</span>
+        </label>
+        <input class="sync-input" id="syncOneDriveClientId" type="text" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" value="${escapeHtml(draft.onedriveClientId)}" />
+      </div>
+
+      <label class="sync-check-row">
+        <span>${zh ? "第 2 步选了「仅限个人 Microsoft 账户」请勾选此项" : "Registered as Personal Microsoft accounts only"}</span>
+        <input id="syncOneDrivePersonalOnly" type="checkbox" ${draft.onedriveTenant === "consumers" ? "checked" : ""} />
+      </label>
+
+      <label class="sync-check-row">
+        <span>${zh ? "数据变更及切回窗口时自动同步" : "Auto-sync on changes & window focus"}</span>
+        <input id="syncAutoCheckbox" type="checkbox" ${draft.syncAuto ? "checked" : ""} />
+      </label>
+
+      <div style="display:flex;justify-content:center;padding-top:2px">
+        <button class="google-signin-btn" id="syncOAuthLoginBtn" type="button">
+          ${msLogoSvg}
+          <span>${zh ? "使用微软账号登录" : "Sign in with Microsoft"}</span>
+        </button>
+      </div>`;
+  }
 
   card.innerHTML = `
     <div class="sync-modal-head">
@@ -2565,7 +2642,7 @@ function renderSyncModal(): void {
     <div class="sync-modal-foot">
       <div class="sync-foot-group">
         ${
-          isCloud
+          isCloud && authed
             ? `<button class="btn-secondary-sm" id="syncTestBtn" type="button">${zh ? "测试连接" : "Test"}</button>
                <button class="btn-secondary-sm" id="syncNowBtn" type="button">${zh ? "立即同步" : "Sync Now"}</button>`
             : ""
@@ -2818,16 +2895,82 @@ function bindEvents(): void {
       if (m === "local") {
         syncDraft.syncProvider = "local";
       } else if (m === "cloud" && syncDraft.syncProvider === "local") {
-        syncDraft.syncProvider = "custom_server";
+        syncDraft.syncProvider = "onedrive";
       }
       syncBusyMsg = "";
       renderSyncModal();
       return;
     }
-    if (target.closest("#toggleSyncPassBtn")) {
+    if (target.closest("#toggleOneDriveGuideBtn")) {
       readDraftInputsIntoSyncDraft();
-      showSyncPassword = !showSyncPassword;
+      showOneDriveGuide = !showOneDriveGuide;
       renderSyncModal();
+      return;
+    }
+    if (target.closest("#toggleOneDriveAdvBtn")) {
+      readDraftInputsIntoSyncDraft();
+      showOneDriveAdvanced = !showOneDriveAdvanced;
+      renderSyncModal();
+      return;
+    }
+    if (target.closest("#openAzurePortalBtn")) {
+      void window.mcode.host.call("shell.openExternal", { url: AZURE_APP_REG_URL }).catch((err: unknown) => {
+        state.syncError = err instanceof Error ? err.message : String(err);
+        renderSyncModal();
+      });
+      return;
+    }
+    if (target.closest("#copyRedirectUriBtn")) {
+      const zh = state.locale === "zh";
+      void navigator.clipboard?.writeText("http://localhost").then(
+        () => showToast(zh ? "已复制：http://localhost" : "Copied: http://localhost"),
+        () => showToast(zh ? "复制失败，请手动输入 http://localhost" : "Copy failed"),
+      );
+      return;
+    }
+    if (target.closest("#syncOAuthLoginBtn") && syncDraft) {
+      readDraftInputsIntoSyncDraft();
+      const zh = state.locale === "zh";
+      if (!syncDraft.onedriveClientId.trim() && !hasBuiltinOneDriveClient) {
+        state.syncError = zh
+          ? "请先按上方步骤获取并填写 Client ID"
+          : "Enter your Microsoft Client ID first";
+        renderSyncModal();
+        return;
+      }
+      syncBusyMsg = zh ? "等待浏览器授权…" : "Waiting for browser…";
+      state.syncError = "";
+      renderSyncModal();
+      void (async () => {
+        try {
+          const res = await window.mcode.plugin.request<{ authUrl: string }>("oauth.start", {
+            clientId: syncDraft.onedriveClientId,
+            tenant: syncDraft.onedriveTenant,
+          });
+          if (res?.authUrl) {
+            await window.mcode.host.call("shell.openExternal", { url: res.authUrl });
+          }
+        } catch (err) {
+          syncBusyMsg = "";
+          state.syncError = err instanceof Error ? err.message : String(err);
+          renderSyncModal();
+        }
+      })();
+      return;
+    }
+    if (target.closest("#syncOAuthLogoutBtn") && syncDraft) {
+      readDraftInputsIntoSyncDraft();
+      void window.mcode.plugin.request("oauth.logout").then(() => {
+        if (syncDraft) {
+          syncDraft.onedriveRefreshToken = "";
+          syncDraft.onedriveAccountEmail = "";
+        }
+        state.syncCfg.onedriveRefreshToken = "";
+        state.syncCfg.onedriveAccountEmail = "";
+        syncBusyMsg = "";
+        renderSyncModal();
+        updateSyncStatusButton();
+      });
       return;
     }
     if (target.closest("#syncTestBtn") && syncDraft) {
@@ -3755,32 +3898,31 @@ async function boot(): Promise<void> {
       showCompleted?: boolean;
       syncProvider?: SyncProvider;
       syncAuto?: boolean;
-      customServerUrl?: string;
-      customServerPort?: number;
-      customServerUsername?: string;
-      customServerPassword?: string;
+      onedriveClientId?: string;
+      onedriveTenant?: "common" | "consumers";
+      onedriveRefreshToken?: string;
+      onedriveAccountEmail?: string;
     }>();
     if (settings.defaultPriority === "high") state.qa.priority = 0;
     else if (settings.defaultPriority === "low") state.qa.priority = 2;
     else state.qa.priority = 1;
     if (typeof settings.showCompleted === "boolean") state.showCompleted = settings.showCompleted;
 
-    if (settings.syncProvider === "local" || settings.syncProvider === "custom_server") {
+    if (settings.syncProvider === "local" || settings.syncProvider === "onedrive") {
       state.syncCfg.syncProvider = settings.syncProvider;
     }
     if (typeof settings.syncAuto === "boolean") state.syncCfg.syncAuto = settings.syncAuto;
-    if (typeof settings.customServerUrl === "string") {
-      state.syncCfg.customServerUrl = settings.customServerUrl;
+    if (typeof settings.onedriveClientId === "string") {
+      state.syncCfg.onedriveClientId = settings.onedriveClientId;
     }
-    const cfgPort = Number(settings.customServerPort);
-    if (Number.isInteger(cfgPort) && cfgPort >= 1 && cfgPort <= 65535) {
-      state.syncCfg.customServerPort = cfgPort;
+    if (settings.onedriveTenant === "common" || settings.onedriveTenant === "consumers") {
+      state.syncCfg.onedriveTenant = settings.onedriveTenant;
     }
-    if (typeof settings.customServerUsername === "string") {
-      state.syncCfg.customServerUsername = settings.customServerUsername;
+    if (typeof settings.onedriveRefreshToken === "string") {
+      state.syncCfg.onedriveRefreshToken = settings.onedriveRefreshToken;
     }
-    if (typeof settings.customServerPassword === "string") {
-      state.syncCfg.customServerPassword = settings.customServerPassword;
+    if (typeof settings.onedriveAccountEmail === "string") {
+      state.syncCfg.onedriveAccountEmail = settings.onedriveAccountEmail;
     }
   } catch {
     // defaults apply
@@ -3851,6 +3993,66 @@ async function boot(): Promise<void> {
       renderAll();
     }
   });
+  window.mcode.on("worker.event", (msg: { event?: string; payload?: unknown }) => {
+    if (msg?.event === "oauth.completed") {
+      const p = (msg.payload ?? {}) as { ok?: boolean; email?: string; error?: string };
+      const zh = state.locale === "zh";
+      syncBusyMsg = "";
+      if (p.ok) {
+        void window.mcode.settings
+          .get<{
+            onedriveClientId?: string;
+            onedriveTenant?: "common" | "consumers";
+            onedriveRefreshToken?: string;
+            onedriveAccountEmail?: string;
+          }>()
+          .then(
+            (s: {
+              onedriveClientId?: string;
+              onedriveTenant?: "common" | "consumers";
+              onedriveRefreshToken?: string;
+              onedriveAccountEmail?: string;
+            }) => {
+            state.syncCfg.syncProvider = "onedrive";
+            if (typeof s.onedriveClientId === "string") {
+              state.syncCfg.onedriveClientId = s.onedriveClientId;
+            }
+            if (s.onedriveTenant === "common" || s.onedriveTenant === "consumers") {
+              state.syncCfg.onedriveTenant = s.onedriveTenant;
+            }
+            state.syncCfg.onedriveRefreshToken = s.onedriveRefreshToken ?? "";
+            state.syncCfg.onedriveAccountEmail = s.onedriveAccountEmail ?? p.email ?? "";
+            if (syncDraft) {
+              syncDraft.syncProvider = "onedrive";
+              syncDraft.onedriveClientId = state.syncCfg.onedriveClientId;
+              syncDraft.onedriveTenant = state.syncCfg.onedriveTenant;
+              syncDraft.onedriveRefreshToken = state.syncCfg.onedriveRefreshToken;
+              syncDraft.onedriveAccountEmail = state.syncCfg.onedriveAccountEmail;
+            }
+            state.syncError = "";
+            state.syncPhase = "idle";
+            updateSyncStatusButton();
+            if (document.getElementById("syncModalMask")?.classList.contains("open")) {
+              renderSyncModal();
+            }
+            showToast(zh ? "微软 OneDrive 授权成功" : "Microsoft OneDrive connected");
+            void runCloudSync(false);
+          });
+      } else {
+        state.syncError = p.error || (zh ? "微软账号授权失败" : "Microsoft OAuth failed");
+        if (document.getElementById("syncModalMask")?.classList.contains("open")) {
+          renderSyncModal();
+        }
+      }
+    }
+  });
+
+  try {
+    const wst = await window.mcode.plugin.request<{ hasBuiltinClient?: boolean }>("sync.status");
+    hasBuiltinOneDriveClient = Boolean(wst?.hasBuiltinClient);
+  } catch {
+    // ignore if worker unavailable
+  }
 
   renderAll();
   updateSyncStatusButton();

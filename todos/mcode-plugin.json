@@ -19,7 +19,8 @@
     "ui:panel",
     "workspace:read",
     "storage:own",
-    "settings:own"
+    "settings:own",
+    "shell:openExternal"
   ],
   "panels": [
     {
@@ -68,7 +69,7 @@
       "default": "local",
       "options": [
         { "value": "local", "label": { "zh": "仅本地", "en": "Local only" } },
-        { "value": "custom_server", "label": { "zh": "服务器同步", "en": "Server sync" } }
+        { "value": "onedrive", "label": { "zh": "微软 OneDrive", "en": "Microsoft OneDrive" } }
       ]
     },
     {
@@ -81,45 +82,45 @@
       "default": true
     },
     {
-      "key": "customServerUrl",
+      "key": "onedriveClientId",
       "title": {
-        "zh": "服务器 IP",
-        "en": "Server IP"
-      },
-      "description": {
-        "zh": "只需填写服务器 IP（无需填写 http://）",
-        "en": "Enter server IP only (no http:// needed)"
+        "zh": "OneDrive Client ID",
+        "en": "OneDrive Client ID"
       },
       "type": "string",
       "default": ""
     },
     {
-      "key": "customServerPort",
+      "key": "onedriveTenant",
       "title": {
-        "zh": "端口",
-        "en": "Port"
+        "zh": "微软应用账户类型",
+        "en": "Microsoft App Account Type"
       },
-      "type": "number",
-      "default": 8787
+      "type": "select",
+      "default": "common",
+      "options": [
+        { "value": "common", "label": { "zh": "个人与工作/学校账户 (common)", "en": "Personal & Work/School (common)" } },
+        { "value": "consumers", "label": { "zh": "仅个人微软账户 (consumers)", "en": "Personal accounts only (consumers)" } }
+      ]
     },
     {
-      "key": "customServerUsername",
+      "key": "onedriveRefreshToken",
       "title": {
-        "zh": "账号",
-        "en": "Username"
-      },
-      "type": "string",
-      "default": ""
-    },
-    {
-      "key": "customServerPassword",
-      "title": {
-        "zh": "密码",
-        "en": "Password"
+        "zh": "OneDrive 刷新令牌",
+        "en": "OneDrive Refresh Token"
       },
       "type": "string",
       "default": "",
       "sensitive": true
+    },
+    {
+      "key": "onedriveAccountEmail",
+      "title": {
+        "zh": "已连接的微软账号",
+        "en": "Connected Microsoft Account"
+      },
+      "type": "string",
+      "default": ""
     }
   ]
 }
