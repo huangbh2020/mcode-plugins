@@ -341,19 +341,15 @@ interface DeletedUndoEntry {
   index: number;
 }
 
-type SyncProvider = "local" | "gas" | "gdrive_oauth";
+type SyncProvider = "local" | "custom_server";
 type SyncPhase = "local" | "idle" | "syncing" | "synced" | "error";
 
 interface SyncConfig {
   syncProvider: SyncProvider;
   syncAuto: boolean;
-  syncProxyUrl: string;
-  gasEndpointUrl: string;
-  gasSecretToken: string;
-  gdriveClientId: string;
-  gdriveClientSecret: string;
-  gdriveRefreshToken: string;
-  gdriveAccountEmail: string;
+  customServerUrl: string;
+  customServerUsername: string;
+  customServerPassword: string;
 }
 
 interface AppState {
@@ -475,13 +471,9 @@ const state: AppState = {
   syncCfg: {
     syncProvider: "local",
     syncAuto: true,
-    syncProxyUrl: "",
-    gasEndpointUrl: "",
-    gasSecretToken: "",
-    gdriveClientId: "",
-    gdriveClientSecret: "",
-    gdriveRefreshToken: "",
-    gdriveAccountEmail: "",
+    customServerUrl: "",
+    customServerUsername: "",
+    customServerPassword: "",
   },
 };
 
@@ -2180,82 +2172,9 @@ function undoLastDelete(): void {
   showToast(L().toastRestored);
 }
 
-/* ── Cloud Sync Engine & Configuration Modal (Default Local, Optional Google Drive) ── */
+/* ── Cloud Sync Engine & Configuration Modal (Default Local, Optional Server) ── */
 
 const SYNC_UPLOADED_IMGS_KEY = "mcode-todos-synced-images";
-
-const GAS_SCRIPT_TEMPLATE = `// Google Apps Script — Mcode Todos Sync Endpoint
-// 部署步骤：
-// 1. 打开 https://script.google.com 新建项目，粘贴本脚本
-// 2. 修改下方的 SECRET_TOKEN 为你自己的强随机密钥
-// 3. 点击「部署 -> 新建部署 -> Web 应用」，执行身份选「我」，谁可以访问选「任何人」
-// 4. 复制生成的 Web App URL，连同密钥填入 Mcode Todos 同步设置
-
-const SECRET_TOKEN = "REPLACE_WITH_YOUR_SECRET_TOKEN";
-const FOLDER_NAME = "McodeTodosSync";
-const SNAPSHOT_NAME = "mcode-todos-snapshot.json";
-
-function getSyncFolder() {
-  const it = DriveApp.getFoldersByName(FOLDER_NAME);
-  return it.hasNext() ? it.next() : DriveApp.createFolder(FOLDER_NAME);
-}
-
-function findFile(folder, name) {
-  const it = folder.getFilesByName(name);
-  return it.hasNext() ? it.next() : null;
-}
-
-function jsonOut(obj) {
-  return ContentService.createTextOutput(JSON.stringify(obj))
-    .setMimeType(ContentService.MimeType.JSON);
-}
-
-function doGet(e) {
-  const p = e && e.parameter ? e.parameter : {};
-  if (p.token !== SECRET_TOKEN) return jsonOut({ ok: false, error: "Unauthorized" });
-  const action = p.action || "ping";
-  if (action === "ping") {
-    return jsonOut({ ok: true, email: Session.getEffectiveUser().getEmail() || "ok" });
-  }
-  const folder = getSyncFolder();
-  if (action === "pull") {
-    const file = findFile(folder, SNAPSHOT_NAME);
-    return jsonOut({ ok: true, payload: file ? JSON.parse(file.getBlob().getDataAsString("UTF-8")) : null });
-  }
-  if (action === "getImage") {
-    const file = findFile(folder, "img-" + p.id + ".json");
-    return jsonOut({ ok: true, image: file ? JSON.parse(file.getBlob().getDataAsString("UTF-8")) : null });
-  }
-  return jsonOut({ ok: false, error: "Unknown action" });
-}
-
-function doPost(e) {
-  const lock = LockService.getScriptLock();
-  lock.waitLock(15000);
-  try {
-    const body = JSON.parse(e.postData.contents || "{}");
-    if (body.token !== SECRET_TOKEN) return jsonOut({ ok: false, error: "Unauthorized" });
-    const folder = getSyncFolder();
-    if (body.action === "push") {
-      const content = JSON.stringify(body.payload);
-      const existing = findFile(folder, SNAPSHOT_NAME);
-      if (existing) existing.setContent(content);
-      else folder.createFile(SNAPSHOT_NAME, content, MimeType.PLAIN_TEXT);
-      return jsonOut({ ok: true, updatedAt: Date.now() });
-    }
-    if (body.action === "putImage") {
-      const im = body.image;
-      const name = "img-" + im.id + ".json";
-      const content = JSON.stringify(im);
-      const existing = findFile(folder, name);
-      if (!existing) folder.createFile(name, content, MimeType.PLAIN_TEXT);
-      return jsonOut({ ok: true });
-    }
-    return jsonOut({ ok: false, error: "Unknown action" });
-  } finally {
-    lock.releaseLock();
-  }
-}`;
 
 function loadUploadedImageSet(): Set<string> {
   try {
@@ -2278,20 +2197,13 @@ function saveUploadedImageSet(set: Set<string>): void {
   }
 }
 
-const SYNC_UI_ENABLED = false;
-let hasBuiltinOAuthClient = false;
-
 function isSyncConfigured(cfg = state.syncCfg): boolean {
-  if (!SYNC_UI_ENABLED) return false;
-  if (cfg.syncProvider === "gas") {
-    return Boolean(cfg.gasEndpointUrl.trim() && cfg.gasSecretToken.trim());
-  }
-  if (cfg.syncProvider === "gdrive_oauth") {
-    return Boolean(
-      (cfg.gdriveClientId.trim() || hasBuiltinOAuthClient) && cfg.gdriveRefreshToken.trim(),
-    );
-  }
-  return false;
+  if (cfg.syncProvider !== "custom_server") return false;
+  return Boolean(
+    cfg.customServerUrl.trim() &&
+      cfg.customServerUsername.trim() &&
+      cfg.customServerPassword,
+  );
 }
 
 function formatSyncTime(ts: number): string {
@@ -2315,16 +2227,16 @@ function updateSyncStatusButton(): void {
   btn.dataset.syncState = phase;
 
   if (phase === "local") {
-    btn.title = zh ? "数据同步：仅本地（点击配置云同步）" : "Sync: Local only (click to configure)";
+    btn.title = zh ? "数据同步：仅本地（点击配置服务器同步）" : "Sync: Local only (click to configure)";
   } else if (phase === "syncing") {
-    btn.title = zh ? "正在同步至 Google Drive…" : "Syncing with Google Drive…";
+    btn.title = zh ? "正在同步…" : "Syncing…";
   } else if (phase === "synced") {
     const tm = formatSyncTime(state.lastSyncedAt);
     btn.title = zh ? `已同步${tm ? ` (${tm})` : ""}` : `Synced${tm ? ` (${tm})` : ""}`;
   } else if (phase === "error") {
     btn.title = zh ? `同步失败：${state.syncError}` : `Sync error: ${state.syncError}`;
   } else {
-    btn.title = zh ? "Google Drive 同步已启用（点击设置或立即同步）" : "Google Drive sync ready";
+    btn.title = zh ? "服务器同步已启用（点击设置或立即同步）" : "Server sync ready";
   }
 }
 
@@ -2357,72 +2269,93 @@ async function runCloudSync(silent = false): Promise<boolean> {
     if (document.getElementById("syncModalMask")?.classList.contains("open")) renderSyncModal();
 
     try {
-      const pullRes = await window.mcode.plugin.request<{ payload: RemoteTodosPayload | null }>(
-        "sync.pull",
-      );
-      const remote = pullRes?.payload ?? null;
-      const localMaxUpdated = Math.max(
-        0,
-        ...flattenTasks(state.tasks).map((t) => t.updatedAt || 0),
-        ...Object.values(state.tombstones),
-      );
-      const localPayload: RemoteTodosPayload = {
-        schemaVersion: 1,
-        updatedAt: localMaxUpdated,
-        tasks: state.tasks,
-        lists: state.lists,
-        sortBy: state.sortBy,
-        tombstones: state.tombstones,
-      };
+      let committedMerged: RemoteTodosPayload | null = null;
 
-      const merged = mergeRemotePayloads(localPayload, remote);
-      const mergedImgIds = Array.from(new Set(collectAllImageIds(merged.tasks)));
-      const localImgKeys = new Set(await listStoredImageIds());
-      const uploadedSet = loadUploadedImageSet();
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const pullRes = await window.mcode.plugin.request<{
+          payload: RemoteTodosPayload | null;
+          revision?: string | null;
+        }>("sync.pull");
+        const remote = pullRes?.payload ?? null;
+        const localMaxUpdated = Math.max(
+          0,
+          ...flattenTasks(state.tasks).map((t) => t.updatedAt || 0),
+          ...Object.values(state.tombstones),
+        );
+        const localPayload: RemoteTodosPayload = {
+          schemaVersion: 1,
+          updatedAt: localMaxUpdated,
+          tasks: state.tasks,
+          lists: state.lists,
+          sortBy: state.sortBy,
+          tombstones: state.tombstones,
+        };
 
-      // Upload local images not yet uploaded
-      for (const imgId of mergedImgIds) {
-        if (localImgKeys.has(imgId) && !uploadedSet.has(imgId)) {
-          const rec = await getImageBlob(imgId);
-          if (rec) {
-            const base64 = await blobToBase64(rec.blob);
-            await window.mcode.plugin.request("sync.uploadImage", {
-              image: { id: rec.id, mimeType: rec.mimeType, name: rec.name, base64 },
-            });
-            uploadedSet.add(imgId);
+        const merged = mergeRemotePayloads(localPayload, remote);
+        const mergedImgIds = Array.from(new Set(collectAllImageIds(merged.tasks)));
+        const localImgKeys = new Set(await listStoredImageIds());
+        const uploadedSet = loadUploadedImageSet();
+
+        // Upload local images not yet uploaded
+        for (const imgId of mergedImgIds) {
+          if (localImgKeys.has(imgId) && !uploadedSet.has(imgId)) {
+            const rec = await getImageBlob(imgId);
+            if (rec) {
+              const base64 = await blobToBase64(rec.blob);
+              await window.mcode.plugin.request("sync.uploadImage", {
+                image: { id: rec.id, mimeType: rec.mimeType, name: rec.name, base64 },
+              });
+              uploadedSet.add(imgId);
+            }
           }
+        }
+
+        // Download remote images missing locally
+        for (const imgId of mergedImgIds) {
+          if (!localImgKeys.has(imgId)) {
+            const dl = await window.mcode.plugin.request<{
+              image: { id: string; mimeType: string; name: string; base64: string } | null;
+            }>("sync.downloadImage", { imageId: imgId });
+            if (dl?.image?.base64) {
+              const blob = base64ToBlob(dl.image.base64, dl.image.mimeType);
+              await putImageBlob({
+                id: dl.image.id,
+                blob,
+                mimeType: dl.image.mimeType,
+                name: dl.image.name,
+                sizeBytes: blob.size,
+                createdAt: Date.now(),
+              });
+              uploadedSet.add(imgId);
+            }
+          }
+        }
+        saveUploadedImageSet(uploadedSet);
+
+        try {
+          await window.mcode.plugin.request("sync.push", {
+            payload: merged,
+            baseRevision: pullRes?.revision ?? null,
+          });
+          committedMerged = merged;
+          break;
+        } catch (pushErr) {
+          const pushMsg = pushErr instanceof Error ? pushErr.message : String(pushErr);
+          if (attempt === 0 && pushMsg.startsWith("CONFLICT:")) {
+            continue;
+          }
+          throw pushErr;
         }
       }
 
-      // Download remote images missing locally
-      for (const imgId of mergedImgIds) {
-        if (!localImgKeys.has(imgId)) {
-          const dl = await window.mcode.plugin.request<{
-            image: { id: string; mimeType: string; name: string; base64: string } | null;
-          }>("sync.downloadImage", { imageId: imgId });
-          if (dl?.image?.base64) {
-            const blob = base64ToBlob(dl.image.base64, dl.image.mimeType);
-            await putImageBlob({
-              id: dl.image.id,
-              blob,
-              mimeType: dl.image.mimeType,
-              name: dl.image.name,
-              sizeBytes: blob.size,
-              createdAt: Date.now(),
-            });
-            uploadedSet.add(imgId);
-          }
-        }
+      if (!committedMerged) {
+        throw new Error("Sync failed due to repeated conflicts");
       }
-      saveUploadedImageSet(uploadedSet);
 
-      // Push merged snapshot back to Drive
-      await window.mcode.plugin.request("sync.push", { payload: merged });
-
-      state.tasks = merged.tasks;
-      state.lists = merged.lists;
-      state.sortBy = merged.sortBy;
-      state.tombstones = merged.tombstones;
+      state.tasks = committedMerged.tasks;
+      state.lists = committedMerged.lists;
+      state.sortBy = committedMerged.sortBy;
+      state.tombstones = committedMerged.tombstones;
       state.lastSyncedAt = Date.now();
       state.syncPhase = "synced";
       state.syncError = "";
@@ -2452,14 +2385,11 @@ async function runCloudSync(silent = false): Promise<boolean> {
 /* ── Sync Configuration Modal ── */
 
 let syncDraft: SyncConfig | null = null;
-let showGasScript = false;
-let showSyncAdvanced = false;
 let syncBusyMsg = "";
 
 function openSyncModal(): void {
   syncDraft = { ...state.syncCfg };
   syncBusyMsg = "";
-  showSyncAdvanced = state.syncCfg.syncProvider === "gas";
   renderSyncModal();
   document.getElementById("syncModalMask")?.classList.add("open");
 }
@@ -2476,12 +2406,18 @@ function readDraftInputsIntoSyncDraft(): void {
   const chk = (id: string) =>
     Boolean((document.getElementById(id) as HTMLInputElement | null)?.checked);
 
-  if (document.getElementById("syncGasUrlInput")) syncDraft.gasEndpointUrl = val("syncGasUrlInput").trim();
-  if (document.getElementById("syncGasTokenInput")) syncDraft.gasSecretToken = val("syncGasTokenInput").trim();
-  if (document.getElementById("syncOAuthClientId")) syncDraft.gdriveClientId = val("syncOAuthClientId").trim();
-  if (document.getElementById("syncOAuthSecret")) syncDraft.gdriveClientSecret = val("syncOAuthSecret").trim();
-  if (document.getElementById("syncProxyInput")) syncDraft.syncProxyUrl = val("syncProxyInput").trim();
-  if (document.getElementById("syncAutoCheckbox")) syncDraft.syncAuto = chk("syncAutoCheckbox");
+  if (document.getElementById("syncServerUrlInput")) {
+    syncDraft.customServerUrl = val("syncServerUrlInput").trim();
+  }
+  if (document.getElementById("syncServerUserInput")) {
+    syncDraft.customServerUsername = val("syncServerUserInput").trim();
+  }
+  if (document.getElementById("syncServerPassInput")) {
+    syncDraft.customServerPassword = val("syncServerPassInput");
+  }
+  if (document.getElementById("syncAutoCheckbox")) {
+    syncDraft.syncAuto = chk("syncAutoCheckbox");
+  }
 }
 
 async function persistSyncConfig(cfg: SyncConfig): Promise<void> {
@@ -2489,13 +2425,9 @@ async function persistSyncConfig(cfg: SyncConfig): Promise<void> {
   await window.mcode.settings.set({
     syncProvider: cfg.syncProvider,
     syncAuto: cfg.syncAuto,
-    syncProxyUrl: cfg.syncProxyUrl,
-    gasEndpointUrl: cfg.gasEndpointUrl,
-    gasSecretToken: cfg.gasSecretToken,
-    gdriveClientId: cfg.gdriveClientId,
-    gdriveClientSecret: cfg.gdriveClientSecret,
-    gdriveRefreshToken: cfg.gdriveRefreshToken,
-    gdriveAccountEmail: cfg.gdriveAccountEmail,
+    customServerUrl: cfg.customServerUrl,
+    customServerUsername: cfg.customServerUsername,
+    customServerPassword: cfg.customServerPassword,
   });
   state.syncPhase = cfg.syncProvider === "local" ? "local" : isSyncConfigured(cfg) ? "idle" : "local";
   state.syncError = "";
@@ -2542,149 +2474,41 @@ function renderSyncModal(): void {
     {
       id: "local",
       name: zh ? "仅本地（默认）" : "Local Only",
-      desc: zh ? "数据仅存本机，无需任何登录" : "Stored locally on this device",
+      desc: zh ? "数据仅存本机，不发起网络请求" : "Stored locally on this device",
     },
     {
       id: "cloud",
-      name: zh ? "Google Drive 云同步" : "Google Drive Sync",
-      desc: zh ? "登录 Google 账号后多端自动同步" : "Sign in with Google to sync",
+      name: zh ? "服务器同步" : "Server Sync",
+      desc: zh ? "填写服务器地址与账号密码自动同步" : "Sign in with server URL & account",
     },
   ];
 
-  const googleLogoSvg = `<svg width="16" height="16" viewBox="0 0 24 24"><path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5c-.3 1.5-1.1 2.8-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.8z"/><path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.1 0-5.8-2.1-6.8-5H1.2v3.1C3.2 21.3 7.3 24 12 24z"/><path fill="#FBBC05" d="M5.2 14.3c-.2-.7-.4-1.5-.4-2.3s.1-1.6.4-2.3V6.6H1.2C.4 8.2 0 10.1 0 12s.4 3.8 1.2 5.4l4-3.1z"/><path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C17.9 1.2 15.2 0 12 0 7.3 0 3.2 2.7 1.2 6.6l4 3.1c1-2.9 3.7-4.9 6.8-4.9z"/></svg>`;
-
-  const hasClientId = Boolean(draft.gdriveClientId.trim() || hasBuiltinOAuthClient);
-  const authed = Boolean(draft.gdriveRefreshToken);
-
-  let providerBody = "";
-  if (!isCloud) {
-    providerBody = `
+  const providerBody = !isCloud
+    ? `
       <div class="sync-info-box">
         ${
           zh
-            ? "当前为<b>纯本地模式</b>，所有任务、子任务、笔记和图片仅存储在当前设备。切换到右侧「Google Drive 云同步」并登录你的 Google 账号即可在多台设备间自动双向同步，已有本地数据不会丢失。"
-            : "Running in <b>Local-Only mode</b>. Switch to Google Drive Sync and sign in anytime to sync across devices without losing local data."
+            ? "当前为<b>仅本地模式</b>，所有任务和图片仅保存在当前设备。切换到右侧「服务器同步」并填写服务器地址、账号与密码即可在多设备间自动同步。"
+            : "Running in <b>Local-Only mode</b>. Switch to Server Sync and enter your server URL, username, and password to sync across devices."
         }
-      </div>`;
-  } else {
-    let primaryCard = "";
-    if (draft.syncProvider === "gas") {
-      primaryCard = `
-        <div class="sync-field">
-          <label class="sync-field-label"><span>Apps Script Web App URL</span></label>
-          <input class="sync-input" id="syncGasUrlInput" type="url" placeholder="https://script.google.com/macros/s/.../exec" value="${escapeHtml(draft.gasEndpointUrl)}" />
-        </div>
-        <div class="sync-field">
-          <label class="sync-field-label"><span>${zh ? "访问密钥 (SECRET_TOKEN)" : "Secret Token"}</span></label>
-          <div class="sync-input-row">
-            <input class="sync-input" id="syncGasTokenInput" type="password" placeholder="${zh ? "与脚本内 SECRET_TOKEN 一致" : "Matches SECRET_TOKEN"}" value="${escapeHtml(draft.gasSecretToken)}" />
-            <button class="btn-secondary-sm" id="syncGenTokenBtn" type="button">${zh ? "生成密钥" : "Generate"}</button>
-          </div>
-        </div>
-        <div>
-          <button class="ghost-btn" id="toggleGasScriptBtn" type="button" style="padding-left:2px">
-            <span>${showGasScript ? (zh ? "▾ 收起服务端部署脚本" : "▾ Hide script") : (zh ? "▸ 查看 / 复制 Apps Script 服务端脚本" : "▸ View / Copy Apps Script code")}</span>
-          </button>
-          ${
-            showGasScript
-              ? `<div class="gas-script-box" style="margin-top:6px">
-                  <div class="gas-script-head">
-                    <span>Code.gs (Google Apps Script)</span>
-                    <button class="btn-secondary-sm" id="copyGasScriptBtn" type="button" style="padding:2px 9px">${zh ? "复制脚本" : "Copy"}</button>
-                  </div>
-                  <pre class="gas-script-code">${escapeHtml(GAS_SCRIPT_TEMPLATE)}</pre>
-                </div>`
-              : ""
-          }
-        </div>`;
-    } else if (authed) {
-      primaryCard = `
-        <div class="sync-account-card">
-          <div class="sync-account-meta">
-            <strong>${escapeHtml(draft.gdriveAccountEmail || (zh ? "已登录 Google 账号" : "Google Account Connected"))}</strong>
-            <span>${zh ? "已连接 Google Drive 专属同步空间，数据自动双向合并" : "Connected to Google Drive appDataFolder"}</span>
-          </div>
-          <button class="btn-secondary-sm" id="syncOAuthLogoutBtn" type="button">${zh ? "退出登录" : "Sign out"}</button>
-        </div>`;
-    } else if (hasClientId) {
-      primaryCard = `
-        <div class="sync-hero-card">
-          <h4>${zh ? "登录你的 Google 账号即可开始同步" : "Sign in with Google to start syncing"}</h4>
-          <p>${zh ? "待办任务与图片将安全保存在你 Google Drive 的应用专属隐藏空间中，不占用或打乱网盘文件。" : "Your tasks & images are stored privately in your Google Drive appDataFolder."}</p>
-          <button class="google-signin-btn" id="syncOAuthLoginBtn" type="button">
-            ${googleLogoSvg}
-            <span>${zh ? "使用 Google 账号登录" : "Sign in with Google"}</span>
-          </button>
-        </div>`;
-    } else {
-      primaryCard = `
-        <div class="sync-info-box">
-          ${
-            zh
-              ? "<b>首次配置提示：</b>尚未内置通用 Google Client ID。请在 <code style=\"font-size:11px\">Google Cloud Console → 凭据 → 创建 OAuth 客户端 ID（应用类型选「桌面应用」）</code>，将得到的 Client ID 填在下方即可一键登录（后续版本若内置默认 ID 则直接免填）。"
-              : "<b>First-time setup:</b> Enter a Desktop OAuth Client ID from Google Cloud Console to sign in."
-          }
-        </div>
-        <div class="sync-field">
-          <label class="sync-field-label"><span>Google OAuth Client ID</span></label>
-          <input class="sync-input" id="syncOAuthClientId" type="text" placeholder="xxxxxx.apps.googleusercontent.com" value="${escapeHtml(draft.gdriveClientId)}" />
-        </div>
-        <div class="sync-field">
-          <label class="sync-field-label"><span>${zh ? "Client Secret（若桌面端凭据包含请一并填入）" : "Client Secret (if issued)"}</span></label>
-          <input class="sync-input" id="syncOAuthSecret" type="password" placeholder="GOCSPX-..." value="${escapeHtml(draft.gdriveClientSecret)}" />
-        </div>
-        <div style="display:flex;justify-content:center;padding-top:2px">
-          <button class="google-signin-btn" id="syncOAuthLoginBtn" type="button">
-            ${googleLogoSvg}
-            <span>${zh ? "使用 Google 账号登录" : "Sign in with Google"}</span>
-          </button>
-        </div>`;
-    }
-
-    const advOAuthFields =
-      draft.syncProvider === "gdrive_oauth" && hasClientId
-        ? `
-          <div class="sync-field">
-            <label class="sync-field-label"><span>${zh ? "自定义 OAuth Client ID（可选覆盖）" : "Custom OAuth Client ID (optional)"}</span></label>
-            <input class="sync-input" id="syncOAuthClientId" type="text" placeholder="xxxxxx.apps.googleusercontent.com" value="${escapeHtml(draft.gdriveClientId)}" />
-          </div>
-          <div class="sync-field">
-            <label class="sync-field-label"><span>${zh ? "自定义 Client Secret（可选）" : "Custom Client Secret (optional)"}</span></label>
-            <input class="sync-input" id="syncOAuthSecret" type="password" placeholder="GOCSPX-..." value="${escapeHtml(draft.gdriveClientSecret)}" />
-          </div>`
-        : "";
-
-    const advSection = `
-      <div>
-        <button class="ghost-btn" id="toggleSyncAdvancedBtn" type="button" style="padding-left:2px">
-          <span>${showSyncAdvanced ? (zh ? "▾ 收起高级选项" : "▾ Hide advanced") : (zh ? "▸ 高级设置（连接方式 / 代理 / 自定义凭证）" : "▸ Advanced (Method / Proxy / Custom ID)")}</span>
-        </button>
-        ${
-          showSyncAdvanced
-            ? `<div class="sync-adv-box" style="margin-top:6px">
-                <div class="sync-field">
-                  <label class="sync-field-label"><span>${zh ? "同步连接方式" : "Connection Method"}</span></label>
-                  <div class="seg-group" style="width:fit-content">
-                    <button class="seg-btn ${draft.syncProvider === "gdrive_oauth" ? "active" : ""}" data-sync-submode="gdrive_oauth" type="button">${zh ? "Google 账号登录（推荐）" : "Google OAuth"}</button>
-                    <button class="seg-btn ${draft.syncProvider === "gas" ? "active" : ""}" data-sync-submode="gas" type="button">Apps Script</button>
-                  </div>
-                </div>
-                <label class="sync-check-row">
-                  <span>${zh ? "数据变更及切回窗口时自动同步" : "Auto-sync on changes & window focus"}</span>
-                  <input id="syncAutoCheckbox" type="checkbox" ${draft.syncAuto ? "checked" : ""} />
-                </label>
-                <div class="sync-field">
-                  <label class="sync-field-label"><span>${zh ? "HTTP 代理地址（可选，访问 Google 受限时填写）" : "HTTP Proxy URL (optional)"}</span></label>
-                  <input class="sync-input" id="syncProxyInput" type="text" placeholder="http://127.0.0.1:7890" value="${escapeHtml(draft.syncProxyUrl)}" />
-                </div>
-                ${advOAuthFields}
-              </div>`
-            : ""
-        }
-      </div>`;
-
-    providerBody = `${primaryCard}${advSection}`;
-  }
+      </div>`
+    : `
+      <div class="sync-field">
+        <label class="sync-field-label"><span>${zh ? "服务器地址" : "Server URL"}</span></label>
+        <input class="sync-input" id="syncServerUrlInput" type="url" placeholder="https://example.com" value="${escapeHtml(draft.customServerUrl)}" />
+      </div>
+      <div class="sync-field">
+        <label class="sync-field-label"><span>${zh ? "账号" : "Username"}</span></label>
+        <input class="sync-input" id="syncServerUserInput" type="text" autocomplete="username" placeholder="${zh ? "输入账号" : "Enter username"}" value="${escapeHtml(draft.customServerUsername)}" />
+      </div>
+      <div class="sync-field">
+        <label class="sync-field-label"><span>${zh ? "密码" : "Password"}</span></label>
+        <input class="sync-input" id="syncServerPassInput" type="password" autocomplete="current-password" placeholder="${zh ? "输入密码" : "Enter password"}" value="${escapeHtml(draft.customServerPassword)}" />
+      </div>
+      <label class="sync-check-row">
+        <span>${zh ? "数据变更及切回窗口时自动同步" : "Auto-sync on changes & window focus"}</span>
+        <input id="syncAutoCheckbox" type="checkbox" ${draft.syncAuto ? "checked" : ""} />
+      </label>`;
 
   card.innerHTML = `
     <div class="sync-modal-head">
@@ -2969,55 +2793,10 @@ function bindEvents(): void {
       if (m === "local") {
         syncDraft.syncProvider = "local";
       } else if (m === "cloud" && syncDraft.syncProvider === "local") {
-        syncDraft.syncProvider = "gdrive_oauth";
+        syncDraft.syncProvider = "custom_server";
       }
       syncBusyMsg = "";
       renderSyncModal();
-      return;
-    }
-    const syncSubBtn = target.closest<HTMLElement>("[data-sync-submode]");
-    if (syncSubBtn && syncDraft) {
-      readDraftInputsIntoSyncDraft();
-      const sm = syncSubBtn.dataset.syncSubmode;
-      if (sm === "gas" || sm === "gdrive_oauth") {
-        syncDraft.syncProvider = sm;
-        syncBusyMsg = "";
-        renderSyncModal();
-      }
-      return;
-    }
-    if (target.closest("#toggleSyncAdvancedBtn")) {
-      readDraftInputsIntoSyncDraft();
-      showSyncAdvanced = !showSyncAdvanced;
-      renderSyncModal();
-      return;
-    }
-    if (target.closest("#syncGenTokenBtn") && syncDraft) {
-      readDraftInputsIntoSyncDraft();
-      const bytes = new Uint8Array(18);
-      crypto.getRandomValues(bytes);
-      syncDraft.gasSecretToken = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-      renderSyncModal();
-      const tokInp = document.getElementById("syncGasTokenInput") as HTMLInputElement | null;
-      if (tokInp) tokInp.type = "text";
-      return;
-    }
-    if (target.closest("#toggleGasScriptBtn")) {
-      readDraftInputsIntoSyncDraft();
-      showGasScript = !showGasScript;
-      renderSyncModal();
-      return;
-    }
-    if (target.closest("#copyGasScriptBtn")) {
-      readDraftInputsIntoSyncDraft();
-      const token = syncDraft?.gasSecretToken.trim();
-      const code = token
-        ? GAS_SCRIPT_TEMPLATE.replace("REPLACE_WITH_YOUR_SECRET_TOKEN", token)
-        : GAS_SCRIPT_TEMPLATE;
-      void navigator.clipboard?.writeText(code).then(
-        () => showToast(state.locale === "zh" ? "已复制服务端脚本" : "Script copied"),
-        () => showToast(state.locale === "zh" ? "复制失败，请手动选中复制" : "Copy failed"),
-      );
       return;
     }
     if (target.closest("#syncTestBtn") && syncDraft) {
@@ -3039,50 +2818,6 @@ function bindEvents(): void {
           state.syncError = err instanceof Error ? err.message : String(err);
           renderSyncModal();
         });
-      return;
-    }
-    if (target.closest("#syncOAuthLoginBtn") && syncDraft) {
-      readDraftInputsIntoSyncDraft();
-      const zh = state.locale === "zh";
-      if (!syncDraft.gdriveClientId.trim() && !hasBuiltinOAuthClient) {
-        state.syncError = zh ? "请先填写 Google OAuth Client ID" : "Enter Google OAuth Client ID first";
-        renderSyncModal();
-        return;
-      }
-      syncBusyMsg = zh ? "等待浏览器授权…" : "Waiting for browser…";
-      state.syncError = "";
-      renderSyncModal();
-      void (async () => {
-        try {
-          const res = await window.mcode.plugin.request<{ authUrl: string }>("oauth.start", {
-            clientId: syncDraft.gdriveClientId,
-            clientSecret: syncDraft.gdriveClientSecret,
-            proxyUrl: syncDraft.syncProxyUrl,
-          });
-          if (res?.authUrl) {
-            await window.mcode.host.call("shell.openExternal", { url: res.authUrl });
-          }
-        } catch (err) {
-          syncBusyMsg = "";
-          state.syncError = err instanceof Error ? err.message : String(err);
-          renderSyncModal();
-        }
-      })();
-      return;
-    }
-    if (target.closest("#syncOAuthLogoutBtn") && syncDraft) {
-      readDraftInputsIntoSyncDraft();
-      void window.mcode.plugin.request("oauth.logout").then(() => {
-        if (syncDraft) {
-          syncDraft.gdriveRefreshToken = "";
-          syncDraft.gdriveAccountEmail = "";
-        }
-        state.syncCfg.gdriveRefreshToken = "";
-        state.syncCfg.gdriveAccountEmail = "";
-        syncBusyMsg = "";
-        renderSyncModal();
-        updateSyncStatusButton();
-      });
       return;
     }
     if (target.closest("#syncNowBtn") && syncDraft) {
@@ -3989,34 +3724,28 @@ async function boot(): Promise<void> {
       showCompleted?: boolean;
       syncProvider?: SyncProvider;
       syncAuto?: boolean;
-      syncProxyUrl?: string;
-      gasEndpointUrl?: string;
-      gasSecretToken?: string;
-      gdriveClientId?: string;
-      gdriveClientSecret?: string;
-      gdriveRefreshToken?: string;
-      gdriveAccountEmail?: string;
+      customServerUrl?: string;
+      customServerUsername?: string;
+      customServerPassword?: string;
     }>();
     if (settings.defaultPriority === "high") state.qa.priority = 0;
     else if (settings.defaultPriority === "low") state.qa.priority = 2;
     else state.qa.priority = 1;
     if (typeof settings.showCompleted === "boolean") state.showCompleted = settings.showCompleted;
 
-    if (
-      settings.syncProvider === "local" ||
-      settings.syncProvider === "gas" ||
-      settings.syncProvider === "gdrive_oauth"
-    ) {
+    if (settings.syncProvider === "local" || settings.syncProvider === "custom_server") {
       state.syncCfg.syncProvider = settings.syncProvider;
     }
     if (typeof settings.syncAuto === "boolean") state.syncCfg.syncAuto = settings.syncAuto;
-    if (typeof settings.syncProxyUrl === "string") state.syncCfg.syncProxyUrl = settings.syncProxyUrl;
-    if (typeof settings.gasEndpointUrl === "string") state.syncCfg.gasEndpointUrl = settings.gasEndpointUrl;
-    if (typeof settings.gasSecretToken === "string") state.syncCfg.gasSecretToken = settings.gasSecretToken;
-    if (typeof settings.gdriveClientId === "string") state.syncCfg.gdriveClientId = settings.gdriveClientId;
-    if (typeof settings.gdriveClientSecret === "string") state.syncCfg.gdriveClientSecret = settings.gdriveClientSecret;
-    if (typeof settings.gdriveRefreshToken === "string") state.syncCfg.gdriveRefreshToken = settings.gdriveRefreshToken;
-    if (typeof settings.gdriveAccountEmail === "string") state.syncCfg.gdriveAccountEmail = settings.gdriveAccountEmail;
+    if (typeof settings.customServerUrl === "string") {
+      state.syncCfg.customServerUrl = settings.customServerUrl;
+    }
+    if (typeof settings.customServerUsername === "string") {
+      state.syncCfg.customServerUsername = settings.customServerUsername;
+    }
+    if (typeof settings.customServerPassword === "string") {
+      state.syncCfg.customServerPassword = settings.customServerPassword;
+    }
   } catch {
     // defaults apply
   }
@@ -4086,49 +3815,6 @@ async function boot(): Promise<void> {
       renderAll();
     }
   });
-  window.mcode.on("worker.event", (msg: { event?: string; payload?: unknown }) => {
-    if (msg?.event === "oauth.completed") {
-      const p = (msg.payload ?? {}) as { ok?: boolean; email?: string; error?: string };
-      const zh = state.locale === "zh";
-      syncBusyMsg = "";
-      if (p.ok) {
-        void window.mcode.settings
-          .get<{ gdriveRefreshToken?: string; gdriveAccountEmail?: string }>()
-          .then((s: { gdriveRefreshToken?: string; gdriveAccountEmail?: string }) => {
-            state.syncCfg.syncProvider = "gdrive_oauth";
-            state.syncCfg.gdriveRefreshToken = s.gdriveRefreshToken ?? "";
-            state.syncCfg.gdriveAccountEmail = s.gdriveAccountEmail ?? p.email ?? "";
-            if (syncDraft) {
-              syncDraft.syncProvider = "gdrive_oauth";
-              syncDraft.gdriveRefreshToken = state.syncCfg.gdriveRefreshToken;
-              syncDraft.gdriveAccountEmail = state.syncCfg.gdriveAccountEmail;
-            }
-            state.syncError = "";
-            state.syncPhase = "idle";
-            updateSyncStatusButton();
-            if (document.getElementById("syncModalMask")?.classList.contains("open")) {
-              renderSyncModal();
-            }
-            showToast(zh ? "Google Drive 授权成功" : "Google Drive connected");
-            void runCloudSync(false);
-          });
-      } else {
-        state.syncError = p.error || (zh ? "Google 授权失败" : "Google OAuth failed");
-        if (document.getElementById("syncModalMask")?.classList.contains("open")) {
-          renderSyncModal();
-        }
-      }
-    }
-  });
-
-  if (SYNC_UI_ENABLED) {
-    try {
-      const wst = await window.mcode.plugin.request<{ hasBuiltinClient?: boolean }>("sync.status");
-      hasBuiltinOAuthClient = Boolean(wst?.hasBuiltinClient);
-    } catch {
-      // ignore if worker unavailable
-    }
-  }
 
   renderAll();
   updateSyncStatusButton();

@@ -1081,12 +1081,12 @@ html[data-layout="sidebar"] .task-scroll {
   pointer-events: none;
 }
 
-/* Priority-Tinted Circular Checkbox */
+/* Priority-Tinted Rounded-Square Checkbox */
 .check-circle {
   width: 16px;
   height: 16px;
   margin-top: 1px;
-  border-radius: 50%;
+  border-radius: 4px;
   border: 1.6px solid var(--p3);
   display: inline-flex;
   align-items: center;
