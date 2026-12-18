@@ -83,8 +83,12 @@
     {
       "key": "customServerUrl",
       "title": {
-        "zh": "服务器地址",
-        "en": "Server URL"
+        "zh": "服务器 IP",
+        "en": "Server IP"
+      },
+      "description": {
+        "zh": "只需填写服务器 IP（无需填写 http://，默认连接 8787 端口）",
+        "en": "Enter server IP only (no http:// needed, defaults to port 8787)"
       },
       "type": "string",
       "default": ""

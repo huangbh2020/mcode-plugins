@@ -7,6 +7,7 @@
 import http from "node:http";
 import https from "node:https";
 
+const DEFAULT_SYNC_PORT = 8787;
 const MAX_REDIRECTS = 5;
 const REQUEST_TIMEOUT_MS = 25_000;
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,96}$/;
@@ -93,21 +94,41 @@ async function readSettings(bridge) {
   return res?.values || {};
 }
 
+function normalizeServerBaseUrl(rawInput) {
+  const raw = String(rawInput || "").trim().replace(/\/+$/, "");
+  if (!raw) throw new Error("请先填写服务器 IP");
+
+  const hasScheme = /^https?:\/\//i.test(raw);
+  let candidate = raw;
+  if (!hasScheme) {
+    // Wrap bare IPv6 address (multiple colons without brackets) before building URL
+    const needsBrackets = !raw.startsWith("[") && (raw.match(/:/g) || []).length > 1;
+    candidate = `http://${needsBrackets ? `[${raw}]` : raw}`;
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    throw new Error("服务器 IP 格式无效");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("服务器地址格式无效");
+  }
+  if (!parsed.hostname) {
+    throw new Error("服务器 IP 格式无效");
+  }
+  if (!hasScheme && !parsed.port) {
+    parsed.port = String(DEFAULT_SYNC_PORT);
+  }
+  return parsed.toString().replace(/\/+$/, "");
+}
+
 function assertServerConfig(cfg) {
-  const baseUrl = String(cfg.customServerUrl || "").trim().replace(/\/+$/, "");
+  const baseUrl = normalizeServerBaseUrl(cfg.customServerIp ?? cfg.customServerUrl);
   const username = String(cfg.customServerUsername || "").trim();
   const password = String(cfg.customServerPassword || "");
 
-  if (!baseUrl) throw new Error("请先填写服务器地址");
-  let parsed;
-  try {
-    parsed = new URL(baseUrl);
-  } catch {
-    throw new Error("服务器地址格式无效");
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error("服务器地址仅支持 http:// 或 https://");
-  }
   if (!username) throw new Error("请先填写账号");
   if (!password) throw new Error("请先填写密码");
 
@@ -140,7 +161,7 @@ export async function activate(bridge) {
     const configured =
       provider === "custom_server" &&
       Boolean(
-        String(cfg.customServerUrl || "").trim() &&
+        String(cfg.customServerIp ?? cfg.customServerUrl ?? "").trim() &&
           String(cfg.customServerUsername || "").trim() &&
           String(cfg.customServerPassword || ""),
       );

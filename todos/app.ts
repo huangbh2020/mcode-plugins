@@ -2479,7 +2479,7 @@ function renderSyncModal(): void {
     {
       id: "cloud",
       name: zh ? "服务器同步" : "Server Sync",
-      desc: zh ? "填写服务器地址与账号密码自动同步" : "Sign in with server URL & account",
+      desc: zh ? "填写服务器 IP 与账号密码自动同步" : "Sign in with server IP & account",
     },
   ];
 
@@ -2488,14 +2488,17 @@ function renderSyncModal(): void {
       <div class="sync-info-box">
         ${
           zh
-            ? "当前为<b>仅本地模式</b>，所有任务和图片仅保存在当前设备。切换到右侧「服务器同步」并填写服务器地址、账号与密码即可在多设备间自动同步。"
-            : "Running in <b>Local-Only mode</b>. Switch to Server Sync and enter your server URL, username, and password to sync across devices."
+            ? "当前为<b>仅本地模式</b>，所有任务和图片仅保存在当前设备。切换到右侧「服务器同步」并填写服务器 IP、账号与密码即可在多设备间自动同步。"
+            : "Running in <b>Local-Only mode</b>. Switch to Server Sync and enter your server IP, username, and password to sync across devices."
         }
       </div>`
     : `
       <div class="sync-field">
-        <label class="sync-field-label"><span>${zh ? "服务器地址" : "Server URL"}</span></label>
-        <input class="sync-input" id="syncServerUrlInput" type="url" placeholder="https://example.com" value="${escapeHtml(draft.customServerUrl)}" />
+        <label class="sync-field-label">
+          <span>${zh ? "服务器 IP" : "Server IP"}</span>
+          <span style="font-weight:400;color:var(--content-subtle)">${zh ? "默认端口 8787" : "Default port 8787"}</span>
+        </label>
+        <input class="sync-input" id="syncServerUrlInput" type="text" placeholder="123.45.67.89" value="${escapeHtml(draft.customServerUrl)}" />
       </div>
       <div class="sync-field">
         <label class="sync-field-label"><span>${zh ? "账号" : "Username"}</span></label>
