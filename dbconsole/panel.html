@@ -1,0 +1,744 @@
+<!doctype html>
+<html lang="zh" data-theme="dark" data-layout="mainTab">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>数据库工作台</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body data-state="empty" data-env="local">
+    <div class="app-shell" id="appShell">
+      <!-- ====== 统一左侧资源栏：数据源 + 数据库对象 / 片段 ====== -->
+      <aside class="sidebar-col" id="sidebarCol">
+        <div class="sb-tabs" role="tablist" aria-label="侧栏视图">
+          <button class="sb-tab active" data-sbtab="explorer" type="button" role="tab" aria-selected="true">
+            <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.8"/><path d="M4.5 5.5v13c0 1.55 3.36 2.8 7.5 2.8s7.5-1.25 7.5-2.8v-13"/><path d="M4.5 12c0 1.55 3.36 2.8 7.5 2.8s7.5-1.25 7.5-2.8"/></svg>
+            <span>数据源与表</span>
+          </button>
+          <button class="sb-tab" data-sbtab="snippets" type="button" role="tab" aria-selected="false">
+            <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5v14z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg>
+            <span>SQL 片段</span>
+            <span class="sb-tab-badge" id="navSnipCount">0</span>
+          </button>
+        </div>
+
+        <!-- Tab 1: 数据源 + 对象树 -->
+        <div class="sb-pane" id="sbPaneExplorer">
+          <!-- 数据源分组（可收起） -->
+          <section class="sb-section sb-conns-section" id="connsSection">
+            <div class="sb-section-head">
+              <button class="sb-group-toggle open" id="toggleConnsGroupBtn" type="button" aria-expanded="true">
+                <svg class="ic-xs chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+                <span>数据源</span>
+                <span class="g-count" id="connsCount">0</span>
+              </button>
+              <button class="sb-icon-btn" id="newConnNavBtn" type="button" title="新建数据库连接">
+                <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+              </button>
+            </div>
+            <div class="sb-conns-body" id="connsGroupBody">
+              <div class="nav-list" id="connList"></div>
+            </div>
+          </section>
+
+          <div class="sb-divider"></div>
+
+          <!-- 数据库对象浏览器 -->
+          <section class="sb-section sb-schema-section" id="schemaSection">
+            <div class="sb-schema-head">
+              <div class="tree-db-bar">
+                <button class="db-picker-btn" id="dbPickerBtn" type="button" title="切换数据库 / Schema">
+                  <span class="db-dot mysql" id="treeDbDot"></span>
+                  <span class="db-name" id="currentDbName">未选择库</span>
+                  <svg class="ic-xs chev-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+                </button>
+                <div class="db-dropdown" id="dbDropdown"></div>
+                <button class="sb-icon-btn" id="collapseAllTablesBtn" type="button" title="收起全部表字段">
+                  <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 15l5-5 5 5"/><path d="M7 9l5-5 5 5"/></svg>
+                </button>
+                <button class="sb-icon-btn" id="treeRefreshBtn" type="button" title="刷新库与对象元数据">
+                  <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v4h-4"/></svg>
+                </button>
+              </div>
+              <div class="tree-search">
+                <svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+                <input id="treeSearchInput" type="text" placeholder="搜索表名、视图或注释…" />
+                <button class="search-clear hidden" id="treeSearchClearBtn" type="button" title="清空搜索">
+                  <svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="tree-scroll" id="treeScroll"></div>
+            <div class="tree-placeholder">
+              <svg class="ph-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.8"/><path d="M4.5 5.5v13c0 1.55 3.36 2.8 7.5 2.8s7.5-1.25 7.5-2.8v-13"/></svg>
+              <div>连接上方数据源后<br />自动加载库、表与字段</div>
+            </div>
+          </section>
+        </div>
+
+        <!-- Tab 2: SQL 片段快捷面板 -->
+        <div class="sb-pane hidden" id="sbPaneSnippets">
+          <div class="sb-snip-top">
+            <div class="tree-search">
+              <svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+              <input id="sideSnipSearch" type="text" placeholder="搜片段名称 / SQL…" />
+            </div>
+            <div class="sb-snip-folders" id="sideSnipFolders"></div>
+          </div>
+          <div class="sb-snip-list" id="sideSnipList"></div>
+          <div class="sb-snip-foot">
+            <button class="btn-primary-sm" id="navNewSnipBtn" type="button" style="flex: 1; justify-content: center">新建片段</button>
+            <button class="btn-secondary-sm" id="openSnipLibNavBtn" type="button" title="打开完整片段库">管理</button>
+          </div>
+        </div>
+      </aside>
+
+      <div class="pane-resizer" id="resizerSidebar" role="separator" aria-orientation="vertical"></div>
+
+      <!-- ====== 主工作区 ====== -->
+      <section class="main-col">
+        <div class="prod-accent-bar" title="当前处于生产环境连接"></div>
+
+        <header class="main-header">
+          <div class="main-title-wrap">
+            <button class="icon-btn" id="toggleLeftBtn" type="button" title="收起 / 展开左侧栏">
+              <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+            </button>
+
+            <div class="context-trigger-wrap">
+              <button class="context-btn" id="contextSwitcherBtn" type="button" title="切换连接或数据库">
+                <span class="crumb-ic" id="mainCrumbIc">
+                  <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.8"/><path d="M4.5 5.5v13c0 1.55 3.36 2.8 7.5 2.8s7.5-1.25 7.5-2.8v-13"/><path d="M4.5 12c0 1.55 3.36 2.8 7.5 2.8s7.5-1.25 7.5-2.8"/></svg>
+                </span>
+                <span class="main-title-block">
+                  <span class="main-title">
+                    <span class="path" id="mainTitlePath">数据库工作台</span>
+                    <svg class="ic-xs ctx-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+                  </span>
+                  <span class="main-subtitle" id="mainSubtitle">支持 MySQL · PostgreSQL · SQLite</span>
+                </span>
+              </button>
+
+              <!-- 窄版 / 侧栏 统一切换浮层（连接 + 库 + 表） -->
+              <div class="quick-switcher-pop" id="quickSwitcherPop">
+                <div class="qs-tabs">
+                  <button class="qs-tab active" data-qstab="conns" type="button">数据源</button>
+                  <button class="qs-tab" data-qstab="dbs" type="button">库/Schema</button>
+                  <button class="qs-tab" data-qstab="tables" type="button">数据表</button>
+                </div>
+                <div class="qs-search hidden" id="qsSearchWrap">
+                  <svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+                  <input id="qsSearchInput" type="text" placeholder="快速筛选…" />
+                </div>
+                <div class="qs-body" id="qsBody"></div>
+                <div class="qs-foot">
+                  <button class="btn-secondary-sm" id="qsNewConnBtn" type="button" style="flex: 1; justify-content: center">+ 新建连接</button>
+                  <button class="ghost-btn" id="qsOpenSnipsBtn" type="button">片段库</button>
+                </div>
+              </div>
+            </div>
+
+            <span class="status-pill" id="connPill"><span class="sp-dot"></span><span id="connPillText">未连接</span></span>
+
+            <button class="readonly-pill hidden" id="readonlyToggleBtn" type="button" title="点击临时解锁写入权限（5 分钟后自动恢复只读）">
+              <svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+              <span id="readonlyText">只读</span>
+            </button>
+          </div>
+
+          <div class="header-actions">
+            <button class="ghost-btn hidden" id="copySchemaBtn" type="button" title="复制精简表结构（方便贴入 AI 对话提问）">
+              <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
+              <span class="ha-label">复制 Schema</span>
+            </button>
+            <button class="ghost-btn hidden" id="toggleDetailBtn" type="button" title="展开 / 收起右侧表结构详情">
+              <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
+              <span class="ha-label">表结构</span>
+            </button>
+            <button class="icon-btn" id="openSnipHeaderBtn" type="button" title="打开 SQL 片段库">
+              <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5v14z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg>
+            </button>
+            <button class="icon-btn danger hidden" id="disconnectBtn" type="button" title="断开当前连接">
+              <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v8"/><path d="M6.2 6.5a8 8 0 1 0 11.6 0"/></svg>
+            </button>
+          </div>
+        </header>
+
+        <!-- 窄版 / 侧栏 快捷导航条 -->
+        <div class="sidebar-filter-strip">
+          <button class="chip active" id="narrowConnBtn" type="button">数据源</button>
+          <button class="chip" id="narrowTableBtn" type="button">表 (0)</button>
+          <button class="chip" data-rpanel-jump="result" type="button">结果 <span class="chip-num" id="narrowResCount">0</span></button>
+          <button class="chip" data-rpanel-jump="hist" type="button">历史 <span class="chip-num" id="narrowHistCount">0</span></button>
+          <button class="chip" id="narrowSnipBtn" type="button">片段</button>
+        </div>
+
+        <div class="main-body">
+          <!-- 查询标签页 -->
+          <div class="qtabs-strip" id="qtabsStrip"></div>
+
+          <!-- SQL 编辑器 -->
+          <div class="editor-card" id="editorCard">
+            <div class="editor-toolbar">
+              <div class="tb-group">
+                <button class="btn-primary-sm" id="runBtn" type="button" title="运行光标所在语句或选中内容 (Ctrl+Enter)">
+                  <svg class="ic-xs" id="runBtnIc" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M8 5.5v13l11-6.5z"/></svg>
+                  <span id="runBtnText">运行</span>
+                </button>
+                <button class="ghost-btn" id="runAllBtn" type="button" title="按顺序执行编辑器中所有语句">全部运行</button>
+                <button class="ghost-btn" id="explainBtn" type="button" title="查看当前 SQL 执行计划">EXPLAIN</button>
+              </div>
+              <span class="tb-sep"></span>
+              <div class="tb-group">
+                <button class="ghost-btn" id="formatBtn" type="button" title="格式化 SQL">
+                  <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
+                  <span class="tb-label">格式化</span>
+                </button>
+                <button class="ghost-btn" id="triggerAcBtn" type="button" title="唤起智能补全 (Ctrl+Space)">
+                  <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>
+                  <span class="tb-label">补全</span>
+                </button>
+                <button class="ghost-btn" id="saveSnipBtn" type="button" title="保存为常用 SQL 片段 (Ctrl+S)">
+                  <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21 7 14.2l-5-4.9 6.9-1z"/></svg>
+                  <span class="tb-label">存片段</span>
+                </button>
+              </div>
+              <span class="tb-right">
+                <span class="kbd-hint">Ctrl+↵</span>
+                <button class="icon-btn" id="clearEditorBtn" type="button" title="清空当前编辑器">
+                  <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6.5 7l1 12a1 1 0 0 0 1 .9h7a1 1 0 0 0 1-.9l1-12"/></svg>
+                </button>
+              </span>
+            </div>
+            <div class="editor-body">
+              <div class="editor-gutter" id="editorGutter"></div>
+              <div class="editor-stage">
+                <pre class="editor-highlight" id="editorHighlight" aria-hidden="true"></pre>
+                <textarea class="editor-textarea" id="sqlInput" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="输入 SQL 查询…（FROM / 别名. 自动补全，Ctrl+Space 唤起，Ctrl+Enter 执行）"></textarea>
+              </div>
+            </div>
+            <!-- 上下文自动补全浮层 -->
+            <div class="ac-popup" id="acPopup" role="listbox">
+              <div class="ac-head">
+                <span id="acContextTitle">智能补全</span>
+                <span>Ctrl+Space</span>
+              </div>
+              <div class="ac-list" id="acList"></div>
+              <div class="ac-foot">
+                <span>↑↓ 选择 · Tab / ↵ 采纳</span>
+                <span>Esc 关闭</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="vresizer" id="resizerV" role="separator" aria-orientation="horizontal"></div>
+
+          <!-- 结果区 -->
+          <div class="results-card">
+            <div class="results-head">
+              <div class="rtab-group">
+                <button class="rtab active" data-rpanel="result" type="button">结果 <span class="r-num" id="resultCountBadge">0</span></button>
+                <button class="rtab" data-rpanel="msg" type="button">消息 <span class="r-num" id="msgCountBadge">0</span></button>
+                <button class="rtab" data-rpanel="hist" type="button">历史 <span class="r-num" id="histCountBadge">0</span></button>
+              </div>
+              <span class="rh-right" id="resultActions">
+                <span class="mode-tag ro" id="resultModeTag">未执行</span>
+                <button class="btn-primary-sm save-edits-btn hidden" id="saveEditsBtn" type="button" title="提交表格中的所有修改 (Ctrl+S)">
+                  <svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+                  <span class="rh-label" id="saveEditsLabel">保存</span>
+                </button>
+                <button class="ghost-btn hidden" id="discardEditsBtn" type="button" title="放弃未保存的表格修改">
+                  <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10h11a5 5 0 0 1 0 10H9"/><path d="M7 6L3 10l4 4"/></svg>
+                  <span class="rh-label">放弃</span>
+                </button>
+                <button class="ghost-btn hidden" id="toggleFilterBtn" type="button" title="显示 / 隐藏快速筛选条">
+                  <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18l-7 8v5l-4 2v-7z"/></svg>
+                  <span class="rh-label">筛选</span>
+                </button>
+                <button class="ghost-btn hidden" id="addRowBtn" type="button" title="向当前表新增一行">
+                  <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+                  <span class="rh-label">新增</span>
+                </button>
+                <button class="ghost-btn danger-ghost hidden" id="delRowsBtn" type="button" disabled title="删除勾选行">
+                  <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6.5 7l1 12a1 1 0 0 0 1 .9h7a1 1 0 0 0 1-.9l1-12"/></svg>
+                  <span class="rh-label">删除</span>
+                </button>
+                <button class="ghost-btn" id="exportBtn" type="button" disabled title="导出查询结果">
+                  <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10l5 5 5-5"/><path d="M4.5 19h15"/></svg>
+                  <span class="rh-label">导出</span>
+                </button>
+              </span>
+            </div>
+
+            <!-- 结果面板 -->
+            <div class="rpanel" id="panelResult">
+              <div class="filter-bar hidden" id="filterBar">
+                <span class="filter-label">筛选</span>
+                <select class="f-ctrl mono" id="filterCol"></select>
+                <select class="f-ctrl" id="filterOp">
+                  <option value="LIKE">包含 (LIKE)</option>
+                  <option value="=">等于 (=)</option>
+                  <option value="!=">不等于 (!=)</option>
+                  <option value=">">大于 (&gt;)</option>
+                  <option value="<">小于 (&lt;)</option>
+                  <option value="IS NULL">为空 (NULL)</option>
+                  <option value="IS NOT NULL">非空</option>
+                </select>
+                <input class="f-ctrl f-val mono" id="filterVal" type="text" placeholder="输入值后按回车…" />
+                <button class="btn-primary-sm" id="applyFilterBtn" type="button" style="padding: 3.5px 10px">应用</button>
+                <button class="ghost-btn" id="clearFilterBtn" type="button" style="padding: 3.5px 8px">重置</button>
+              </div>
+              <div class="grid-scroll" id="gridScroll">
+                <div class="grid-empty">
+                  <svg class="empty-inline-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 9.5h17M9.5 9.5v10"/></svg>
+                  <div>双击左侧数据表预览数据，或在上方输入 SQL 按 <b>Ctrl+Enter</b> 执行</div>
+                </div>
+              </div>
+              <div class="cell-preview-bar hidden" id="cellPreviewBar">
+                <div class="cp-meta">
+                  <span class="cp-col" id="cpCol"></span>
+                  <span class="cp-type" id="cpType"></span>
+                </div>
+                <div class="cp-val" id="cpVal"></div>
+                <div class="cp-acts">
+                  <button class="ghost-btn hidden" id="cpFormatJsonBtn" type="button" style="padding: 2px 7px; font-size: 11px">美化 JSON</button>
+                  <button class="ghost-btn" id="cpCopyBtn" type="button" style="padding: 2px 7px; font-size: 11px">复制值</button>
+                  <button class="icon-btn" id="cpCloseBtn" type="button" style="width: 22px; height: 22px" title="收起预览">
+                    <svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+                  </button>
+                </div>
+              </div>
+              <div class="results-foot">
+                <span class="foot-main" id="footMain">就绪</span>
+                <span class="pager" id="pagerBar"></span>
+              </div>
+            </div>
+
+            <!-- 消息面板 -->
+            <div class="rpanel hidden" id="panelMsg">
+              <div class="msg-scroll" id="msgList"></div>
+            </div>
+
+            <!-- 历史面板 -->
+            <div class="rpanel hidden" id="panelHist">
+              <div class="hist-toolbar">
+                <input class="f-ctrl hist-search" id="histSearchInput" type="text" placeholder="搜索历史 SQL…" />
+                <button class="pill-filter active" data-hfilter="all" type="button">全部</button>
+                <button class="pill-filter" data-hfilter="ok" type="button">成功</button>
+                <button class="pill-filter" data-hfilter="err" type="button">失败</button>
+                <span style="flex: 1"></span>
+                <button class="ghost-btn" id="clearHistBtn" type="button" style="font-size: 11px">清空</button>
+              </div>
+              <div class="msg-scroll" id="histList"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 智能空状态：有已保存连接时展示快捷连接卡片，无连接时展示引导 -->
+        <div class="empty-hero" id="emptyHero">
+          <div class="empty-hero-inner">
+            <div class="empty-ic">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.8"/><path d="M4.5 5.5v13c0 1.55 3.36 2.8 7.5 2.8s7.5-1.25 7.5-2.8v-13"/><path d="M4.5 12c0 1.55 3.36 2.8 7.5 2.8s7.5-1.25 7.5-2.8"/></svg>
+            </div>
+            <div class="empty-title" id="emptyHeroTitle">选择或新建数据库连接</div>
+            <div class="empty-desc" id="emptyHeroDesc">连接 MySQL / PostgreSQL / SQLite 开始浏览库表与执行查询。连接信息持久化保存在本地，密码经系统加密或仅驻留内存。</div>
+
+            <!-- 已保存连接快捷卡片网格 -->
+            <div class="empty-conn-grid hidden" id="emptyConnGrid"></div>
+
+            <!-- 无连接时的快速创建类型入口 -->
+            <div class="empty-quick-types" id="emptyQuickTypes">
+              <button class="quick-type-btn" data-quick-type="mysql" type="button">
+                <span class="type-badge mysql">My</span>
+                <span><strong>MySQL</strong><small>默认 3306</small></span>
+              </button>
+              <button class="quick-type-btn" data-quick-type="pg" type="button">
+                <span class="type-badge pg">Pg</span>
+                <span><strong>PostgreSQL</strong><small>默认 5432</small></span>
+              </button>
+              <button class="quick-type-btn" data-quick-type="sqlite" type="button">
+                <span class="type-badge sqlite">Lt</span>
+                <span><strong>SQLite</strong><small>本地文件</small></span>
+              </button>
+            </div>
+
+            <div class="empty-actions">
+              <button class="btn-primary-sm" id="emptyNewConnBtn" type="button">+ 新建连接</button>
+              <button class="btn-secondary-sm hidden" id="reconnectLastBtn" type="button">连接最近数据源</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <div class="pane-resizer" id="resizerDetail" role="separator" aria-orientation="vertical"></div>
+
+      <!-- ====== 右侧表结构详情面板（按需展开） ====== -->
+      <aside class="detail-col">
+        <div class="detail-topbar">
+          <div class="detail-topbar-left">
+            <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="color: var(--accent); flex-shrink: 0"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 9.5h17M9.5 9.5v10"/></svg>
+            <span class="detail-title" id="detailTableTitle">-</span>
+            <span class="status-pill" id="detailTableType">表</span>
+          </div>
+          <button class="icon-btn" id="closeDetailBtn" type="button" title="收起表结构">
+            <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+          </button>
+        </div>
+        <div class="detail-seg-wrap">
+          <div class="seg-group" style="width: 100%">
+            <button class="seg-btn active" style="flex: 1" data-dpanel="struct" type="button">字段结构</button>
+            <button class="seg-btn" style="flex: 1" data-dpanel="idx" type="button">索引</button>
+            <button class="seg-btn" style="flex: 1" data-dpanel="ddl" type="button">DDL</button>
+          </div>
+        </div>
+        <div class="detail-info" id="detailInfo"></div>
+        <div class="dpanel" id="dpanelStruct">
+          <div class="col-scroll" id="detailColsList"></div>
+        </div>
+        <div class="dpanel col-scroll hidden" id="dpanelIdx"></div>
+        <div class="dpanel hidden" id="dpanelDDL">
+          <div class="ddl-block" id="detailDdlBlock"></div>
+        </div>
+        <div class="detail-foot">
+          <button class="btn-primary-sm" id="detailOpenDataBtn" type="button" style="flex: 1; justify-content: center">打开表数据</button>
+          <button class="btn-secondary-sm" id="detailCopyDdlBtn" type="button">复制 DDL</button>
+        </div>
+      </aside>
+    </div>
+
+    <!-- 表对象右键菜单 -->
+    <div class="ctx-menu" id="tableCtxMenu">
+      <button class="ctx-item" data-tctx="open" type="button"><span>打开表数据</span><span class="ctx-hint">双击</span></button>
+      <button class="ctx-item" data-tctx="struct" type="button"><span>查看结构与 DDL</span></button>
+      <div class="ctx-sep"></div>
+      <button class="ctx-item" data-tctx="select" type="button"><span>新建 SELECT 查询</span></button>
+      <button class="ctx-item" data-tctx="insert-name" type="button"><span>插入表名到光标</span></button>
+      <button class="ctx-item" data-tctx="copy-name" type="button"><span>复制表名</span></button>
+    </div>
+
+    <!-- 网格右键菜单 -->
+    <div class="ctx-menu" id="gridCtxMenu">
+      <button class="ctx-item" data-ctx="copy-cell" type="button"><span>复制单元格值</span><span class="ctx-hint">Text</span></button>
+      <button class="ctx-item" data-ctx="copy-in" type="button"><span>复制该列为 IN (...)</span><span class="ctx-hint">SQL</span></button>
+      <button class="ctx-item" data-ctx="copy-insert" type="button"><span>复制整行为 INSERT SQL</span></button>
+      <button class="ctx-item" data-ctx="copy-json" type="button"><span>复制整行为 JSON</span></button>
+      <div class="ctx-sep" id="ctxEditSep"></div>
+      <button class="ctx-item" data-ctx="edit-cell" type="button"><span>编辑单元格</span><span class="ctx-hint">双击</span></button>
+      <button class="ctx-item" data-ctx="set-null" type="button"><span>设为 NULL</span></button>
+      <button class="ctx-item" data-ctx="dup-row" type="button"><span>复制为新行 (INSERT)</span></button>
+      <button class="ctx-item danger" data-ctx="del-row" type="button"><span>删除当前行…</span></button>
+    </div>
+
+    <!-- 导出格式菜单 -->
+    <div class="ctx-menu" id="exportMenu" style="min-width: 150px">
+      <button class="ctx-item" data-export="csv" type="button"><span>导出为 CSV</span><span class="ctx-hint">Excel</span></button>
+      <button class="ctx-item" data-export="json" type="button"><span>导出为 JSON</span><span class="ctx-hint">UTF-8</span></button>
+    </div>
+
+    <!-- ====== 弹窗 1：新建 / 编辑连接 ====== -->
+    <div class="modal-mask" id="connModal">
+      <div class="modal-card connect-card">
+        <div class="modal-head">
+          <div class="modal-title-wrap">
+            <span class="modal-title" id="connModalTitle">新建连接</span>
+            <span class="status-pill">MySQL · PostgreSQL · SQLite</span>
+          </div>
+          <button class="icon-btn" data-close="connModal" type="button" title="关闭">
+            <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+        <div class="modal-body">
+          <div class="field">
+            <div class="field-label">数据库类型</div>
+            <div class="type-grid type-grid-3">
+              <button class="type-card selected" data-dbtype="mysql" data-port="3306" type="button">
+                <span class="type-badge mysql">My</span>
+                <span><span class="tc-name">MySQL</span><span class="tc-sub">端口 3306</span></span>
+              </button>
+              <button class="type-card" data-dbtype="pg" data-port="5432" type="button">
+                <span class="type-badge pg">Pg</span>
+                <span><span class="tc-name">PostgreSQL</span><span class="tc-sub">端口 5432</span></span>
+              </button>
+              <button class="type-card" data-dbtype="sqlite" data-port="" type="button">
+                <span class="type-badge sqlite">Lt</span>
+                <span><span class="tc-name">SQLite</span><span class="tc-sub">本地文件</span></span>
+              </button>
+            </div>
+          </div>
+
+          <div class="field" id="uriRow">
+            <div class="field-label">快捷粘贴连接串 <span class="f-hint">自动拆填下方表单</span></div>
+            <div class="uri-box">
+              <input id="connUriInput" type="text" placeholder="mysql://user:pass@127.0.0.1:3306/shop 或 postgres://..." />
+              <button class="btn-secondary-sm" id="parseUriBtn" type="button" style="padding: 3px 10px">解析填入</button>
+            </div>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <div class="field-label">连接名称 <span class="f-hint">便于识别</span></div>
+              <input class="field-input" id="connNameInput" type="text" placeholder="例如：本地开发 MySQL" />
+            </div>
+            <div class="field">
+              <div class="field-label">环境标签</div>
+              <div class="env-picker" id="envPicker">
+                <button class="env-opt" data-env="prod" type="button"><span class="edot" style="background: var(--danger)"></span>生产</button>
+                <button class="env-opt" data-env="stage" type="button"><span class="edot" style="background: var(--warning)"></span>预发</button>
+                <button class="env-opt" data-env="test" type="button"><span class="edot" style="background: var(--accent)"></span>测试</button>
+                <button class="env-opt active" data-env="local" type="button"><span class="edot" style="background: var(--success)"></span>本地</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="field hidden" id="sqlitePathRow">
+            <div class="field-label">SQLite 文件路径 <span class="f-hint">绝对路径或 :memory:</span></div>
+            <input class="field-input mono" id="connFileInput" type="text" placeholder="D:/data/dev.db 或 :memory:" />
+          </div>
+
+          <div id="netFieldsGroup" style="display: flex; flex-direction: column; gap: 11px">
+            <div class="field-row">
+              <div class="field">
+                <div class="field-label">主机地址</div>
+                <input class="field-input mono" id="connHostInput" type="text" value="127.0.0.1" />
+              </div>
+              <div class="field fixed">
+                <div class="field-label">端口</div>
+                <input class="field-input mono" id="connPortInput" type="text" value="3306" />
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <div class="field-label">默认数据库 <span class="f-hint">连接后可切换</span></div>
+                <input class="field-input mono" id="connDbInput" type="text" placeholder="留空列出全部库" />
+              </div>
+              <div class="field">
+                <div class="field-label">用户名</div>
+                <input class="field-input mono" id="connUserInput" type="text" value="root" />
+              </div>
+            </div>
+            <div class="field">
+              <div class="field-label">密码 <span class="f-hint" id="connPwdHint">经宿主 safeStorage 加密保存</span></div>
+              <div class="input-wrap">
+                <input class="field-input mono" id="connPwdInput" type="password" placeholder="数据库密码（可留空）" />
+                <button class="input-eye" id="togglePwdEye" type="button" title="显示 / 隐藏密码">
+                  <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.6"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="check-row">
+            <label class="check-pill">
+              <input id="connReadonlyChk" type="checkbox" />
+              <span class="ck-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+              <span><strong>只读模式</strong>（拦截写操作）</span>
+            </label>
+            <label class="check-pill" id="noSavePwdLabel">
+              <input id="connNoSavePwdChk" type="checkbox" />
+              <span class="ck-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+              <span>不保存密码（每次临时输入）</span>
+            </label>
+            <label class="check-pill" id="sslLabel">
+              <input id="connSslChk" type="checkbox" />
+              <span class="ck-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+              <span>SSL 加密</span>
+            </label>
+          </div>
+          <div class="test-result" id="testConnRes"></div>
+        </div>
+        <div class="modal-foot">
+          <button class="btn-secondary-sm" id="testConnBtn" type="button">测试连接</button>
+          <span class="spacer"></span>
+          <button class="btn-secondary-sm" id="saveOnlyConnBtn" type="button">仅保存</button>
+          <button class="btn-primary-sm" id="saveConnBtn" type="button">保存并连接</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ====== 弹窗 2：临时输入密码 ====== -->
+    <div class="modal-mask" id="tempPwdModal">
+      <div class="modal-card pwd-card">
+        <div class="modal-head">
+          <span class="modal-title" id="tempPwdTitle">输入连接密码</span>
+          <button class="icon-btn" data-close="tempPwdModal" type="button">
+            <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+        <div class="modal-body">
+          <div class="field">
+            <div class="field-label">此连接未保存密码，仅本次会话驻留内存</div>
+            <input class="field-input mono" id="tempPwdInput" type="password" placeholder="输入数据库密码…" />
+          </div>
+        </div>
+        <div class="modal-foot">
+          <span class="spacer"></span>
+          <button class="btn-secondary-sm" data-close="tempPwdModal" type="button">取消</button>
+          <button class="btn-primary-sm" id="tempPwdOkBtn" type="button">连接</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ====== 弹窗 3：SQL 片段库 ====== -->
+    <div class="modal-mask" id="snippetLibModal">
+      <div class="modal-card snip-lib-card">
+        <div class="modal-head">
+          <div class="modal-title-wrap">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5v14z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg>
+            <span class="modal-title">常用 SQL 片段库</span>
+            <span class="status-pill" id="snipLibCountPill">0 条片段</span>
+          </div>
+          <div style="display: flex; align-items: center; gap: 6px">
+            <button class="btn-primary-sm" id="libNewSnipBtn" type="button">+ 新建片段</button>
+            <button class="icon-btn" data-close="snippetLibModal" type="button">
+              <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="snip-lib-body">
+          <div class="snip-left">
+            <div class="snip-left-top">
+              <div class="tree-search">
+                <svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+                <input id="snipSearchInput" type="text" placeholder="搜标题 / SQL / 备注…" />
+              </div>
+              <div class="snip-folders" id="snipFolderFilters"></div>
+            </div>
+            <div class="snip-list" id="snipLibList"></div>
+          </div>
+          <div class="snip-right" id="snipDetailPane">
+            <div class="snip-detail-head">
+              <div>
+                <div class="snip-detail-title" id="sdTitle">尚未选择片段</div>
+                <div class="snip-tags" id="sdTags"></div>
+              </div>
+              <button class="ghost-btn" id="sdPinBtn" type="button">置顶</button>
+            </div>
+            <div class="snip-note" id="sdNote"></div>
+            <div class="snip-sql-view" id="sdSql"></div>
+            <div class="snip-detail-acts">
+              <button class="btn-primary-sm" id="sdOpenTabBtn" type="button">在新标签打开</button>
+              <button class="btn-secondary-sm" id="sdInsertBtn" type="button">插入编辑器</button>
+              <button class="btn-secondary-sm" id="sdRunBtn" type="button">立即运行</button>
+              <button class="ghost-btn" id="sdEditBtn" type="button">编辑</button>
+              <span style="flex: 1"></span>
+              <button class="ghost-btn" id="sdCopyBtn" type="button">复制</button>
+              <button class="ghost-btn" id="sdDelBtn" type="button" style="color: var(--danger)">删除</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ====== 弹窗 4：保存 / 编辑片段 ====== -->
+    <div class="modal-mask" id="snippetModal">
+      <div class="modal-card savesnip-card">
+        <div class="modal-head">
+          <div class="modal-title-wrap">
+            <span class="modal-title" id="saveSnipModalTitle">存为常用 SQL 片段</span>
+            <span class="status-pill">支持 :param 占位</span>
+          </div>
+          <button class="icon-btn" data-close="snippetModal" type="button">
+            <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+        <div class="modal-body">
+          <div class="field">
+            <div class="field-label">片段名称</div>
+            <input class="field-input" id="saveSnipTitle" type="text" placeholder="例如：按用户 ID 查最近订单" />
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <div class="field-label">分组</div>
+              <input class="field-input" id="saveSnipFolder" type="text" list="snipFolderSuggestions" value="常用查询" />
+              <datalist id="snipFolderSuggestions">
+                <option value="常用查询"></option>
+                <option value="数据排查"></option>
+                <option value="报表统计"></option>
+                <option value="运维修复"></option>
+              </datalist>
+            </div>
+            <div class="field">
+              <div class="field-label">适用范围</div>
+              <select class="field-input" id="saveSnipScope">
+                <option value="global">全部连接通用</option>
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <div class="field-label">说明备注 <span class="f-hint">可选</span></div>
+            <input class="field-input" id="saveSnipNote" type="text" placeholder="说明查询用途或注意事项…" />
+          </div>
+          <div class="field">
+            <div class="field-label">SQL 内容</div>
+            <textarea class="field-input mono" id="saveSnipSql" rows="6" style="resize: vertical"></textarea>
+          </div>
+          <label class="check-pill">
+            <input id="saveSnipPin" type="checkbox" checked />
+            <span class="ck-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+            <span>置顶显示在片段列表顶部</span>
+          </label>
+        </div>
+        <div class="modal-foot">
+          <span class="spacer"></span>
+          <button class="btn-secondary-sm" data-close="snippetModal" type="button">取消</button>
+          <button class="btn-primary-sm" id="confirmSaveSnipBtn" type="button">保存片段</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ====== 弹窗 5：编辑行 / 新增行 ====== -->
+    <div class="modal-mask" id="rowModal">
+      <div class="modal-card rowedit-card">
+        <div class="modal-head">
+          <div class="modal-title-wrap">
+            <span class="modal-title" id="rowModalTitle">编辑行</span>
+            <span class="status-pill" id="rowModalBadge" style="font-family: var(--mono)"></span>
+          </div>
+          <button class="icon-btn" data-close="rowModal" type="button">
+            <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+        <div class="modal-body" id="rowModalBody"></div>
+        <div class="modal-foot">
+          <span class="test-result" id="rowFootNote" style="color: var(--content-faint)"></span>
+          <span class="spacer"></span>
+          <button class="btn-secondary-sm" data-close="rowModal" type="button">取消</button>
+          <button class="btn-primary-sm" id="rowSaveBtn" type="button">保存</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ====== 弹窗 6：危险操作确认 ====== -->
+    <div class="modal-mask" id="confirmModal">
+      <div class="modal-card confirm-card">
+        <div class="modal-head" style="border-bottom: none; padding-bottom: 4px">
+          <div class="modal-title-wrap">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="var(--danger)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink: 0"><path d="M12 3.5 22 20H2z"/><path d="M12 10v4M12 17.2v.3"/></svg>
+            <span class="modal-title">危险操作确认</span>
+            <span class="env-tag prod hidden" id="confirmEnvTag">生产环境</span>
+          </div>
+        </div>
+        <div class="modal-body" style="padding-top: 0; gap: 11px">
+          <div class="sql-preview" id="confirmSqlBox"></div>
+          <div class="danger-note">
+            <svg class="ic-sm m-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 22 20H2z"/><path d="M12 10v4M12 17.2v.3"/></svg>
+            <span id="confirmNoteText"></span>
+          </div>
+          <div class="field">
+            <div class="field-label">输入 <b id="confirmVerbLabel" style="font-family: var(--mono)">DELETE</b> 以启用执行按钮</div>
+            <input class="field-input mono" id="confirmInput" type="text" autocomplete="off" />
+          </div>
+        </div>
+        <div class="modal-foot">
+          <span class="test-result" id="confirmTargetLabel" style="color: var(--content-faint)"></span>
+          <span class="spacer"></span>
+          <button class="btn-secondary-sm" data-close="confirmModal" type="button">取消</button>
+          <button class="btn-danger-sm" id="confirmOkBtn" type="button" disabled>确认执行</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="toast" id="toast"></div>
+    <script type="module" src="./app.ts"></script>
+  </body>
+</html>

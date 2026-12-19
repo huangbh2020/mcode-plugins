@@ -1,0 +1,142 @@
+{
+  "$schema": "../schemas/mcode-plugin.v1.schema.json",
+  "id": "dbconsole",
+  "version": "1.1.0",
+  "displayName": {
+    "zh": "数据库工作台",
+    "en": "DB Console"
+  },
+  "description": {
+    "zh": "轻量化数据库查询与管理工作台：支持 MySQL / PostgreSQL / SQLite 连接、多库对象浏览、上下文 SQL 自动补全、常用片段库、单表增删改查、快速筛选与危险操作二次确认。",
+    "en": "Lightweight database workbench supporting MySQL, PostgreSQL, and SQLite connections, multi-DB browsing, context-aware SQL autocomplete, snippet library, single-table CRUD, quick filters, and dangerous SQL confirmations."
+  },
+  "icon": "icon.svg",
+  "engines": {
+    "mcode": ">=0.1.0"
+  },
+  "pluginApi": 1,
+  "execution": "trusted-worker",
+  "main": "worker.mjs",
+  "capabilities": [
+    "ui:panel",
+    "storage:own",
+    "settings:own",
+    "chat:mention",
+    "chat:tools",
+    "ai:complete"
+  ],
+  "contributes": {
+    "mentions": [
+      {
+        "id": "db",
+        "prefix": "db",
+        "title": {
+          "zh": "数据库",
+          "en": "Database"
+        },
+        "description": {
+          "zh": "引用数据库连接、库或表结构上下文，并激活受控查数工具",
+          "en": "Reference DB connections, schemas, or tables and activate controlled DB tools"
+        },
+        "icon": "database"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": "dbconsole",
+      "title": {
+        "zh": "数据库",
+        "en": "DB Console"
+      },
+      "entry": "panel.html",
+      "icon": "icon.svg",
+      "allowMainTab": true,
+      "defaultPlacement": "mainTab"
+    }
+  ],
+  "settings": [
+    {
+      "key": "defaultPageSize",
+      "title": {
+        "zh": "默认每页行数",
+        "en": "Default Page Size"
+      },
+      "type": "select",
+      "default": "100",
+      "options": [
+        { "value": "50", "label": { "zh": "50 行", "en": "50 rows" } },
+        { "value": "100", "label": { "zh": "100 行", "en": "100 rows" } },
+        { "value": "200", "label": { "zh": "200 行", "en": "200 rows" } },
+        { "value": "500", "label": { "zh": "500 行", "en": "500 rows" } }
+      ]
+    },
+    {
+      "key": "autoLimit",
+      "title": {
+        "zh": "SELECT 自动追加 LIMIT 保护",
+        "en": "Auto-append LIMIT to SELECT"
+      },
+      "description": {
+        "zh": "防止误查大表拖垮数据库或界面卡顿",
+        "en": "Prevents accidentally scanning huge tables without a row limit"
+      },
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "confirmDangerousSql",
+      "title": {
+        "zh": "危险 SQL 二次确认",
+        "en": "Confirm Dangerous SQL"
+      },
+      "description": {
+        "zh": "执行 UPDATE / DELETE / DROP / TRUNCATE / ALTER 前弹出确认并预估影响行数",
+        "en": "Requires confirmation and verb unlock before UPDATE/DELETE/DDL statements"
+      },
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "queryTimeoutSec",
+      "title": {
+        "zh": "查询超时时间（秒）",
+        "en": "Query Timeout (seconds)"
+      },
+      "type": "number",
+      "default": 30
+    },
+    {
+      "key": "aiDataPolicy",
+      "title": {
+        "zh": "AI 查询结果隐私策略",
+        "en": "AI Query Result Privacy"
+      },
+      "description": {
+        "zh": "控制主对话 AI 调用 db_query 时是否接收真实数据行（默认生产库仅发结构、非生产库允许返回受限行）",
+        "en": "Controls whether db_query returns row data to chat AI (default: schema-only on prod, rows on non-prod)"
+      },
+      "type": "select",
+      "default": "auto",
+      "options": [
+        { "value": "auto", "label": { "zh": "自动（生产库仅发结构）", "en": "Auto (schema-only on prod)" } },
+        { "value": "schema-only", "label": { "zh": "全部仅发结构", "en": "Schema only (all)" } },
+        { "value": "allow-results", "label": { "zh": "允许返回受限结果行", "en": "Allow limited rows" } }
+      ]
+    },
+    {
+      "key": "connectionSecrets",
+      "title": {
+        "zh": "连接加密凭据（内部存储）",
+        "en": "Encrypted Connection Secrets"
+      },
+      "description": {
+        "zh": "由插件自动维护，经宿主 safeStorage 加密保存各连接的密码",
+        "en": "Managed automatically by DB Console using host safeStorage encryption"
+      },
+      "type": "string",
+      "default": "{}",
+      "sensitive": true
+    }
+  ]
+}
