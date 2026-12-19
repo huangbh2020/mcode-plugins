@@ -649,7 +649,7 @@ export function resolveProject(projects, input) {
   return suffix.length === 1 ? suffix[0] : null;
 }
 
-/* ── Views & summaries (shared by tools and the @todos mention) ── */
+/* ── Ranges & summaries (shared by chat tools) ── */
 
 function taskEnd(node) {
   return node.dueDate || node.startDate || "";

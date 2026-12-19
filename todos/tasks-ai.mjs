@@ -5,8 +5,9 @@
  *  - panel RPC `tasks.getAll` / `tasks.replace` — the panel pushes its full
  *    state here and reads it back on boot, so the worker store is the single
  *    source of truth for everything the AI sees;
- *  - the `@todos` mention provider (chat:mention): views / lists / tasks are
- *    offered as `@todos:` candidates and resolved to compact context text;
+ *  - the `@todos` mention provider (chat:mention): a single generic candidate
+ *    that resolves to a compact overview (counts only), so the model is guided
+ *    to handle the user's natural-language request via the task_* tools;
  *  - chat tools (chat:tools): `task_lists` / `task_list` / `task_get` /
  *    `task_summary` (readonly) and `task_create` / `task_update` /
  *    `task_delete` (write — the host routes those through its approval card).
@@ -40,33 +41,24 @@ import {
 
 const PRIORITY_BY_NAME = { high: 0, medium: 1, low: 2, none: 3 };
 const REPEAT_RULES = ["none", "daily", "weekdays", "weekly", "monthly"];
-const SUGGESTED_TOOLS = ["task_list", "task_summary", "task_create", "task_update", "task_delete"];
+const SUGGESTED_TOOLS = ["task_lists", "task_list", "task_get", "task_summary", "task_create", "task_update", "task_delete"];
 
 const TEXT = {
   zh: {
-    views: "视图",
-    lists: "清单",
-    tasks: "任务",
-    viewToday: "今天",
-    viewWeek: "本周",
-    viewOverdue: "逾期",
-    viewOpen: "全部未完成",
-    openCount: (n) => `${n} 个未完成`,
-    noTasks: "暂无任务",
-    done: "已完成",
-    overdueBadge: "逾期",
-    taskDetailTitle: "任务",
-    listLabel: "清单",
-    scheduleLabel: "排期",
-    repeatLabel: "重复",
-    tagsLabel: "标签",
-    priorityLabel: "优先级",
-    statusLabel: "状态",
-    subtasksLabel: "子任务",
-    notesLabel: "备注",
-    openStatus: "未完成",
-    noNotes: "(空)",
-    byList: "按清单",
+    mention: {
+      group: "待办",
+      label: "待办事项",
+      detail: "选中后直接用一句话描述需求",
+      heading: "待办速览",
+      guide: "用户会用自然语言说明要做什么，请按需调用 task_* 工具查询或修改后再回答，不要凭空编造任务内容。",
+      open: "未完成",
+      done: "已完成",
+      today: "今天",
+      overdue: "逾期",
+      lists: "清单",
+      inbox: "收集箱",
+      summary: (n) => `待办事项 · ${n} 项未完成`,
+    },
     descs: {
       task_lists: "列出待办清单(分组)及每个清单的未完成/已完成任务数。创建任务前可用它确认清单的 id 或名称。",
       task_list:
@@ -82,29 +74,20 @@ const TEXT = {
     },
   },
   en: {
-    views: "Views",
-    lists: "Lists",
-    tasks: "Tasks",
-    viewToday: "Today",
-    viewWeek: "This week",
-    viewOverdue: "Overdue",
-    viewOpen: "All open",
-    openCount: (n) => `${n} open`,
-    noTasks: "No tasks",
-    done: "Done",
-    overdueBadge: "Overdue",
-    taskDetailTitle: "Task",
-    listLabel: "List",
-    scheduleLabel: "Schedule",
-    repeatLabel: "Repeat",
-    tagsLabel: "Tags",
-    priorityLabel: "Priority",
-    statusLabel: "Status",
-    subtasksLabel: "Subtasks",
-    notesLabel: "Notes",
-    openStatus: "Open",
-    noNotes: "(empty)",
-    byList: "By list",
+    mention: {
+      group: "Todos",
+      label: "Todos",
+      detail: "Select, then describe your request in a sentence",
+      heading: "Todo overview",
+      guide: "The user will describe what they want in plain language. Call the appropriate task_* tools to read or modify tasks before answering; never invent task content.",
+      open: "Open",
+      done: "Done",
+      today: "Today",
+      overdue: "Overdue",
+      lists: "Lists",
+      inbox: "Inbox",
+      summary: (n) => `Todos · ${n} open`,
+    },
     descs: {
       task_lists: "List todo lists (groups) with open/done task counts. Use it to confirm a list id or name before creating tasks.",
       task_list:
@@ -228,67 +211,6 @@ function filterNodes(nodes, args, lists, today) {
   return { nodes: out };
 }
 
-/* ── Markdown renderers for the @todos mention ── */
-
-function renderTaskListMarkdown(nodes, lists, T, { withNotes = false, max = 60, title = "" } = {}) {
-  const lines = [];
-  if (title) lines.push(`# ${title}`, "");
-  if (nodes.length === 0) {
-    lines.push(T.noTasks);
-    return lines.join("\n");
-  }
-  const byList = new Map();
-  for (const n of nodes) {
-    if (!byList.has(n.listId)) byList.set(n.listId, []);
-    byList.get(n.listId).push(n);
-  }
-  for (const [listId, items] of byList) {
-    lines.push(`## ${lists.find((l) => l.id === listId)?.name ?? listId}(${items.length})`);
-    for (const n of items.slice(0, max)) {
-      const meta = [];
-      if (n.startDate || n.dueDate) meta.push(n.startDate && n.dueDate && n.startDate !== n.dueDate ? `${n.startDate || "…"} ~ ${n.dueDate || "…"}` : n.dueDate || n.startDate);
-      if (n.priority === 0) meta.push(T.priorityLabel + ": " + priorityToName(n.priority));
-      if (n.tags.length) meta.push(n.tags.map((t) => `#${t}`).join(" "));
-      lines.push(`- [${n.done ? "x" : " "}] ${n.title}${meta.length ? ` (${meta.join(" · ")})` : ""}`);
-      if (withNotes && n.notes.trim()) {
-        const ex = n.notes.replace(/\s+/g, " ").trim();
-        lines.push(`  - ${T.notesLabel}: ${ex.length > 200 ? `${ex.slice(0, 200)}…` : ex}`);
-      }
-    }
-    lines.push("");
-  }
-  return lines.join("\n").trimEnd();
-}
-
-function renderTaskMarkdown(entry, lists, T) {
-  const n = entry.node;
-  const lines = [`# ${n.title}`, ""];
-  const meta = [
-    `${T.listLabel}: ${lists.find((l) => l.id === n.listId)?.name ?? n.listId}`,
-    `${T.statusLabel}: ${n.done ? T.done : T.openStatus}`,
-    `${T.priorityLabel}: ${priorityToName(n.priority)}`,
-  ];
-  const start = [n.startDate, n.startTime].filter(Boolean).join(" ");
-  const end = [n.dueDate, n.dueTime].filter(Boolean).join(" ");
-  if (start || end) meta.push(`${T.scheduleLabel}: ${start && end && start !== end ? `${start} ~ ${end}` : end || start}`);
-  if (n.repeat !== "none") meta.push(`${T.repeatLabel}: ${n.repeat}`);
-  if (n.tags.length) meta.push(`${T.tagsLabel}: ${n.tags.map((t) => `#${t}`).join(" ")}`);
-  if (entry.parent) meta.push(`${T.subtasksLabel} › ${entry.parent.title}`);
-  lines.push(meta.join(" · "), "");
-  lines.push(`${T.notesLabel}:`, n.notes.trim() || T.noNotes, "");
-  const walk = (node, depth) => {
-    for (const c of node.children ?? []) {
-      lines.push(`${"  ".repeat(depth)}- [${c.done ? "x" : " "}] ${c.title}`);
-      walk(c, depth + 1);
-    }
-  };
-  if (n.children.length) {
-    lines.push(`${T.subtasksLabel}:`);
-    walk(n, 0);
-  }
-  return lines.join("\n").trimEnd();
-}
-
 /* ── Registration ── */
 
 /**
@@ -346,117 +268,61 @@ export function registerTasksAi(bridge, deps) {
 
   /* ── @todos mention provider ── */
 
-  const views = [
-    { id: "view:today", label: T.viewToday, detail: T.viewToday },
-    { id: "view:week", label: T.viewWeek, detail: T.viewWeek },
-    { id: "view:overdue", label: T.viewOverdue, detail: T.viewOverdue },
-    { id: "view:open", label: T.viewOpen, detail: T.viewOpen },
-  ];
+  // The picker offers a single generic entry; everything else is driven by the
+  // user's natural-language request and the task_* chat tools.
+  const MENTION_ID = "overview";
 
-  function nodesForView(viewId, tasks, today) {
-    const all = flattenTasks(tasks);
-    switch (viewId) {
-      case "view:today":
-        return all.filter((n) => !n.done && ((n.dueDate || n.startDate) === today || (n.startDate && n.dueDate && n.startDate <= today && today <= n.dueDate)));
-      case "view:overdue":
-        return all.filter((n) => isOverdue(n, today));
-      case "view:open":
-        return all.filter((n) => !n.done);
-      default:
-        return all;
-    }
+  function listTitle(list) {
+    return list.id === "inbox" ? T.mention.inbox : list.name;
+  }
+
+  function buildOverview(snap, today) {
+    const M = T.mention;
+    const all = flattenTasks(snap.tasks);
+    const open = all.filter((n) => !n.done);
+    const todayCount = open.filter(
+      (n) =>
+        (n.dueDate || n.startDate) === today ||
+        (n.startDate && n.dueDate && n.startDate <= today && today <= n.dueDate),
+    ).length;
+    const overdueCount = open.filter((n) => isOverdue(n, today)).length;
+    const dot = " · ";
+    const listCounts = snap.lists.map((l) => `${listTitle(l)}(${open.filter((n) => n.listId === l.id).length})`);
+    const lines = [
+      `# ${M.heading} · ${today}`,
+      "",
+      M.guide,
+      "",
+      `- ${[`${M.open} ${open.length}`, `${M.done} ${all.length - open.length}`, `${M.today} ${todayCount}`, `${M.overdue} ${overdueCount}`].join(dot)}`,
+      `- ${M.lists}: ${listCounts.length ? listCounts.join(dot) : "-"}`,
+    ];
+    return { contextText: lines.join("\n"), openCount: open.length };
   }
 
   if (bridge.mentions && typeof bridge.mentions.register === "function") {
     bridge.mentions.register("todos", {
-      async search(query, opts) {
+      async search(_query, opts) {
         const limit = Math.min(Math.max(Number(opts?.limit) || 20, 1), 50);
-        const q = String(query ?? "").trim().toLowerCase();
-        const snap = await snapshot();
-        const lists = snap.lists;
-        const today = todayYMD();
-        const out = [];
-
-        for (const v of views) {
-          if (q && !v.label.toLowerCase().includes(q)) continue;
-          out.push({ id: v.id, label: v.label, group: T.views });
-        }
-        for (const l of lists) {
-          if (q && !`${l.name} ${l.id}`.toLowerCase().includes(q)) continue;
-          const open = flattenTasks(snap.tasks).filter((n) => n.listId === l.id && !n.done).length;
-          out.push({
-            id: `list:${l.id}`,
-            label: l.id === "inbox" ? (locale === "en" ? "Inbox" : "收集箱") : l.name,
-            detail: T.openCount(open),
-            group: T.lists,
-          });
-        }
-        if (q) {
-          const hits = sortForListing(flattenTasks(snap.tasks).filter((n) => matchesQuery(n, q))).slice(0, 8);
-          for (const n of hits) {
-            const parent = findById(n.id, snap.tasks)?.parent;
-            const listName = lists.find((l) => l.id === n.listId)?.name;
-            out.push({
-              id: `task:${n.id}`,
-              label: n.title,
-              detail: [listName, n.dueDate || n.startDate].filter(Boolean).join(" · ") || (parent ? `› ${parent.title}` : ""),
-              group: T.tasks,
-              ...(n.done
-                ? { badge: { text: T.done, tone: "success" } }
-                : isOverdue(n, today)
-                  ? { badge: { text: T.overdueBadge, tone: "danger" } }
-                  : {}),
-            });
-          }
-        }
-        return out.slice(0, limit);
+        if (limit < 1) return [];
+        return [
+          {
+            id: MENTION_ID,
+            label: T.mention.label,
+            detail: T.mention.detail,
+            group: T.mention.group,
+          },
+        ];
       },
 
-      async resolve(id) {
+      async resolve(_id) {
         const snap = await snapshot();
-        const lists = snap.lists;
         const today = todayYMD();
-        const key = String(id ?? "");
-
-        if (key.startsWith("view:")) {
-          const view = views.find((v) => v.id === key);
-          if (!view) return { contextText: T.noTasks };
-          if (key === "view:week") {
-            const range = resolveRange({ range: "this_week" }, today, locale);
-            const summary = buildSummary({ tasks: snap.tasks, lists, range, today, locale });
-            return { contextText: summary.markdown, summary: `${view.label} · ${summary.totals.completed}/${summary.totals.open}`, suggestedTools: SUGGESTED_TOOLS };
-          }
-          const nodes = sortForListing(nodesForView(key, snap.tasks, today));
-          return {
-            contextText: renderTaskListMarkdown(nodes, lists, T, { title: `${T.tasks} · ${view.label}` }),
-            summary: `${view.label} · ${nodes.length}`,
-            suggestedTools: SUGGESTED_TOOLS,
-          };
-        }
-
-        if (key.startsWith("list:")) {
-          const listId = key.slice(5);
-          const list = lists.find((l) => l.id === listId);
-          if (!list) return { contextText: `Unknown list: ${listId}` };
-          const nodes = sortForListing(flattenTasks(snap.tasks).filter((n) => n.listId === listId && !n.done));
-          return {
-            contextText: renderTaskListMarkdown(nodes, lists, T, { title: `${T.lists} · ${list.name}` }),
-            summary: `${list.name} · ${nodes.length}`,
-            suggestedTools: SUGGESTED_TOOLS,
-          };
-        }
-
-        if (key.startsWith("task:")) {
-          const entry = findById(key.slice(5), snap.tasks);
-          if (!entry) return { contextText: `Task not found: ${key.slice(5)}` };
-          return {
-            contextText: renderTaskMarkdown(entry, lists, T),
-            summary: entry.node.title,
-            suggestedTools: SUGGESTED_TOOLS,
-          };
-        }
-
-        return { contextText: T.noTasks };
+        const { contextText, openCount } = buildOverview(snap, today);
+        return {
+          contextText,
+          summary: T.mention.summary(openCount),
+          suggestedTools: SUGGESTED_TOOLS,
+        };
       },
     });
   }
