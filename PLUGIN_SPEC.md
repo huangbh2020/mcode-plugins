@@ -1,6 +1,6 @@
 # Mcode 插件平台 v2（App Extensions）开发规范
 
-本文档定义 **Mcode 插件平台 v2（应用扩展层）** 的目录布局、清单格式、权限模型、沙箱约束及 `window.mcode` Host API（`pluginApi: 1`），确保本仓库中的所有插件可直接被 Mcode 默认仓库扫描器自动识别、安全审查并加载运行（无需外部打包构建步骤）。
+本文档定义 **Mcode 插件平台 v2（应用扩展层）** 的目录布局、清单格式、权限模型、沙箱约束及 `window.mcode` Host API（`pluginApi: 1.1`），确保本仓库中的所有插件可直接被 Mcode 默认仓库扫描器自动识别、安全审查并加载运行（无需外部打包构建步骤）。
 
 配套机器可读规范位于 [`schemas/`](schemas/)：
 - JSON Schema：[`schemas/mcode-plugin.v1.schema.json`](schemas/mcode-plugin.v1.schema.json)
@@ -59,7 +59,7 @@ mcode-plugins/
 | `pluginApi` | 推荐 | `1` | 宿主 API 主版本号（P2+ 推荐显式填写 `1`） |
 | `execution` | **是** | 见下节 4 档位 | 运行执行档位（按最小权限原则选取） |
 | `capabilities` | 推荐 | `PluginAppCapability[]` | 申请的能力集合（默认 `[]`，只申请实际使用到的最小集合） |
-| `contributes` | 否 | `{ themes?, syntaxes? }` | 编辑器主题、终端主题、Monarch 语法定义 |
+| `contributes` | 否 | `{ themes?, syntaxes?, mentions? }` | 编辑器主题、终端主题、Monarch 语法定义、主聊天框 `@` 提及入口 |
 | `panels` | 否 | `PluginAppPanel[]` | 侧栏 / 主编辑区面板列表 |
 | `customEditors` | 否 | `PluginAppCustomEditor[]` | 自定义文件编辑器列表 |
 | `settings` | 否 | `PluginAppSettingField[]` | 声明式设置项表单 |
@@ -74,7 +74,7 @@ mcode-plugins/
 | `"sandboxed-ui"` | 绝大多数交互式扩展面板 / 自定义编辑器 | 运行在独立 `<webview>` 沙箱中，禁用 Node 与外网；必须申请所需能力并通过用户审批；禁止声明 `main` |
 | `"trusted-worker"` | 需访问数据库、本地文件系统、外部 HTTP/WebSocket 或调用外部 CLI 的扩展 | **必须**同时声明 `"main": "worker.mjs"`；在独立 Node `utilityProcess` 中运行；需强风险审批 |
 
-### 2.3 `capabilities` 能力枚举（共 10 项）
+### 2.3 `capabilities` 能力枚举（共 13 项）
 
 | 能力标识 | 说明 | 典型约束 |
 | --- | --- | --- |
@@ -88,8 +88,30 @@ mcode-plugins/
 | `"storage:own"` | 使用 `mcode.storage.*` 读写插件私有隔离存储 | 单值 `<= 64 KiB`，总计 `<= 4 MiB` |
 | `"settings:own"` | 使用 `mcode.settings.*` 读写插件自身设置项 | — |
 | `"shell:openExternal"` | 调用 `shell.openExternal` 在系统浏览器打开链接 | 需用户点击手势 + 域名确认，高风险能力 |
+| `"chat:mention"` | 向主聊天框注册 `@<prefix>` 提及补全与上下文注入（`pluginApi: 1.1`） | 仅 `trusted-worker`；声明 `contributes.mentions` 时**必填** |
+| `"chat:tools"` | 向主对话 AI 注册受控工具，接入宿主 MCP / 审批管线（`pluginApi: 1.1`） | 仅 `trusted-worker`；高风险能力 |
+| `"ai:complete"` | 调用 `mcode.host.call("ai.complete", ...)` 复用宿主模型单轮生成（`pluginApi: 1.1`） | 限 `sandboxed-ui` / `trusted-worker`；限流 20 次/分钟 |
 
-> 注意：`data` 档仅允许 `themes:apply` 和 `syntaxes:apply`。声明了 `panels` 必须在 `capabilities` 中包含 `"ui:panel"`；声明了 `customEditors` 必须包含 `"ui:editor"`。
+> 注意：`data` 档仅允许 `themes:apply` 和 `syntaxes:apply`。声明了 `panels` 必须包含 `"ui:panel"`；声明了 `customEditors` 必须包含 `"ui:editor"`；声明了 `contributes.mentions` 必须包含 `"chat:mention"`。
+
+### 2.3.1 `contributes.mentions` 配置项（`pluginApi: 1.1`）
+```json
+{
+  "contributes": {
+    "mentions": [
+      {
+        "id": "db",
+        "prefix": "db",
+        "title": { "zh": "数据库", "en": "Database" },
+        "description": { "zh": "引用数据库连接、库或表结构上下文", "en": "Reference DB connections, schemas, or tables" },
+        "icon": "database"
+      }
+    ]
+  }
+}
+```
+- `prefix` 须匹配 `^[a-z][a-z0-9_-]{0,23}$`，禁止使用宿主保留词（`file`、`folder`、`code`、`web`、`session`）。
+- 同一 manifest 内 `id` 与 `prefix` 必须唯一；多插件之间若出现相同 `prefix`，宿主会自动消歧为 `<pluginId>.<prefix>` 并在选择器标明来源插件。
 
 ### 2.4 `panels` 配置项
 ```json
@@ -179,7 +201,7 @@ form-action 'none'
 
 ---
 
-## 4. `window.mcode` Host API（`pluginApi: 1`）
+## 4. `window.mcode` Host API（`pluginApi: 1.1`）
 
 宿主会在沙箱加载页面脚本之前注入冻结的 `window.mcode` 对象（完整类型见 [`schemas/plugin-types.d.ts`](schemas/plugin-types.d.ts)）。
 
@@ -193,6 +215,8 @@ form-action 'none'
   返回 `{ sessions: SessionSummary[] }`。
 - `await mcode.host.call("terminal.sendText", { terminalId, text })`（需 `terminal:send`）
 - `await mcode.host.call("shell.openExternal", { url })`（需 `shell:openExternal` + 用户点击手势）
+- `await mcode.host.call("ai.complete", { system?, prompt, maxTokens?, purpose? })`（需 `ai:complete`，`pluginApi: 1.1`）
+  调用宿主已配置模型执行轻量单轮文本生成（不写入主会话列表）；UI 面板/编辑器调用需点击手势，Prompt（含 `system`）上限 `32 KiB`，`maxTokens` 上限 `2048`，单插件每分钟限流 `20` 次，返回 `{ text, model, usage? }`。
 
 ### 4.2 私有存储 `mcode.storage`（需 `storage:own`）
 - `await mcode.storage.get<T>(key)` → `T | null`
@@ -225,7 +249,7 @@ session.edit(nextValue);
 await session.flush();
 ```
 
-### 4.6 Worker 通信 `mcode.plugin`（`trusted-worker` 档位）
+### 4.6 Worker 通信 `mcode.plugin`（`trusted-worker` 档位）与 AI 联动（`pluginApi: 1.1`）
 - 前端调用 Worker：`await window.mcode.plugin.request("methodName", params)`
 - 前端向 Worker 投递事件：`await window.mcode.plugin.post("eventName", payload)`
 - Worker 入口模板（`worker.mjs`，运行在 Electron `utilityProcess`）：
@@ -240,11 +264,78 @@ export function activate(bridge) {
     bridge.panels.emit("workerUpdate", { received: payload });
   });
 
+  // 唤起并聚焦插件面板（需 ui:panel）
+  // await bridge.panels.reveal("myPanel", { placement: "mainTab" });
+
+  // 需 chat:mention：主聊天框 @<prefix>: 搜索与上下文注入
+  // 单条 resolve 上限 32 KiB，单条消息合计上限 96 KiB；搜索超时 2s，解析超时 3s
+  bridge.mentions?.register("id", {
+    async search(query, { signal, limit }) {
+      return []; // MentionCandidate[]
+    },
+    async resolve(itemId, { signal }) {
+      return { contextText: "...", summary: "...", suggestedTools: [] };
+    },
+  });
+
+  // 需 chat:tools：向全部 5 个宿主 Provider（Claude / Pi / Antigravity / OpenCode / Codex）统一注册受控工具
+  // 宿主通过单一 loopback HTTP MCP（mcode-plugins）暴露，命名空间：plugin_<pluginId>_<name>
+  // 返回截断上限 64 KiB；超时 30s 且支持 AbortSignal 取消
+  // riskLevel: "readonly"（全 Provider 全模式免审批放行）| "write"（统一由宿主审批卡门控，支持本会话始终允许）
+  // activation: "on-mention"（仅当本会话 @ 提及本插件时允许调用，推荐给按需工具）
+  //            | "always"（无需提及即可用：宿主在每轮开始前预启动 worker 以发现并注入这类工具，
+  //              worker 空闲停机后下一轮会自动重新拉起，冷启动约数百毫秒）
+  bridge.tools?.register(
+    {
+      name: "my_tool",
+      description: "Describe what this tool does",
+      inputSchema: { type: "object", properties: {} },
+      riskLevel: "readonly",
+      activation: "on-mention",
+    },
+    async (args, { sessionId, signal }) => ({ content: "ok" }),
+  );
+
   bridge.onDispose(() => {
     // 清理数据库连接、定时器等资源
   });
 }
 ```
+
+### 4.6.1 宿主统一调用规范（`@` 提及与 `mcode-plugins` MCP）
+
+插件对外暴露给宿主 AI 的一切能力均**无需修改宿主源码**。只需在清单与 Worker 中按规范声明，即可自动接入 Mcode 全部 5 个 Agent Provider：
+
+1. **统一接入与零改宿主原则**
+   - `@<prefix>` 提及：清单声明 `capabilities: ["chat:mention"]` 与 `contributes.mentions[]`，Worker 调用 `bridge.mentions.register(id, { search, resolve })`。`FileMentionPicker` 会自动扫描所有已启用且已批准的插件，按 `prefix` 展示（重名时自动消歧为 `<pluginId>.<prefix>`）。
+   - 工具调用：清单声明 `capabilities: ["chat:tools"]`，Worker 调用 `bridge.tools.register(def, handler)`。宿主通过单一进程内 loopback Streamable-HTTP MCP 代理 `mcode-plugins`（`PluginToolsMcpHost`）统一暴露：
+     - 会话级 Provider（**Claude CLI / Pi / Antigravity ACP**）挂载 `POST /<token>/s/<sessionId>`，每轮按 `always` + 本会话已 `@` 提及插件计算 `tools/list` 并纳入传输指纹（新增 `@` 提及会自动刷新工具清单）。
+     - 进程共享型 Provider（**OpenCode / Codex**）挂载 `POST /<token>/p/<providerId>?v=<hash>`，在 `tools/list` 返回已注册工具全集（URL 携带工具集合哈希，插件启用/禁用/新增后自动触发指纹更新），在 `tools/call` 按当前活跃会话执行激活与审批校验。
+   - **禁止硬编码耦合**：插件不得依赖任何宿主特判分支，不得假设底层是某一家模型，也不要在插件外依赖特定 Provider 的工具名前缀格式。
+
+2. **全 Provider 能力与审批矩阵**
+
+| Provider | `@` 提及上下文注入 | `mcode-plugins` MCP 挂载 | `readonly` 工具 | `write` 工具 |
+| --- | --- | --- | --- | --- |
+| Claude CLI | 支持（`<plugin_context>`） | `/s/<sessionId>` | 全模式免审批 | 统一经宿主审批卡（无双重弹窗） |
+| Pi | 支持（`<plugin_context>`） | `/s/<sessionId>` | 全模式免审批 | 统一经宿主审批卡（无双重弹窗） |
+| Antigravity ACP | 支持（`<plugin_context>`） | `/s/<sessionId>` | 全模式免审批 | 统一经宿主审批卡（无双重弹窗） |
+| OpenCode | 支持（`<plugin_context>`） | `/p/opencode-sdk?v=<hash>` | 全模式免审批 | 统一经宿主审批卡（无双重弹窗） |
+| Codex | 支持（`<plugin_context>`） | `/p/codex-sdk?v=<hash>` | 全模式免审批 | 统一经宿主审批卡（无双重弹窗） |
+
+3. **统一安全与门控契约（由 `PluginToolsMcpHost` 集中执行）**
+   - **激活门控**：`activation: "on-mention"` 的工具在会话未 `@` 提及该插件前拒绝执行，并返回引导提示要求用户先 `@` 提及该插件；`activation: "always"` 工具始终可调用。
+   - **风险门控**：
+     - `riskLevel: "readonly"`：在任何权限模式（包括 `default` / `undefined`）下均直接放行。
+     - `riskLevel: "write"`：在 `bypassPermissions` / `dontAsk` 或命中本会话「始终允许」（key 为 `plugin_<pluginId>_<name>`）时放行；其余情况统一弹出宿主审批卡，描述格式为 `[<pluginId> · write] <description>`；无审批桥时 **fail-closed** 拒绝执行。
+   - **各 Provider 原生权限层**统一将 `mcode-plugins` 工具直接放行给 `PluginToolsMcpHost` 判定，避免双重审批或 `default` 模式下误拦只读工具。
+
+4. **工具与提及设计最佳实践**
+   - **命名规范**：工具名 `name` 使用简短小写下划线动词/名词组合（如 `db_list_connections`、`db_query`、`task_list`、`task_summary`），最终对外名 `plugin_<pluginId>_<name>` 须匹配 `^[a-z][a-z0-9_]{1,47}$`（最长 48 字符，过长会被宿主拒绝注册）。
+   - **提及与工具联动**：在 `bridge.mentions.register().resolve()` 返回的 `{ contextText, suggestedTools }` 中，把最相关的完整工具名（如 `["plugin_todos_task_summary"]`）填入 `suggestedTools`，宿主会自动写入 `<plugin_context suggested_tools="...">` 属性，帮助模型精准选用工具。
+   - **读写分离**：绝不要把修改数据、写库、删除、发送外部请求的操作标成 `"readonly"`；若插件有高危写入（如 `DROP TABLE`），建议先返回确认摘要或通过 `bridge.panels.reveal(...)` 拉起插件面板做二次确认。
+   - **输出精简**：`contextText` 单条上限 `32 KiB`、单轮合计上限 `96 KiB`；工具返回上限 `64 KiB`、超时 `30s`。请返回结构清晰的 JSON 或 Markdown 摘要，避免倾倒无关字段。
+   - **无面板状态可用**：若工具会修改或查询插件数据，请将核心存储放在 `worker.mjs`（如本地 SQLite 或私有文件），确保用户在面板关闭时通过 `@` 或对话仍可正常调用。
 
 ### 4.7 运行日志 `mcode.log`
 - `mcode.log.info(msg)` / `mcode.log.warn(msg)` / `mcode.log.error(msg)`，日志会直接显示在 Mcode「应用扩展」详情面板的运行日志窗口中，便于调试。

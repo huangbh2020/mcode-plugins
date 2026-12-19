@@ -1027,87 +1027,88 @@ html[data-layout="sidebar"] .task-scroll {
   transform: rotate(90deg);
 }
 
-/* Crisp, Tactile Task Row */
+/* Unified, Tactile Task Row */
 .task-node {
   position: relative;
 }
 .task-row {
   display: flex;
   align-items: flex-start;
-  gap: 6px;
-  padding: 6px 7px 6px 5px;
-  border-radius: 8px;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid transparent;
   cursor: pointer;
-  transition: background 0.12s, box-shadow 0.12s;
+  transition: background 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
   position: relative;
-  margin-bottom: 1px;
+  margin-bottom: 2px;
 }
-.task-children .task-row {
-  padding: 4.5px 6px 4.5px 4px;
+html[data-layout="sidebar"] .task-row {
+  padding: 7px 8px;
+  gap: 9px;
 }
 .task-row:hover {
-  background: var(--surface-card-well);
-  box-shadow: inset 0 0 0 1px var(--edge-hair);
+  background: var(--surface-hover);
+  border-color: var(--edge-hair);
 }
 .task-row.selected {
   background: var(--surface-active);
-  box-shadow: inset 0 0 0 1px var(--accent-ring);
+  border-color: var(--accent-ring);
+}
+.task-row.done {
+  opacity: 0.72;
+}
+.task-row.done:hover,
+.task-row.done.selected {
+  opacity: 1;
 }
 .task-row.done .task-row-title {
   text-decoration: line-through;
   color: var(--content-subtle);
 }
 
-.expand-caret {
-  width: 14px;
-  height: 18px;
+/* Leading Control Slot — optically locked to Line 1 height (20px) */
+.task-row-lead {
+  height: 20px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--content-faint);
   flex-shrink: 0;
-  border-radius: 4px;
-  transition: transform 0.15s ease, background 0.12s, color 0.12s;
-}
-.expand-caret:hover {
-  background: var(--surface-hover);
-  color: var(--content);
-}
-.expand-caret.open svg {
-  transform: rotate(90deg);
-}
-.expand-caret.placeholder {
-  visibility: hidden;
-  pointer-events: none;
 }
 
-/* Priority-Tinted Rounded-Square Checkbox */
+/* Priority-Tinted Circular Checkbox */
 .check-circle {
-  width: 16px;
-  height: 16px;
-  margin-top: 1px;
-  border-radius: 4px;
-  border: 1.6px solid var(--p3);
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 1.5px solid var(--p3);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  transition: transform 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+  color: var(--content-subtle);
+  transition: transform 0.14s ease, background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 .check-circle[data-p="0"] {
   border-color: var(--p0);
   background: var(--p0-soft);
+  color: var(--p0);
 }
 .check-circle[data-p="1"] {
   border-color: var(--p1);
   background: var(--p1-soft);
+  color: var(--p1);
 }
 .check-circle[data-p="2"] {
   border-color: var(--p2);
   background: var(--p2-soft);
+  color: var(--p2);
 }
 .check-circle:hover {
   transform: scale(1.08);
+}
+.check-circle:hover svg {
+  opacity: 0.48;
 }
 .check-circle.checked {
   background: var(--success) !important;
@@ -1115,8 +1116,8 @@ html[data-layout="sidebar"] .task-scroll {
   color: #fff;
 }
 .check-circle svg {
-  width: 9.5px;
-  height: 9.5px;
+  width: 9px;
+  height: 9px;
   opacity: 0;
   transition: opacity 0.12s;
 }
@@ -1127,12 +1128,14 @@ html[data-layout="sidebar"] .task-scroll {
 .task-row-main {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 .task-row-top {
   display: flex;
   align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
+  min-height: 20px;
 }
 .task-row-title {
   flex: 1;
@@ -1140,40 +1143,35 @@ html[data-layout="sidebar"] .task-scroll {
   font-size: 13px;
   color: var(--content);
   word-break: break-word;
-  line-height: 1.38;
+  line-height: 20px;
 }
 
-/* Inline Right-Aligned Lightweight Metadata (Single-Line Tasks) */
-.task-inline-meta {
+/* Integrated Right Trail (Date Badge + Inline Hover Actions — zero floating box) */
+.task-row-trail {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
   flex-shrink: 0;
-  margin-top: 1px;
-  transition: opacity 0.1s;
-}
-.inline-meta-ic {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  font-size: 11px;
-  color: var(--content-faint);
-}
-.inline-meta-ic svg.ic-sm {
-  width: 11px;
-  height: 11px;
+  height: 20px;
 }
 .inline-date-badge {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  height: 20px;
+  margin-left: 8px;
+  padding: 0 7px;
+  border-radius: 6px;
   font-size: 11px;
   font-weight: 500;
-  line-height: 1.3;
-  padding: 1.5px 6px;
-  border-radius: 5px;
+  line-height: 1;
+  background: var(--surface-muted);
   color: var(--content-subtle);
   white-space: nowrap;
+  transition: background 0.14s, color 0.14s;
+}
+.task-row:hover .inline-date-badge:not(.today):not(.overdue) {
+  background: var(--surface-card);
+  color: var(--content-muted);
 }
 .inline-date-badge svg.ic-sm {
   width: 10.5px;
@@ -1189,15 +1187,63 @@ html[data-layout="sidebar"] .task-scroll {
 }
 .inline-date-badge.muted {
   color: var(--content-faint);
+  background: transparent;
 }
 
-/* Compact Second Line for Multi-part Tasks */
+.row-actions-wrap {
+  display: inline-flex;
+  align-items: center;
+  max-width: 0;
+  overflow: hidden;
+  opacity: 0;
+  margin-left: 0;
+  transition: max-width 0.13s ease, opacity 0.12s ease, margin-left 0.13s ease;
+}
+.row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.row-action-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--content-subtle);
+  flex-shrink: 0;
+  transition: background 0.12s, color 0.12s;
+}
+.row-action-btn svg.ic-sm {
+  width: 12.5px;
+  height: 12.5px;
+}
+.row-action-btn:hover {
+  background: var(--surface-card);
+  color: var(--content);
+}
+.task-row.selected .row-action-btn:hover {
+  background: var(--surface);
+}
+.row-action-btn.danger:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.task-row:hover .row-actions-wrap,
+.task-row:focus-within .row-actions-wrap {
+  max-width: 48px;
+  opacity: 1;
+  margin-left: 6px;
+}
+
+/* Aligned Second-Line Metadata Strip */
 .task-row-meta {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 3px;
+  gap: 7px;
   font-size: 11px;
   line-height: 1.3;
   color: var(--content-subtle);
@@ -1206,6 +1252,7 @@ html[data-layout="sidebar"] .task-scroll {
   display: inline-flex;
   align-items: center;
   gap: 3.5px;
+  height: 18px;
 }
 .meta-inline svg.ic-sm {
   width: 11px;
@@ -1222,18 +1269,63 @@ html[data-layout="sidebar"] .task-scroll {
 .meta-inline.sub-done {
   color: var(--success);
 }
+.subtask-toggle-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 5px 0 3.5px;
+  border-radius: 5px;
+  background: var(--surface-muted);
+  color: var(--content-subtle);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  transition: background 0.12s, color 0.12s;
+}
+.task-row:hover .subtask-toggle-pill,
+.task-row.selected .subtask-toggle-pill {
+  background: var(--surface-card);
+}
+.subtask-toggle-pill:hover {
+  background: var(--accent-soft) !important;
+  color: var(--accent);
+}
+.subtask-toggle-pill.sub-done {
+  color: var(--success);
+}
+.subtask-toggle-pill .sub-chv {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.75;
+}
+.subtask-toggle-pill .sub-chv svg {
+  width: 9px;
+  height: 9px;
+  transition: transform 0.15s ease;
+}
+.subtask-toggle-pill.open .sub-chv svg {
+  transform: rotate(90deg);
+}
 .tag-dot {
-  padding: 0.5px 5px;
-  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
   background: var(--surface-muted);
   color: var(--content-subtle);
   font-size: 10.5px;
 }
+.task-row:hover .tag-dot,
+.task-row.selected .tag-dot {
+  background: var(--surface-card);
+}
 
 /* SVG Subtask Progress Ring */
 .ring-prog {
-  width: 13px;
-  height: 13px;
+  width: 12px;
+  height: 12px;
   transform: rotate(-90deg);
   flex-shrink: 0;
 }
@@ -1248,62 +1340,57 @@ html[data-layout="sidebar"] .task-scroll {
   stroke-width: 2.2;
   stroke-linecap: round;
 }
-.meta-inline.sub-done .ring-fg {
+.meta-inline.sub-done .ring-fg,
+.subtask-toggle-pill.sub-done .ring-fg {
   stroke: var(--success);
 }
 
-.row-quick-hover {
-  position: absolute;
-  right: 5px;
-  top: 4px;
-  opacity: 0;
-  pointer-events: none;
-  display: flex;
-  align-items: center;
-  gap: 1px;
-  padding: 1px 2px;
-  border-radius: 6px;
-  background: var(--surface-card);
-  box-shadow: var(--shadow-float);
-  transition: opacity 0.12s;
-  z-index: 3;
-}
-.row-quick-hover .icon-btn {
-  width: 22px;
-  height: 22px;
-  border-radius: 5px;
-}
-.task-row:hover .row-quick-hover,
-.task-row:focus-within .row-quick-hover {
-  opacity: 1;
-  pointer-events: auto;
-}
-.task-row:hover .task-inline-meta,
-.task-row:focus-within .task-inline-meta {
-  opacity: 0;
-}
-
-/* Nested Tree */
+/* Nested Tree — guide line centered directly under parent 15px checkbox */
 .task-children {
-  margin-left: 11px;
-  padding-left: 9px;
+  margin-left: 18px;
+  padding-left: 10px;
   border-left: 1px solid var(--tree-line);
-  margin-top: 1px;
-  margin-bottom: 4px;
+  margin-top: 2px;
+  margin-bottom: 6px;
+}
+html[data-layout="sidebar"] .task-children {
+  margin-left: 16px;
+  padding-left: 9px;
+}
+.task-children .task-row {
+  padding: 6px 8px;
+  gap: 9px;
+}
+.task-children .task-row-lead {
+  height: 19px;
+}
+.task-children .task-row-top {
+  min-height: 19px;
+}
+.task-children .task-row-trail {
+  height: 19px;
+}
+.task-children .task-row-title {
+  font-size: 12.5px;
+  line-height: 19px;
+}
+.task-children .check-circle {
+  width: 14px;
+  height: 14px;
 }
 
 .inline-add-sub {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 3px 6px;
+  padding: 3px 7px;
   font-size: 11.5px;
   color: var(--content-faint);
-  border-radius: 5px;
+  border-radius: 6px;
   transition: 0.12s;
 }
 .inline-add-sub:hover {
-  background: var(--surface-card-well);
+  background: var(--surface-hover);
   color: var(--accent);
 }
 
@@ -2615,6 +2702,30 @@ html[data-layout="sidebar"] .reader-split {
 .sync-copy-mini:hover {
   background: var(--accent);
   color: #0b1622;
+}
+.sync-pass-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.sync-pass-wrap .sync-input {
+  padding-right: 34px;
+}
+.sync-pass-toggle {
+  position: absolute;
+  right: 5px;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--content-subtle);
+  transition: background 0.14s, color 0.14s;
+}
+.sync-pass-toggle:hover {
+  background: var(--surface-hover);
+  color: var(--content);
 }
 
 .sync-check-row {

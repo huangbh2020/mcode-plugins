@@ -8,7 +8,8 @@ Official & community Plugin Platform v2 extensions for Mcode (`https://github.co
 
 | Plugin | ID | Execution Tier | Description |
 | --- | --- | --- | --- |
-| 待办事项 / Todos | `todos` | `sandboxed-ui` | TickTick-inspired task workbench with nested subtasks, Markdown reader/editor, image lightbox, and scheduling. |
+| 待办事项 / Todos | `todos` | `trusted-worker` | TickTick-inspired task workbench with nested subtasks, Markdown reader/editor, image lightbox, and scheduling. AI-integrated: `@todos` mention plus `task_*` chat tools (list / summary / create / update / delete) backed by a worker-side task store, so the main-chat AI can read and manage tasks even with the panel closed. |
+| 数据库工作台 / DB Console | `dbconsole` | `trusted-worker` | MySQL / PostgreSQL / SQLite workbench with autocomplete, snippet library, CRUD, dangerous-SQL confirmations, `@db` chat mentions, controlled AI tools, and one-click SQL fix (`pluginApi: 1.1`). |
 
 ## Repository Layout
 
@@ -29,4 +30,14 @@ mcode-plugins/
     worker.mjs
     styles.css
     icon.svg
+  dbconsole/
+    mcode-plugin.json
+    panel.html
+    app.ts
+    worker.mjs
+    drivers/
+    styles.css
+    icon.svg
+    DESIGN.md
+    HOST_SPEC.md
 ```

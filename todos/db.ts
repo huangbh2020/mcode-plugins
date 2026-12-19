@@ -1,4 +1,4 @@
-/// <reference path="../../docs/schemas/plugin-types.d.ts" />
+/// <reference path="../schemas/plugin-types.d.ts" />
 
 /**
  * Mcode Todos v2 — Data model, IndexedDB persistence (for unlimited long text
@@ -36,6 +36,9 @@ export interface TodoNode {
   children: TodoNode[];
   createdAt: number;
   updatedAt: number;
+  /** When `done` was set (v2.1+). Lets weekly summaries attribute completions
+   *  exactly; older done tasks fall back to `updatedAt`. Cleared when reopened. */
+  completedAt?: number;
 }
 
 export interface TodoList {
@@ -462,6 +465,9 @@ export function normalizeTaskTree(nodes: TodoNode[]): TodoNode[] {
     notes: typeof n.notes === "string" ? n.notes : "",
     images: Array.isArray(n.images) ? n.images : [],
     children: Array.isArray(n.children) ? normalizeTaskTree(n.children) : [],
+    ...(n.done && typeof n.completedAt === "number" && Number.isFinite(n.completedAt)
+      ? { completedAt: n.completedAt }
+      : {}),
   }));
 }
 

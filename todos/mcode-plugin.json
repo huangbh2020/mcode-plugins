@@ -1,13 +1,13 @@
 {
   "id": "todos",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "displayName": {
     "zh": "待办事项",
     "en": "Todos"
   },
   "description": {
-    "zh": "滴答清单风格的待办工作台：支持多级嵌套子任务、大文本 Markdown 全屏读写、图片上传与粘贴灯箱、日期时间与重复排期，适配主编辑区三栏与右侧边栏双形态。",
-    "en": "TickTick-inspired task workbench with nested subtasks, long-form Markdown reader/editor, image attachments & lightbox, date/time scheduling, and dual main-tab/sidebar layouts."
+    "zh": "滴答清单风格的待办工作台：支持多级嵌套子任务、大文本 Markdown 全屏读写、图片上传与粘贴灯箱、日期时间与重复排期，适配主编辑区三栏与右侧边栏双形态。可在主对话中用 @todos 引用任务，并让 AI 查询、创建、更新、删除任务或生成周报总结。",
+    "en": "TickTick-inspired task workbench with nested subtasks, long-form Markdown reader/editor, image attachments & lightbox, date/time scheduling, and dual main-tab/sidebar layouts. Reference tasks with @todos in the main chat and let the AI list, create, update, delete tasks or summarize a week's work."
   },
   "engines": {
     "mcode": ">=0.1.0"
@@ -20,8 +20,24 @@
     "workspace:read",
     "storage:own",
     "settings:own",
-    "shell:openExternal"
+    "shell:openExternal",
+    "chat:mention",
+    "chat:tools"
   ],
+  "contributes": {
+    "mentions": [
+      {
+        "id": "todos",
+        "prefix": "todos",
+        "title": { "zh": "待办任务", "en": "Todos" },
+        "description": {
+          "zh": "引用待办视图、清单或任务作为上下文（本周 / 今天 / 逾期 / 某个清单 / 某条任务）",
+          "en": "Reference a todo view, list or task as context (this week / today / overdue / a list / a task)"
+        },
+        "icon": "checklist"
+      }
+    ]
+  },
   "panels": [
     {
       "id": "todos",
@@ -69,7 +85,7 @@
       "default": "local",
       "options": [
         { "value": "local", "label": { "zh": "仅本地", "en": "Local only" } },
-        { "value": "onedrive", "label": { "zh": "微软 OneDrive", "en": "Microsoft OneDrive" } }
+        { "value": "nutstore", "label": { "zh": "坚果云 WebDAV", "en": "Nutstore WebDAV" } }
       ]
     },
     {
@@ -82,45 +98,27 @@
       "default": true
     },
     {
-      "key": "onedriveClientId",
+      "key": "nutstoreUsername",
       "title": {
-        "zh": "OneDrive Client ID",
-        "en": "OneDrive Client ID"
+        "zh": "坚果云账号（邮箱）",
+        "en": "Nutstore Email"
       },
       "type": "string",
       "default": ""
     },
     {
-      "key": "onedriveTenant",
+      "key": "nutstorePassword",
       "title": {
-        "zh": "微软应用账户类型",
-        "en": "Microsoft App Account Type"
+        "zh": "坚果云应用密码",
+        "en": "Nutstore App Password"
       },
-      "type": "select",
-      "default": "common",
-      "options": [
-        { "value": "common", "label": { "zh": "个人与工作/学校账户 (common)", "en": "Personal & Work/School (common)" } },
-        { "value": "consumers", "label": { "zh": "仅个人微软账户 (consumers)", "en": "Personal accounts only (consumers)" } }
-      ]
-    },
-    {
-      "key": "onedriveRefreshToken",
-      "title": {
-        "zh": "OneDrive 刷新令牌",
-        "en": "OneDrive Refresh Token"
+      "description": {
+        "zh": "在坚果云「安全选项 → 第三方应用管理」中生成的应用密码",
+        "en": "App password generated in Nutstore Security Settings"
       },
       "type": "string",
       "default": "",
       "sensitive": true
-    },
-    {
-      "key": "onedriveAccountEmail",
-      "title": {
-        "zh": "已连接的微软账号",
-        "en": "Connected Microsoft Account"
-      },
-      "type": "string",
-      "default": ""
     }
   ]
 }

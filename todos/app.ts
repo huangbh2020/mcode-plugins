@@ -1,4 +1,4 @@
-/// <reference path="../../docs/schemas/plugin-types.d.ts" />
+/// <reference path="../schemas/plugin-types.d.ts" />
 
 import {
   addDaysYMD,
@@ -60,6 +60,8 @@ const IC = {
   chevron: `<svg class="ic-sm sel-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>`,
   caret: `<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg>`,
   check: `<svg class="opt-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>`,
+  eye: `<svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`,
+  eyeOff: `<svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`,
 };
 
 function renderProgressRing(done: number, total: number): string {
@@ -180,6 +182,9 @@ const COPY = {
     confirmDelListDesc: (name: string) => `删除清单「${name}」？其中任务将移入收集箱。`,
     toastCreated: "已添加任务",
     toastSubCreated: "已添加子任务",
+    toastAiCreated: (title: string) => `AI 已创建任务「${title}」`,
+    toastAiUpdated: (title: string) => `AI 已更新任务「${title}」`,
+    toastAiDeleted: (n: number) => (n > 1 ? `AI 已删除 ${n} 个任务` : "AI 已删除 1 个任务"),
     toastDone: "已完成",
     toastRepeated: (nextDate: string) => `已顺延至 ${nextDate}`,
     toastDeleted: "已删除任务",
@@ -302,6 +307,9 @@ const COPY = {
     confirmDelListDesc: (name: string) => `Delete "${name}"? Tasks will move to Inbox.`,
     toastCreated: "Task added",
     toastSubCreated: "Subtask added",
+    toastAiCreated: (title: string) => `AI created "${title}"`,
+    toastAiUpdated: (title: string) => `AI updated "${title}"`,
+    toastAiDeleted: (n: number) => (n > 1 ? `AI deleted ${n} tasks` : "AI deleted 1 task"),
     toastDone: "Completed",
     toastRepeated: (nextDate: string) => `Moved to ${nextDate}`,
     toastDeleted: "Task deleted",
@@ -341,16 +349,14 @@ interface DeletedUndoEntry {
   index: number;
 }
 
-type SyncProvider = "local" | "onedrive";
+type SyncProvider = "local" | "nutstore";
 type SyncPhase = "local" | "idle" | "syncing" | "synced" | "error";
 
 interface SyncConfig {
   syncProvider: SyncProvider;
   syncAuto: boolean;
-  onedriveClientId: string;
-  onedriveTenant: "common" | "consumers";
-  onedriveRefreshToken: string;
-  onedriveAccountEmail: string;
+  nutstoreUsername: string;
+  nutstorePassword: string;
 }
 
 interface AppState {
@@ -472,10 +478,8 @@ const state: AppState = {
   syncCfg: {
     syncProvider: "local",
     syncAuto: true,
-    onedriveClientId: "",
-    onedriveTenant: "common",
-    onedriveRefreshToken: "",
-    onedriveAccountEmail: "",
+    nutstoreUsername: "",
+    nutstorePassword: "",
   },
 };
 
@@ -534,6 +538,7 @@ function schedulePersist(): void {
       lastSyncedAt: state.lastSyncedAt,
     });
   }, 180);
+  scheduleWorkerPush();
   scheduleAutoSync();
 }
 
@@ -550,7 +555,212 @@ async function persistNow(triggerSync = true): Promise<void> {
     tombstones: state.tombstones,
     lastSyncedAt: state.lastSyncedAt,
   });
+  scheduleWorkerPush();
   if (triggerSync) scheduleAutoSync();
+}
+
+/* ── Worker task store sync (AI tools read & write the worker copy) ── */
+
+/**
+ * The trusted worker keeps the authoritative copy that `@todos` and the
+ * `task_*` chat tools operate on (it is reachable even with the panel closed).
+ * The panel pushes its full state after every change; the worker answers with
+ * a revision, and AI-side edits come back as `tasks.changed` events.
+ */
+let workerRev = 0;
+let workerPushTimer: number | null = null;
+/** Set right before persisting an AI-originated change so we do not echo it back. */
+let skipNextWorkerPush = false;
+
+interface WorkerTaskOp {
+  op: "create" | "update" | "delete";
+  task?: TodoNode;
+  parentId?: string | null;
+  ids?: string[];
+}
+
+interface WorkerTaskChange {
+  rev: number;
+  source: "ai" | "merge";
+  ops?: WorkerTaskOp[];
+  payload?: RemoteTodosPayload;
+}
+
+function toRemotePayload(): RemoteTodosPayload {
+  const localMaxUpdated = Math.max(
+    0,
+    ...flattenTasks(state.tasks).map((t) => t.updatedAt || 0),
+    ...Object.values(state.tombstones),
+  );
+  return {
+    schemaVersion: 1,
+    updatedAt: localMaxUpdated,
+    tasks: state.tasks,
+    lists: state.lists,
+    sortBy: state.sortBy,
+    tombstones: state.tombstones,
+  };
+}
+
+function scheduleWorkerPush(): void {
+  if (skipNextWorkerPush) {
+    skipNextWorkerPush = false;
+    return;
+  }
+  if (workerPushTimer !== null) window.clearTimeout(workerPushTimer);
+  workerPushTimer = window.setTimeout(() => {
+    workerPushTimer = null;
+    void pushWorkerState();
+  }, 400);
+}
+
+async function pushWorkerState(): Promise<boolean> {
+  try {
+    const res = await window.mcode.plugin.request<{ ok: boolean; rev: number; merged?: boolean }>(
+      "tasks.replace",
+      { payload: toRemotePayload(), baseRev: workerRev },
+    );
+    if (typeof res?.rev === "number") workerRev = res.rev;
+    return true;
+  } catch (err) {
+    window.mcode.log.error(`tasks.replace failed: ${String(err)}`);
+    return false;
+  }
+}
+
+/**
+ * Boot-time reconciliation. The IndexedDB snapshot is only the UI cache: the
+ * worker store wins where it has newer data (AI edits made while the panel was
+ * closed), local wins where it is newer (pushes that failed), and the two are
+ * unioned task-by-task with the same LWW + tombstone rules as cloud sync.
+ */
+async function syncWorkerStateOnBoot(): Promise<void> {
+  try {
+    const res = await window.mcode.plugin.request<{
+      initialized: boolean;
+      payload: RemoteTodosPayload | null;
+      rev: number;
+    }>("tasks.getAll");
+    if (!res || !res.initialized || !res.payload || !Array.isArray(res.payload.tasks)) {
+      // First run after upgrading: seed the worker from the local snapshot.
+      void pushWorkerState();
+      return;
+    }
+    workerRev = res.rev;
+    const remote = res.payload;
+    const localHasData = state.tasks.length > 0 || Object.keys(state.tombstones).length > 0;
+    if (!localHasData) {
+      state.tasks = normalizeTaskTree(remote.tasks);
+      if (Array.isArray(remote.lists) && remote.lists.length > 0) state.lists = remote.lists;
+      if (remote.sortBy === "manual" || remote.sortBy === "date" || remote.sortBy === "priority") {
+        state.sortBy = remote.sortBy;
+      }
+      if (remote.tombstones && typeof remote.tombstones === "object") state.tombstones = remote.tombstones;
+    } else {
+      const merged = mergeRemotePayloads(toRemotePayload(), remote);
+      state.tasks = merged.tasks;
+      state.lists = merged.lists;
+      state.sortBy = merged.sortBy;
+      state.tombstones = merged.tombstones;
+    }
+    await persistNow(false);
+  } catch (err) {
+    window.mcode.log.warn(`tasks.getAll failed: ${String(err)}`);
+  }
+}
+
+function ensureSelectedTaskExists(): void {
+  if (state.selectedId && !findTaskWithPath(state.selectedId, state.tasks)) {
+    state.selectedId = state.tasks[0]?.id ?? null;
+  }
+}
+
+/** Apply an AI-side change (ops) or a merged full payload pushed by the worker. */
+function applyWorkerChange(change: WorkerTaskChange): void {
+  if (!change || typeof change.rev !== "number") return;
+  if (change.rev <= workerRev) return;
+  workerRev = change.rev;
+
+  if (change.payload && Array.isArray(change.payload.tasks)) {
+    state.tasks = normalizeTaskTree(change.payload.tasks);
+    if (Array.isArray(change.payload.lists) && change.payload.lists.length > 0) {
+      state.lists = change.payload.lists;
+    }
+    if (change.payload.sortBy === "manual" || change.payload.sortBy === "date" || change.payload.sortBy === "priority") {
+      state.sortBy = change.payload.sortBy;
+    }
+    if (change.payload.tombstones && typeof change.payload.tombstones === "object") {
+      state.tombstones = change.payload.tombstones;
+    }
+    ensureSelectedTaskExists();
+    skipNextWorkerPush = true;
+    schedulePersist();
+    renderAll();
+    return;
+  }
+
+  const notices: string[] = [];
+  for (const op of change.ops ?? []) {
+    if (op.op === "create" && op.task) {
+      const node = normalizeTaskTree([op.task])[0];
+      if (!node) continue;
+      const existing = findTaskWithPath(node.id, state.tasks);
+      const parent = !existing && op.parentId ? findTaskWithPath(op.parentId, state.tasks) : null;
+      if (existing) {
+        Object.assign(existing.task, node);
+      } else if (parent) {
+        parent.task.children.push(node);
+        parent.task.updatedAt = Date.now();
+        state.expandedIds.add(parent.task.id);
+      } else {
+        state.tasks.unshift(node);
+      }
+      notices.push(L().toastAiCreated(node.title));
+    } else if (op.op === "update" && op.task) {
+      const found = findTaskWithPath(op.task.id, state.tasks);
+      if (!found) continue;
+      const incoming = normalizeTaskTree([op.task])[0];
+      if (!incoming) continue;
+      const currentParentId = found.path.length > 1 ? found.path[found.path.length - 2].id : null;
+      const targetParentId = op.parentId === undefined ? currentParentId : op.parentId;
+      // The AI never rewrites children through `update`; keep the live subtree.
+      const nextNode: TodoNode = { ...found.task, ...incoming, children: found.task.children };
+      if (targetParentId !== currentParentId) {
+        const idx = found.parentList.findIndex((x) => x.id === found.task.id);
+        const targetParent = targetParentId ? findTaskWithPath(targetParentId, state.tasks) : null;
+        if (idx < 0 || (targetParentId && !targetParent)) continue;
+        found.parentList.splice(idx, 1);
+        if (targetParent) {
+          targetParent.task.children.push(nextNode);
+          targetParent.task.updatedAt = Date.now();
+          state.expandedIds.add(targetParent.task.id);
+        } else {
+          state.tasks.unshift(nextNode);
+        }
+      } else {
+        Object.assign(found.task, nextNode);
+      }
+      notices.push(L().toastAiUpdated(incoming.title));
+    } else if (op.op === "delete" && Array.isArray(op.ids)) {
+      let removedCount = 0;
+      for (const id of op.ids) {
+        const found = findTaskWithPath(id, state.tasks);
+        if (!found) continue;
+        const idx = found.parentList.findIndex((x) => x.id === id);
+        if (idx < 0) continue;
+        const [removed] = found.parentList.splice(idx, 1);
+        markTaskTombstones(removed);
+        removedCount++;
+      }
+      if (removedCount > 0) notices.push(L().toastAiDeleted(removedCount));
+    }
+  }
+  if (notices.length === 0) return;
+  ensureSelectedTaskExists();
+  skipNextWorkerPush = true;
+  schedulePersist();
+  renderAll();
+  showToast(notices.join(" · "));
 }
 
 /* ── Toast (with optional Undo) & Confirm Dialog ── */
@@ -1178,7 +1388,7 @@ function renderNav(): void {
 
 /* ── Column 2: Clean Recursive Task Tree & Kanban ── */
 
-function renderTaskNode(task: TodoNode, depth: number, today: string, reserveCaret = true): string {
+function renderTaskNode(task: TodoNode, depth: number, today: string): string {
   const c = L();
   const hasKids = task.children.length > 0;
   const isAddingHere = state.inlineSubParentId === task.id;
@@ -1193,37 +1403,26 @@ function renderTaskNode(task: TodoNode, depth: number, today: string, reserveCar
   const hasTags = task.tags.length > 0;
   const isRangeDate = dateText.includes("~");
 
-  // Keep simple tasks on one compact line; use a compact second line only for multi-part metadata
-  const useSecondLineMeta = subStat.total > 0 || hasTags || isRangeDate;
-
-  const inlineMetaHtml =
-    !useSecondLineMeta && (dateText || hasNotes || imgCount > 0)
-      ? `<div class="task-inline-meta">
-          ${hasNotes ? `<span class="inline-meta-ic" title="${escapeHtml(c.longTextTitle)}">${IC.doc}</span>` : ""}
-          ${
-            imgCount > 0
-              ? `<span class="inline-meta-ic">${IC.image}<span>${imgCount}</span></span>`
-              : ""
-          }
-          ${
-            dateText
-              ? `<span class="inline-date-badge ${task.done ? "muted" : overdue ? "overdue" : isToday ? "today" : ""}">
-                  <span>${escapeHtml(dateText)}</span>
-                  ${task.repeat !== "none" ? IC.repeat : ""}
-                </span>`
-              : ""
-          }
-        </div>`
+  // Keep single-day dates anchored on Line 1 right; place range dates & rich metadata in Line 2
+  const inlineDateHtml =
+    dateText && !isRangeDate
+      ? `<span class="inline-date-badge ${task.done ? "muted" : overdue ? "overdue" : isToday ? "today" : ""}">
+          <span>${escapeHtml(dateText)}</span>
+          ${task.repeat !== "none" ? IC.repeat : ""}
+        </span>`
       : "";
 
-  const kidsHaveKids = task.children.some(
-    (kid) => kid.children.length > 0 || state.inlineSubParentId === kid.id,
-  );
+  const hasSecondLineMeta =
+    (Boolean(dateText) && isRangeDate) ||
+    subStat.total > 0 ||
+    hasNotes ||
+    imgCount > 0 ||
+    hasTags;
 
   const childrenHtml =
     (hasKids || isAddingHere) && isExpanded
       ? `<div class="task-children">
-          ${task.children.map((kid) => renderTaskNode(kid, depth + 1, today, kidsHaveKids)).join("")}
+          ${task.children.map((kid) => renderTaskNode(kid, depth + 1, today)).join("")}
           ${
             isAddingHere
               ? `<div class="inline-sub-composer">
@@ -1235,36 +1434,33 @@ function renderTaskNode(task: TodoNode, depth: number, today: string, reserveCar
         </div>`
       : "";
 
-  const caretHtml =
-    hasKids || reserveCaret
-      ? `<button class="expand-caret ${hasKids ? "" : "placeholder"} ${isExpanded ? "open" : ""}" data-toggle-expand="${escapeHtml(task.id)}">
-          <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg>
-        </button>`
-      : "";
-
   return `
     <div class="task-node" data-node="${escapeHtml(task.id)}">
       <div class="task-row ${isSelected ? "selected" : ""} ${task.done ? "done" : ""}" draggable="true" data-drag-task="${escapeHtml(task.id)}" data-select="${escapeHtml(task.id)}">
-        ${caretHtml}
-
-        <button class="check-circle ${task.done ? "checked" : ""}" data-p="${task.priority}" data-toggle-done="${escapeHtml(task.id)}">
-          <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.3L5 8.8l4.5-5.3"/></svg>
-        </button>
+        <div class="task-row-lead">
+          <button class="check-circle ${task.done ? "checked" : ""}" data-p="${task.priority}" data-toggle-done="${escapeHtml(task.id)}">
+            <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.3L5 8.8l4.5-5.3"/></svg>
+          </button>
+        </div>
 
         <div class="task-row-main">
           <div class="task-row-top">
             <div class="task-row-title">${escapeHtml(task.title)}</div>
-            ${inlineMetaHtml}
-            <div class="row-quick-hover">
-              <button class="icon-btn" data-open-inline-sub="${escapeHtml(task.id)}" title="${escapeHtml(c.addSubtask)}">${IC.plus}</button>
-              <button class="icon-btn danger" data-del-task="${escapeHtml(task.id)}" title="${escapeHtml(c.deleteBtn)}">${IC.trash}</button>
+            <div class="task-row-trail">
+              ${inlineDateHtml}
+              <div class="row-actions-wrap">
+                <div class="row-actions">
+                  <button class="row-action-btn" data-open-inline-sub="${escapeHtml(task.id)}" title="${escapeHtml(c.addSubtask)}">${IC.plus}</button>
+                  <button class="row-action-btn danger" data-del-task="${escapeHtml(task.id)}" title="${escapeHtml(c.deleteBtn)}">${IC.trash}</button>
+                </div>
+              </div>
             </div>
           </div>
           ${
-            useSecondLineMeta
+            hasSecondLineMeta
               ? `<div class="task-row-meta">
                   ${
-                    dateText
+                    dateText && isRangeDate
                       ? `<span class="meta-inline ${task.done ? "" : overdue ? "overdue" : isToday ? "today" : ""}">
                           ${IC.calendar}
                           <span>${escapeHtml(dateText)}</span>
@@ -1274,10 +1470,11 @@ function renderTaskNode(task: TodoNode, depth: number, today: string, reserveCar
                   }
                   ${
                     subStat.total > 0
-                      ? `<span class="meta-inline ${subStat.done === subStat.total ? "sub-done" : ""}">
+                      ? `<button class="subtask-toggle-pill ${isExpanded ? "open" : ""} ${subStat.done === subStat.total ? "sub-done" : ""}" data-toggle-expand="${escapeHtml(task.id)}" type="button" title="${escapeHtml(c.subtasksTitle)}">
                           ${renderProgressRing(subStat.done, subStat.total)}
                           <span>${subStat.done}/${subStat.total}</span>
-                        </span>`
+                          <span class="sub-chv">${IC.caret}</span>
+                        </button>`
                       : ""
                   }
                   ${hasNotes ? `<span class="meta-inline" title="${escapeHtml(c.longTextTitle)}">${IC.doc}</span>` : ""}
@@ -1363,7 +1560,7 @@ function renderTaskList(): void {
     return;
   }
 
-  const renderDoneSection = (doneList: TodoNode[], listHasKids: boolean): string => {
+  const renderDoneSection = (doneList: TodoNode[]): string => {
     if (doneList.length === 0) return "";
     if (state.activeNav === "completed") {
       return `
@@ -1371,33 +1568,26 @@ function renderTaskList(): void {
           <span>${escapeHtml(c.groupDone)}</span>
           <span class="group-count">${doneList.length}</span>
         </div>
-        ${doneList.map((t) => renderTaskNode(t, 0, today, listHasKids)).join("")}`;
+        ${doneList.map((t) => renderTaskNode(t, 0, today)).join("")}`;
     }
     return `
       <button class="collapse-done-btn ${state.doneCollapsed ? "" : "open"}" id="toggleDoneGroupBtn" type="button">
         <span>${escapeHtml(c.groupDone)} · ${doneList.length}</span>
         <span class="chv">${IC.caret}</span>
       </button>
-      ${state.doneCollapsed ? "" : doneList.map((t) => renderTaskNode(t, 0, today, listHasKids)).join("")}`;
+      ${state.doneCollapsed ? "" : doneList.map((t) => renderTaskNode(t, 0, today)).join("")}`;
   };
 
   if (state.sortBy === "manual") {
     const openList = items.filter((t) => !t.done);
     const doneList = items.filter((t) => t.done);
-    const listHasKids = items.some(
-      (t) => t.children.length > 0 || state.inlineSubParentId === t.id,
-    );
     container.innerHTML = `
-      ${openList.map((t) => renderTaskNode(t, 0, today, listHasKids)).join("")}
-      ${renderDoneSection(doneList, listHasKids)}
+      ${openList.map((t) => renderTaskNode(t, 0, today)).join("")}
+      ${renderDoneSection(doneList)}
     `;
     hydrateVisibleImages();
     return;
   }
-
-  const listHasKids = items.some(
-    (t) => t.children.length > 0 || state.inlineSubParentId === t.id,
-  );
 
   const openGroups: Array<{ label: string; cls: string; list: TodoNode[] }> = [
     { label: c.groupOverdue, cls: "overdue", list: [] },
@@ -1424,10 +1614,10 @@ function renderTaskList(): void {
           <span>${escapeHtml(g.label)}</span>
           <span class="group-count">${g.list.length}</span>
         </div>
-        ${g.list.map((t) => renderTaskNode(t, 0, today, listHasKids)).join("")}
+        ${g.list.map((t) => renderTaskNode(t, 0, today)).join("")}
       `,
       )
-      .join("") + renderDoneSection(doneList, listHasKids);
+      .join("") + renderDoneSection(doneList);
 
   hydrateVisibleImages();
 }
@@ -2077,6 +2267,8 @@ function toggleTaskDone(id: string): void {
     return;
   }
   t.done = !t.done;
+  if (t.done) t.completedAt = Date.now();
+  else delete t.completedAt;
   t.updatedAt = Date.now();
   schedulePersist();
   renderAll();
@@ -2174,13 +2366,10 @@ function undoLastDelete(): void {
   showToast(L().toastRestored);
 }
 
-/* ── Cloud Sync Engine & Configuration Modal (Default Local, Optional Microsoft OneDrive) ── */
+/* ── Cloud Sync Engine & Configuration Modal (Default Local, Optional Nutstore WebDAV) ── */
 
 const SYNC_UPLOADED_IMGS_KEY = "mcode-todos-synced-images";
-const AZURE_APP_REG_URL =
-  "https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade";
-
-let hasBuiltinOneDriveClient = false;
+const NUTSTORE_SAFETY_URL = "https://www.jianguoyun.com/d/home#/safety";
 
 function loadUploadedImageSet(): Set<string> {
   try {
@@ -2204,11 +2393,8 @@ function saveUploadedImageSet(set: Set<string>): void {
 }
 
 function isSyncConfigured(cfg = state.syncCfg): boolean {
-  if (cfg.syncProvider !== "onedrive") return false;
-  return Boolean(
-    (cfg.onedriveClientId.trim() || hasBuiltinOneDriveClient) &&
-      cfg.onedriveRefreshToken.trim(),
-  );
+  if (cfg.syncProvider !== "nutstore") return false;
+  return Boolean(cfg.nutstoreUsername.trim() && cfg.nutstorePassword.trim());
 }
 
 function formatSyncTime(ts: number): string {
@@ -2232,16 +2418,16 @@ function updateSyncStatusButton(): void {
   btn.dataset.syncState = phase;
 
   if (phase === "local") {
-    btn.title = zh ? "数据同步：仅本地（点击配置 OneDrive 同步）" : "Sync: Local only (click to configure)";
+    btn.title = zh ? "数据同步：仅本地（点击配置坚果云同步）" : "Sync: Local only (click to configure)";
   } else if (phase === "syncing") {
-    btn.title = zh ? "正在同步至微软 OneDrive…" : "Syncing with OneDrive…";
+    btn.title = zh ? "正在同步至坚果云…" : "Syncing with Nutstore…";
   } else if (phase === "synced") {
     const tm = formatSyncTime(state.lastSyncedAt);
     btn.title = zh ? `已同步${tm ? ` (${tm})` : ""}` : `Synced${tm ? ` (${tm})` : ""}`;
   } else if (phase === "error") {
     btn.title = zh ? `同步失败：${state.syncError}` : `Sync error: ${state.syncError}`;
   } else {
-    btn.title = zh ? "微软 OneDrive 同步已启用（点击设置或立即同步）" : "OneDrive sync ready";
+    btn.title = zh ? "坚果云同步已启用（点击设置或立即同步）" : "Nutstore sync ready";
   }
 }
 
@@ -2367,20 +2553,21 @@ async function runCloudSync(silent = false): Promise<boolean> {
 
 let syncDraft: SyncConfig | null = null;
 let syncBusyMsg = "";
-let showOneDriveGuide = true;
-let showOneDriveAdvanced = false;
+let showNutstoreGuide = true;
+let showSyncPassword = false;
 
 function openSyncModal(): void {
   syncDraft = { ...state.syncCfg };
   syncBusyMsg = "";
-  showOneDriveGuide = !syncDraft.onedriveClientId.trim();
-  showOneDriveAdvanced = false;
+  showNutstoreGuide = !syncDraft.nutstorePassword.trim();
+  showSyncPassword = false;
   renderSyncModal();
   document.getElementById("syncModalMask")?.classList.add("open");
 }
 
 function closeSyncModal(): void {
   syncDraft = null;
+  showSyncPassword = false;
   document.getElementById("syncModalMask")?.classList.remove("open");
 }
 
@@ -2391,11 +2578,11 @@ function readDraftInputsIntoSyncDraft(): void {
   const chk = (id: string) =>
     Boolean((document.getElementById(id) as HTMLInputElement | null)?.checked);
 
-  if (document.getElementById("syncOneDriveClientId")) {
-    syncDraft.onedriveClientId = val("syncOneDriveClientId").trim();
+  if (document.getElementById("syncNutstoreUserInput")) {
+    syncDraft.nutstoreUsername = val("syncNutstoreUserInput").trim();
   }
-  if (document.getElementById("syncOneDrivePersonalOnly")) {
-    syncDraft.onedriveTenant = chk("syncOneDrivePersonalOnly") ? "consumers" : "common";
+  if (document.getElementById("syncNutstorePassInput")) {
+    syncDraft.nutstorePassword = val("syncNutstorePassInput").trim();
   }
   if (document.getElementById("syncAutoCheckbox")) {
     syncDraft.syncAuto = chk("syncAutoCheckbox");
@@ -2407,10 +2594,8 @@ async function persistSyncConfig(cfg: SyncConfig): Promise<void> {
   await window.mcode.settings.set({
     syncProvider: cfg.syncProvider,
     syncAuto: cfg.syncAuto,
-    onedriveClientId: cfg.onedriveClientId,
-    onedriveTenant: cfg.onedriveTenant,
-    onedriveRefreshToken: cfg.onedriveRefreshToken,
-    onedriveAccountEmail: cfg.onedriveAccountEmail,
+    nutstoreUsername: cfg.nutstoreUsername,
+    nutstorePassword: cfg.nutstorePassword,
   });
   state.syncPhase = cfg.syncProvider === "local" ? "local" : isSyncConfigured(cfg) ? "idle" : "local";
   state.syncError = "";
@@ -2461,94 +2646,41 @@ function renderSyncModal(): void {
     },
     {
       id: "cloud",
-      name: zh ? "微软 OneDrive" : "Microsoft OneDrive",
-      desc: zh ? "免费 5GB 专属空间，国内可直连同步" : "Sync privately via OneDrive AppFolder",
+      name: zh ? "坚果云同步" : "Nutstore WebDAV",
+      desc: zh ? "国内直连稳定，填账号与应用密码即可" : "Sync via Nutstore WebDAV",
     },
   ];
 
-  const msLogoSvg = `<svg width="16" height="16" viewBox="0 0 21 21"><rect x="1" y="1" width="9" height="9" fill="#f25022"/><rect x="11" y="1" width="9" height="9" fill="#7fba00"/><rect x="1" y="11" width="9" height="9" fill="#00a4ef"/><rect x="11" y="11" width="9" height="9" fill="#ffb900"/></svg>`;
-
-  const hasClientId = Boolean(draft.onedriveClientId.trim() || hasBuiltinOneDriveClient);
-  const authed = Boolean(draft.onedriveRefreshToken.trim());
-
-  let providerBody = "";
-  if (!isCloud) {
-    providerBody = `
+  const providerBody = !isCloud
+    ? `
       <div class="sync-info-box">
         ${
           zh
-            ? "当前为<b>仅本地模式</b>，所有任务和图片仅保存在当前设备。切换到右侧「微软 OneDrive」即可将待办与图片安全同步到你自己的 OneDrive 应用专属目录中，已有本地数据不会丢失。"
-            : "Running in <b>Local-Only mode</b>. Switch to Microsoft OneDrive anytime to sync across devices privately without losing local data."
+            ? "当前为<b>仅本地模式</b>，所有任务和图片仅保存在当前设备。切换到右侧「坚果云同步」即可通过 WebDAV 同步到你的坚果云网盘 <code style=\"font-size:11px\">/McodeTodos</code> 目录，已有本地数据不会丢失。"
+            : "Running in <b>Local-Only mode</b>. Switch to Nutstore WebDAV anytime to sync tasks & images to your Nutstore <code style=\"font-size:11px\">/McodeTodos</code> folder."
         }
-      </div>`;
-  } else if (authed) {
-    providerBody = `
-      <div class="sync-account-card">
-        <div class="sync-account-meta">
-          <strong>${escapeHtml(draft.onedriveAccountEmail || (zh ? "已连接微软账号" : "Microsoft Account Connected"))}</strong>
-          <span>${zh ? "已连接 OneDrive 应用专属目录，数据自动双向合并" : "Connected to OneDrive AppFolder"}</span>
-        </div>
-        <button class="btn-secondary-sm" id="syncOAuthLogoutBtn" type="button">${zh ? "退出登录" : "Sign out"}</button>
-      </div>
-      <label class="sync-check-row">
-        <span>${zh ? "数据变更及切回窗口时自动同步" : "Auto-sync on changes & window focus"}</span>
-        <input id="syncAutoCheckbox" type="checkbox" ${draft.syncAuto ? "checked" : ""} />
-      </label>
-      <div>
-        <button class="ghost-btn" id="toggleOneDriveAdvBtn" type="button" style="padding-left:2px">
-          <span>${showOneDriveAdvanced ? (zh ? "▾ 收起高级选项" : "▾ Hide advanced") : (zh ? "▸ 高级选项（更换 Client ID）" : "▸ Advanced (Change Client ID)")}</span>
-        </button>
-        ${
-          showOneDriveAdvanced
-            ? `<div class="sync-adv-box" style="margin-top:6px">
-                <div class="sync-field">
-                  <label class="sync-field-label"><span>Microsoft Client ID</span></label>
-                  <input class="sync-input" id="syncOneDriveClientId" type="text" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" value="${escapeHtml(draft.onedriveClientId)}" />
-                </div>
-                <label class="sync-check-row">
-                  <span>${zh ? "仅个人微软账户应用 (consumers)" : "Personal Microsoft accounts only"}</span>
-                  <input id="syncOneDrivePersonalOnly" type="checkbox" ${draft.onedriveTenant === "consumers" ? "checked" : ""} />
-                </label>
-              </div>`
-            : ""
-        }
-      </div>`;
-  } else if (hasBuiltinOneDriveClient && !draft.onedriveClientId.trim()) {
-    providerBody = `
-      <div class="sync-hero-card">
-        <h4>${zh ? "登录你的微软账号即可开始同步" : "Sign in with Microsoft to start syncing"}</h4>
-        <p>${zh ? "待办任务与图片将安全保存在你 OneDrive 的应用专属空间中，不占用或打乱个人网盘文件。" : "Tasks & images are stored privately in your OneDrive AppFolder."}</p>
-        <button class="google-signin-btn" id="syncOAuthLoginBtn" type="button">
-          ${msLogoSvg}
-          <span>${zh ? "使用微软账号登录" : "Sign in with Microsoft"}</span>
-        </button>
-      </div>
-      <label class="sync-check-row">
-        <span>${zh ? "数据变更及切回窗口时自动同步" : "Auto-sync on changes & window focus"}</span>
-        <input id="syncAutoCheckbox" type="checkbox" ${draft.syncAuto ? "checked" : ""} />
-      </label>`;
-  } else {
-    providerBody = `
+      </div>`
+    : `
       <div class="sync-guide-card">
         <div class="sync-guide-head">
-          <strong>${zh ? "首次使用：1 分钟免费获取微软 Client ID" : "1-minute setup: Get a free Microsoft Client ID"}</strong>
-          <button class="btn-secondary-sm" id="toggleOneDriveGuideBtn" type="button" style="padding:2px 8px">
-            ${showOneDriveGuide ? (zh ? "收起引导" : "Hide") : (zh ? "查看引导" : "Guide")}
+          <strong>${zh ? "30 秒获取坚果云「应用密码」" : "Get your Nutstore App Password"}</strong>
+          <button class="btn-secondary-sm" id="toggleNutstoreGuideBtn" type="button" style="padding:2px 8px">
+            ${showNutstoreGuide ? (zh ? "收起引导" : "Hide") : (zh ? "查看引导" : "Guide")}
           </button>
         </div>
         ${
-          showOneDriveGuide
+          showNutstoreGuide
             ? `<div class="sync-guide-steps">
                 <div class="sync-step">
                   <span class="sync-step-num">1</span>
                   <div>
                     ${
                       zh
-                        ? `点击打开微软应用注册页，用你的微软账号免费登录后点 <b>「新注册」</b>：`
-                        : `Open Azure App Registrations, sign in, and click <b>New registration</b>:`
+                        ? `打开坚果云网页版「账户信息 → <b>安全选项</b>」：`
+                        : `Open Nutstore <b>Account → Security</b>:`
                     }
                     <div style="margin-top:5px">
-                      <button class="btn-secondary-sm" id="openAzurePortalBtn" type="button">${zh ? "打开微软应用注册页 ↗" : "Open Azure App Registrations ↗"}</button>
+                      <button class="btn-secondary-sm" id="openNutstoreSafetyBtn" type="button">${zh ? "打开坚果云安全设置 ↗" : "Open Nutstore Security ↗"}</button>
                     </div>
                   </div>
                 </div>
@@ -2557,8 +2689,8 @@ function renderSyncModal(): void {
                   <div>
                     ${
                       zh
-                        ? `名称随意（如 <b>Mcode Todos</b>），「受支持的账户类型」选择 <b>「任何组织目录中的账户和个人 Microsoft 账户」</b>。`
-                        : `Enter any name (e.g. <b>Mcode Todos</b>) and choose <b>Accounts in any organizational directory and personal Microsoft accounts</b>.`
+                        ? `在页面下方「第三方应用管理」点 <b>「添加应用」</b>（名称可填 <span class="sync-inline-code">Mcode Todos</span>），生成并复制<b>应用密码</b>。`
+                        : `Under <b>Third-party App Management</b>, click <b>Add App</b> (name: <span class="sync-inline-code">Mcode Todos</span>) and copy the generated <b>App Password</b>.`
                     }
                   </div>
                 </div>
@@ -2567,18 +2699,8 @@ function renderSyncModal(): void {
                   <div>
                     ${
                       zh
-                        ? `「重定向 URI」平台选择 <b>「移动和桌面应用程序」</b>，地址填入 <span class="sync-inline-code">http://localhost <button class="sync-copy-mini" id="copyRedirectUriBtn" type="button">复制</button></span>，然后点 <b>「注册」</b>。`
-                        : `Under <b>Redirect URI</b>, select <b>Mobile and desktop applications</b>, enter <span class="sync-inline-code">http://localhost <button class="sync-copy-mini" id="copyRedirectUriBtn" type="button">Copy</button></span>, and click <b>Register</b>.`
-                    }
-                  </div>
-                </div>
-                <div class="sync-step">
-                  <span class="sync-step-num">4</span>
-                  <div>
-                    ${
-                      zh
-                        ? `在应用「概述」页复制 <b>「应用程序(客户端) ID」</b> 粘贴到下方即可登录（全程免费，无需密钥）。`
-                        : `Copy the <b>Application (client) ID</b> from Overview and paste it below (no secret needed).`
+                        ? `将你的坚果云邮箱和该<b>应用密码</b>填在下方（注意：不是坚果云登录密码），数据将自动同步到网盘 <span class="sync-inline-code">/McodeTodos</span> 目录。`
+                        : `Enter your Nutstore email and that <b>App Password</b> below. Data will sync to <span class="sync-inline-code">/McodeTodos</span>.`
                     }
                   </div>
                 </div>
@@ -2588,29 +2710,25 @@ function renderSyncModal(): void {
       </div>
 
       <div class="sync-field">
-        <label class="sync-field-label">
-          <span>${zh ? "应用程序 (客户端) ID (Client ID)" : "Application (Client) ID"}</span>
-        </label>
-        <input class="sync-input" id="syncOneDriveClientId" type="text" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" value="${escapeHtml(draft.onedriveClientId)}" />
+        <label class="sync-field-label"><span>${zh ? "坚果云账号（邮箱）" : "Nutstore Email"}</span></label>
+        <input class="sync-input" id="syncNutstoreUserInput" type="email" autocomplete="username" placeholder="name@example.com" value="${escapeHtml(draft.nutstoreUsername)}" />
       </div>
 
-      <label class="sync-check-row">
-        <span>${zh ? "第 2 步选了「仅限个人 Microsoft 账户」请勾选此项" : "Registered as Personal Microsoft accounts only"}</span>
-        <input id="syncOneDrivePersonalOnly" type="checkbox" ${draft.onedriveTenant === "consumers" ? "checked" : ""} />
-      </label>
+      <div class="sync-field">
+        <label class="sync-field-label">
+          <span>${zh ? "应用密码" : "App Password"}</span>
+          <span style="font-weight:400;color:var(--content-subtle)">${zh ? "第三方应用管理生成的专用密码" : "Not your login password"}</span>
+        </label>
+        <div class="sync-pass-wrap">
+          <input class="sync-input" id="syncNutstorePassInput" type="${showSyncPassword ? "text" : "password"}" autocomplete="current-password" placeholder="${zh ? "粘贴坚果云应用密码" : "Paste app password"}" value="${escapeHtml(draft.nutstorePassword)}" />
+          <button class="sync-pass-toggle" id="toggleSyncPassBtn" type="button" title="${zh ? (showSyncPassword ? "隐藏密码" : "显示密码") : showSyncPassword ? "Hide password" : "Show password"}">${showSyncPassword ? IC.eyeOff : IC.eye}</button>
+        </div>
+      </div>
 
       <label class="sync-check-row">
         <span>${zh ? "数据变更及切回窗口时自动同步" : "Auto-sync on changes & window focus"}</span>
         <input id="syncAutoCheckbox" type="checkbox" ${draft.syncAuto ? "checked" : ""} />
-      </label>
-
-      <div style="display:flex;justify-content:center;padding-top:2px">
-        <button class="google-signin-btn" id="syncOAuthLoginBtn" type="button">
-          ${msLogoSvg}
-          <span>${zh ? "使用微软账号登录" : "Sign in with Microsoft"}</span>
-        </button>
-      </div>`;
-  }
+      </label>`;
 
   card.innerHTML = `
     <div class="sync-modal-head">
@@ -2642,7 +2760,7 @@ function renderSyncModal(): void {
     <div class="sync-modal-foot">
       <div class="sync-foot-group">
         ${
-          isCloud && authed
+          isCloud
             ? `<button class="btn-secondary-sm" id="syncTestBtn" type="button">${zh ? "测试连接" : "Test"}</button>
                <button class="btn-secondary-sm" id="syncNowBtn" type="button">${zh ? "立即同步" : "Sync Now"}</button>`
             : ""
@@ -2895,82 +3013,29 @@ function bindEvents(): void {
       if (m === "local") {
         syncDraft.syncProvider = "local";
       } else if (m === "cloud" && syncDraft.syncProvider === "local") {
-        syncDraft.syncProvider = "onedrive";
+        syncDraft.syncProvider = "nutstore";
       }
       syncBusyMsg = "";
       renderSyncModal();
       return;
     }
-    if (target.closest("#toggleOneDriveGuideBtn")) {
+    if (target.closest("#toggleNutstoreGuideBtn")) {
       readDraftInputsIntoSyncDraft();
-      showOneDriveGuide = !showOneDriveGuide;
+      showNutstoreGuide = !showNutstoreGuide;
       renderSyncModal();
       return;
     }
-    if (target.closest("#toggleOneDriveAdvBtn")) {
-      readDraftInputsIntoSyncDraft();
-      showOneDriveAdvanced = !showOneDriveAdvanced;
-      renderSyncModal();
-      return;
-    }
-    if (target.closest("#openAzurePortalBtn")) {
-      void window.mcode.host.call("shell.openExternal", { url: AZURE_APP_REG_URL }).catch((err: unknown) => {
+    if (target.closest("#openNutstoreSafetyBtn")) {
+      void window.mcode.host.call("shell.openExternal", { url: NUTSTORE_SAFETY_URL }).catch((err: unknown) => {
         state.syncError = err instanceof Error ? err.message : String(err);
         renderSyncModal();
       });
       return;
     }
-    if (target.closest("#copyRedirectUriBtn")) {
-      const zh = state.locale === "zh";
-      void navigator.clipboard?.writeText("http://localhost").then(
-        () => showToast(zh ? "已复制：http://localhost" : "Copied: http://localhost"),
-        () => showToast(zh ? "复制失败，请手动输入 http://localhost" : "Copy failed"),
-      );
-      return;
-    }
-    if (target.closest("#syncOAuthLoginBtn") && syncDraft) {
+    if (target.closest("#toggleSyncPassBtn")) {
       readDraftInputsIntoSyncDraft();
-      const zh = state.locale === "zh";
-      if (!syncDraft.onedriveClientId.trim() && !hasBuiltinOneDriveClient) {
-        state.syncError = zh
-          ? "请先按上方步骤获取并填写 Client ID"
-          : "Enter your Microsoft Client ID first";
-        renderSyncModal();
-        return;
-      }
-      syncBusyMsg = zh ? "等待浏览器授权…" : "Waiting for browser…";
-      state.syncError = "";
+      showSyncPassword = !showSyncPassword;
       renderSyncModal();
-      void (async () => {
-        try {
-          const res = await window.mcode.plugin.request<{ authUrl: string }>("oauth.start", {
-            clientId: syncDraft.onedriveClientId,
-            tenant: syncDraft.onedriveTenant,
-          });
-          if (res?.authUrl) {
-            await window.mcode.host.call("shell.openExternal", { url: res.authUrl });
-          }
-        } catch (err) {
-          syncBusyMsg = "";
-          state.syncError = err instanceof Error ? err.message : String(err);
-          renderSyncModal();
-        }
-      })();
-      return;
-    }
-    if (target.closest("#syncOAuthLogoutBtn") && syncDraft) {
-      readDraftInputsIntoSyncDraft();
-      void window.mcode.plugin.request("oauth.logout").then(() => {
-        if (syncDraft) {
-          syncDraft.onedriveRefreshToken = "";
-          syncDraft.onedriveAccountEmail = "";
-        }
-        state.syncCfg.onedriveRefreshToken = "";
-        state.syncCfg.onedriveAccountEmail = "";
-        syncBusyMsg = "";
-        renderSyncModal();
-        updateSyncStatusButton();
-      });
       return;
     }
     if (target.closest("#syncTestBtn") && syncDraft) {
@@ -3898,38 +3963,30 @@ async function boot(): Promise<void> {
       showCompleted?: boolean;
       syncProvider?: SyncProvider;
       syncAuto?: boolean;
-      onedriveClientId?: string;
-      onedriveTenant?: "common" | "consumers";
-      onedriveRefreshToken?: string;
-      onedriveAccountEmail?: string;
+      nutstoreUsername?: string;
+      nutstorePassword?: string;
     }>();
     if (settings.defaultPriority === "high") state.qa.priority = 0;
     else if (settings.defaultPriority === "low") state.qa.priority = 2;
     else state.qa.priority = 1;
     if (typeof settings.showCompleted === "boolean") state.showCompleted = settings.showCompleted;
 
-    if (settings.syncProvider === "local" || settings.syncProvider === "onedrive") {
+    if (settings.syncProvider === "local" || settings.syncProvider === "nutstore") {
       state.syncCfg.syncProvider = settings.syncProvider;
     }
     if (typeof settings.syncAuto === "boolean") state.syncCfg.syncAuto = settings.syncAuto;
-    if (typeof settings.onedriveClientId === "string") {
-      state.syncCfg.onedriveClientId = settings.onedriveClientId;
+    if (typeof settings.nutstoreUsername === "string") {
+      state.syncCfg.nutstoreUsername = settings.nutstoreUsername;
     }
-    if (settings.onedriveTenant === "common" || settings.onedriveTenant === "consumers") {
-      state.syncCfg.onedriveTenant = settings.onedriveTenant;
-    }
-    if (typeof settings.onedriveRefreshToken === "string") {
-      state.syncCfg.onedriveRefreshToken = settings.onedriveRefreshToken;
-    }
-    if (typeof settings.onedriveAccountEmail === "string") {
-      state.syncCfg.onedriveAccountEmail = settings.onedriveAccountEmail;
+    if (typeof settings.nutstorePassword === "string") {
+      state.syncCfg.nutstorePassword = settings.nutstorePassword;
     }
   } catch {
     // defaults apply
   }
 
   try {
-    const projects = await window.mcode.host.call<ProjectRef[]>("projects.list");
+    const projects = await window.mcode.host.call<ProjectRef[]>("project.list");
     if (Array.isArray(projects)) state.projects = projects;
   } catch {
     // optional
@@ -3960,6 +4017,9 @@ async function boot(): Promise<void> {
       await persistNow();
     }
   }
+
+  // Reconcile with the worker store (AI edits made while the panel was closed).
+  await syncWorkerStateOnBoot();
 
   if (!snap?.panelWidths) {
     try {
@@ -3993,66 +4053,11 @@ async function boot(): Promise<void> {
       renderAll();
     }
   });
-  window.mcode.on("worker.event", (msg: { event?: string; payload?: unknown }) => {
-    if (msg?.event === "oauth.completed") {
-      const p = (msg.payload ?? {}) as { ok?: boolean; email?: string; error?: string };
-      const zh = state.locale === "zh";
-      syncBusyMsg = "";
-      if (p.ok) {
-        void window.mcode.settings
-          .get<{
-            onedriveClientId?: string;
-            onedriveTenant?: "common" | "consumers";
-            onedriveRefreshToken?: string;
-            onedriveAccountEmail?: string;
-          }>()
-          .then(
-            (s: {
-              onedriveClientId?: string;
-              onedriveTenant?: "common" | "consumers";
-              onedriveRefreshToken?: string;
-              onedriveAccountEmail?: string;
-            }) => {
-            state.syncCfg.syncProvider = "onedrive";
-            if (typeof s.onedriveClientId === "string") {
-              state.syncCfg.onedriveClientId = s.onedriveClientId;
-            }
-            if (s.onedriveTenant === "common" || s.onedriveTenant === "consumers") {
-              state.syncCfg.onedriveTenant = s.onedriveTenant;
-            }
-            state.syncCfg.onedriveRefreshToken = s.onedriveRefreshToken ?? "";
-            state.syncCfg.onedriveAccountEmail = s.onedriveAccountEmail ?? p.email ?? "";
-            if (syncDraft) {
-              syncDraft.syncProvider = "onedrive";
-              syncDraft.onedriveClientId = state.syncCfg.onedriveClientId;
-              syncDraft.onedriveTenant = state.syncCfg.onedriveTenant;
-              syncDraft.onedriveRefreshToken = state.syncCfg.onedriveRefreshToken;
-              syncDraft.onedriveAccountEmail = state.syncCfg.onedriveAccountEmail;
-            }
-            state.syncError = "";
-            state.syncPhase = "idle";
-            updateSyncStatusButton();
-            if (document.getElementById("syncModalMask")?.classList.contains("open")) {
-              renderSyncModal();
-            }
-            showToast(zh ? "微软 OneDrive 授权成功" : "Microsoft OneDrive connected");
-            void runCloudSync(false);
-          });
-      } else {
-        state.syncError = p.error || (zh ? "微软账号授权失败" : "Microsoft OAuth failed");
-        if (document.getElementById("syncModalMask")?.classList.contains("open")) {
-          renderSyncModal();
-        }
-      }
+  window.mcode.on("worker.event", (p: { event?: string; payload?: unknown }) => {
+    if (p?.event === "tasks.changed") {
+      applyWorkerChange(p.payload as WorkerTaskChange);
     }
   });
-
-  try {
-    const wst = await window.mcode.plugin.request<{ hasBuiltinClient?: boolean }>("sync.status");
-    hasBuiltinOneDriveClient = Boolean(wst?.hasBuiltinClient);
-  } catch {
-    // ignore if worker unavailable
-  }
 
   renderAll();
   updateSyncStatusButton();
