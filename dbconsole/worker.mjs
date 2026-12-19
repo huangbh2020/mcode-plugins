@@ -54,6 +54,18 @@ let lastActiveConnId = "";
 let savedConnectionsCache = [];
 /** Reference to active bridge for emitting session lifecycle updates. */
 let activeBridge = null;
+/**
+ * Identifies this worker process lifetime. The panel stores it alongside its UI session snapshot and
+ * only restores that snapshot while the id still matches, so result grids never outlive the DB
+ * sessions they were fetched from (app restart / idle worker recycle start a fresh lifetime).
+ */
+const WORKER_BOOT_ID = `boot_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+/**
+ * Latest `db_propose_write` payload awaiting a panel. `panels.reveal` moves the panel from the
+ * sidebar to a main tab, which destroys the guest webview before `panels.emit` can reach the new
+ * one — so the proposal is parked here and the freshly mounted panel takes it on boot.
+ */
+let pendingProposeWrite = null;
 
 function serializeSessionSummary(connId, s) {
   return {
@@ -76,7 +88,7 @@ function getActiveSessionsPayload() {
   const activeId = (sessions.has(lastActiveConnId) && !sessions.get(lastActiveConnId)?.dead)
     ? lastActiveConnId
     : (list[0]?.connId || "");
-  return { activeConnId: activeId, sessions: list };
+  return { activeConnId: activeId, sessions: list, bootId: WORKER_BOOT_ID };
 }
 
 function isConnectionLostError(err) {
@@ -1446,6 +1458,17 @@ export async function activate(bridge) {
     return getActiveSessionsPayload();
   });
 
+  // Peek (not take): the proposal stays parked until the panel reports that the user confirmed or
+  // dismissed it (`ui.clearProposeWrite`), so a frame that dies with the dialog open re-shows it.
+  bridge.panels.handle("ui.peekProposeWrite", async () => {
+    return { payload: pendingProposeWrite };
+  });
+
+  bridge.panels.handle("ui.clearProposeWrite", async () => {
+    pendingProposeWrite = null;
+    return { ok: true };
+  });
+
   bridge.panels.handle("db.syncConnections", async (params) => {
     if (Array.isArray(params?.connections)) {
       savedConnectionsCache = params.connections;
@@ -1980,15 +2003,19 @@ export async function activate(bridge) {
           const est = await estimateAffectedRows(session, sql, dbName);
           const reason = String(args.reason || "").trim();
 
-          await bridge.panels.reveal("dbconsole", { placement: "mainTab" });
-          bridge.panels.emit("ai.proposeWrite", {
+          // Park the proposal before revealing: moving the panel into a main tab remounts its
+          // webview, so the emit below may only reach the frame that is being torn down.
+          const proposal = {
             connId: session.config.id,
             connName: session.config.name || session.config.id,
             db: dbName,
             sql,
             reason,
             estimatedRows: est.count,
-          });
+          };
+          pendingProposeWrite = proposal;
+          await bridge.panels.reveal("dbconsole", { placement: "mainTab" });
+          bridge.panels.emit("ai.proposeWrite", proposal);
 
           return {
             content:
@@ -2006,6 +2033,7 @@ export async function activate(bridge) {
   bridge.onDispose(async () => {
     activeBridge = null;
     lastActiveConnId = "";
+    pendingProposeWrite = null;
     const running = Array.from(activeQueries.values());
     activeQueries.clear();
     await Promise.allSettled(running.map((h) => withTimeout(Promise.resolve(h.cancel?.()), 800)));

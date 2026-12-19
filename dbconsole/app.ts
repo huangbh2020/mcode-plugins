@@ -133,6 +133,7 @@ const KEY_SNIPS = "snippets.v1";
 const KEY_HIST = "history.v1";
 const KEY_TABS = "tabs.draft";
 const KEY_LAYOUT = "ui.layout";
+const KEY_SESSION = "session.v1";
 const LEGACY_STORAGE_KEYS: Record<string, string> = {
   [KEY_CONNS]: "connections:meta",
   [KEY_SNIPS]: "snippets:v1",
@@ -142,6 +143,12 @@ const LEGACY_STORAGE_KEYS: Record<string, string> = {
 };
 const LOCAL_STORAGE_PREFIX = "mcode.dbconsole.";
 const MAX_STORAGE_BYTES = 56 * 1024;
+/**
+ * Session snapshots carry full result grids, so they bypass the 64 KiB/key host KV and live only in
+ * the shared `persist:` localStorage partition. Chromium meters that quota in UTF-16 code units
+ * (≈10 MiB), so keep the JSON string comfortably below it with headroom for the other keys.
+ */
+const MAX_SESSION_BYTES = 3 * 1024 * 1024;
 const MAX_HISTORY_ITEMS = 120;
 
 const DB_BADGE_TEXT: Record<DbType, string> = { mysql: "My", pg: "Pg", sqlite: "Lt", mssql: "Ms" };
@@ -225,6 +232,10 @@ const state = {
   tableDetailCache: new Map<string, TableDetail>(),
   tabs: [] as QueryTab[],
   activeTabId: "" as string,
+  /** Identifies the current worker process lifetime; gates session-snapshot restores across remounts. */
+  workerBootId: "" as string,
+  rpanel: "result" as "result" | "msg" | "hist",
+  sessionSaveTimer: null as number | null,
   snippets: [] as SnippetItem[],
   history: [] as HistoryItem[],
   messages: [] as MessageItem[],
@@ -249,7 +260,7 @@ const state = {
   rowModalMode: "edit" as "edit" | "insert",
   rowModalOriginal: null as Record<string, unknown> | null,
   rowModalTable: null as TableMeta | null,
-  pendingConfirm: null as { sql: string; verb: string; onAfter?: () => Promise<void>; onConfirm?: () => Promise<void> } | null,
+  pendingConfirm: null as { sql: string; verb: string; ai?: boolean; onAfter?: () => Promise<void>; onConfirm?: () => Promise<void> } | null,
   pendingPwdConn: null as ConnConfig | null,
   layoutLocked: false,
   saveDraftTimer: null as number | null,
@@ -478,6 +489,7 @@ function startUnlockCountdown() {
         connectTo(conn, state.tempPasswords[conn.id], true, false).catch(() => {});
       }
       showToast("临时解锁已到期，已恢复只读保护", "warn");
+      scheduleSessionSave();
     }
     updateReadonlyBadge();
   }, 1000);
@@ -744,7 +756,7 @@ function renderTabs() {
       <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
     </button>
     <span class="qtabs-spacer"></span>
-    <span class="draft-hint" title="草稿自动保存至本地">草稿自动恢复</span>`;
+    <span class="draft-hint" title="草稿与查询结果在侧边栏 / 主区标签间切换时自动保留">草稿与结果自动保留</span>`;
   strip.innerHTML = html;
 
   $$("[data-qtab]", strip).forEach((el) => {
@@ -797,6 +809,190 @@ function syncActiveTabToUI() {
   renderTabs();
   renderGrid();
   syncFilterBarOptions(tab);
+  scheduleSessionSave();
+}
+
+/* ── Workbench Session Snapshot (survives sidebar ↔ mainTab remounts) ──
+ * The host keeps a plugin panel single-instance: moving DB Console between the right sidebar and a
+ * main-editor tab (or closing and reopening it) destroys the guest webview and boots a fresh one.
+ * Only host storage and the long-lived worker survive that, so everything that lives purely in this
+ * webview's heap — result grids, per-tab grid state, pending inline edits, the message log — would
+ * be lost. We mirror it into localStorage (both placements share one `persist:` partition) tagged
+ * with the worker's bootId, and restore it on boot only while the same worker lifetime, i.e. the
+ * same live DB sessions, is still running. Typing is NOT tracked here; `tabs.draft` remains the
+ * source of truth for SQL text and is overlaid on restore. */
+interface SessionSnapshot {
+  v: 1;
+  bootId: string;
+  savedAt: number;
+  activeTabId: string;
+  tabs: QueryTab[];
+  messages: MessageItem[];
+  selectedTable: string;
+  expandedTables: string[];
+  rpanel: "result" | "msg" | "hist";
+  histFilter: "all" | "ok" | "err";
+  sidebarTab: "explorer" | "snippets";
+  unlockedUntil: number;
+}
+
+function buildSessionSnapshot(): SessionSnapshot {
+  return {
+    v: 1,
+    bootId: state.workerBootId,
+    savedAt: Date.now(),
+    activeTabId: state.activeTabId,
+    tabs: state.tabs.slice(0, 12).map((t) => ({ ...t })),
+    messages: state.messages.slice(),
+    selectedTable: state.selectedTable,
+    expandedTables: [...state.expandedTables],
+    rpanel: state.rpanel,
+    histFilter: state.histFilter,
+    sidebarTab: state.sidebarTab,
+    unlockedUntil: state.unlockedUntil,
+  };
+}
+
+/** Synchronously persist the snapshot; sheds background result grids first if it exceeds the budget. */
+function writeSessionSnapshot(snap: SessionSnapshot): boolean {
+  if (!snap.bootId) return false; // no worker lifetime to tag → nothing worth restoring later
+  let json = JSON.stringify(snap);
+  if (json.length > MAX_SESSION_BYTES) {
+    const tabs = snap.tabs.map((t) => ({ ...t }));
+    // Keep the active tab's grid longest; shed the oldest background tabs first.
+    const background = tabs.filter((t) => t.result && t.id !== snap.activeTabId).reverse();
+    for (const t of background) {
+      t.result = null;
+      t.pendingEdits = undefined; // edits index into the shed rows, so they cannot survive it
+      json = JSON.stringify({ ...snap, tabs });
+      if (json.length <= MAX_SESSION_BYTES) break;
+    }
+  }
+  try {
+    window.localStorage.setItem(LOCAL_STORAGE_PREFIX + KEY_SESSION, json);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function saveSessionSnapshot() {
+  if (state.sessionSaveTimer) {
+    window.clearTimeout(state.sessionSaveTimer);
+    state.sessionSaveTimer = null;
+  }
+  writeSessionSnapshot(buildSessionSnapshot());
+}
+
+/**
+ * Coalesced save for render-tail hooks. Several of those tails also run per keystroke (tree /
+ * history / snippet search), so the trailing delay keeps a big result grid from being re-serialized
+ * on every character; discrete actions are additionally flushed synchronously where results are born.
+ */
+function scheduleSessionSave() {
+  if (state.sessionSaveTimer) window.clearTimeout(state.sessionSaveTimer);
+  state.sessionSaveTimer = window.setTimeout(() => {
+    state.sessionSaveTimer = null;
+    writeSessionSnapshot(buildSessionSnapshot());
+  }, 150);
+}
+
+function clearSessionSnapshot() {
+  try {
+    window.localStorage.removeItem(LOCAL_STORAGE_PREFIX + KEY_SESSION);
+  } catch {}
+}
+
+function readSessionSnapshot(): SessionSnapshot | null {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_STORAGE_PREFIX + KEY_SESSION);
+    if (!raw) return null;
+    const snap = JSON.parse(raw) as Partial<SessionSnapshot>;
+    if (!snap || snap.v !== 1 || typeof snap.bootId !== "string" || !Array.isArray(snap.tabs)) return null;
+    return snap as SessionSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+function syncHistFilterUI() {
+  $$("[data-hfilter]").forEach((x) => x.classList.toggle("active", x.dataset.hfilter === state.histFilter));
+}
+
+function syncSidebarTabUI() {
+  const target = state.sidebarTab;
+  $$(".sb-tab").forEach((x) => {
+    const isAct = x.dataset.sbtab === target;
+    x.classList.toggle("active", isAct);
+    x.setAttribute("aria-selected", String(isAct));
+  });
+  $("#sbPaneExplorer").classList.toggle("hidden", target !== "explorer");
+  $("#sbPaneSnippets").classList.toggle("hidden", target !== "snippets");
+}
+
+/** Restore the heap-only workbench state recorded by the previous webview instance, if still valid. */
+function restoreSessionSnapshot(): boolean {
+  const snap = readSessionSnapshot();
+  if (!snap) return false;
+  if (!snap.bootId || snap.bootId !== state.workerBootId) {
+    // Different worker lifetime (app restart, idle worker recycle): those grids came from sessions
+    // that no longer exist, so drop them and keep the slim draft-restore behaviour.
+    clearSessionSnapshot();
+    return false;
+  }
+
+  const draftById = new Map(state.tabs.map((t) => [t.id, t]));
+  const restoredTabs = snap.tabs
+    .filter((t) => t && typeof t.id === "string")
+    .map((t) => {
+      const tab: QueryTab = { ...t, pendingEdits: t.pendingEdits || undefined };
+      const draft = draftById.get(t.id);
+      if (draft) {
+        tab.sql = draft.sql; // the draft follows typing, which the snapshot deliberately does not
+        tab.dirty = draft.dirty;
+      }
+      return tab;
+    });
+  if (restoredTabs.length > 0) state.tabs = restoredTabs;
+  const stillValid = (id?: string) => Boolean(id) && state.tabs.some((t) => t.id === id);
+  state.activeTabId = stillValid(snap.activeTabId)
+    ? snap.activeTabId
+    : stillValid(state.activeTabId)
+      ? state.activeTabId
+      : state.tabs[0]?.id || "";
+  ensureDefaultTab();
+
+  state.messages = Array.isArray(snap.messages) ? snap.messages.slice(0, 60) : [];
+  const knownObjects = [...state.tables, ...state.views];
+  state.selectedTable =
+    typeof snap.selectedTable === "string" && knownObjects.some((o) => o.name === snap.selectedTable)
+      ? snap.selectedTable
+      : state.selectedTable;
+  state.expandedTables = new Set(Array.isArray(snap.expandedTables) ? snap.expandedTables.filter((x) => typeof x === "string") : []);
+  state.rpanel = snap.rpanel === "msg" || snap.rpanel === "hist" ? snap.rpanel : "result";
+  state.histFilter = snap.histFilter === "ok" || snap.histFilter === "err" ? snap.histFilter : "all";
+  state.sidebarTab = snap.sidebarTab === "snippets" ? "snippets" : "explorer";
+  state.unlockedUntil = Number(snap.unlockedUntil) > Date.now() ? Number(snap.unlockedUntil) : 0;
+
+  syncSidebarTabUI();
+  if (state.sidebarTab === "snippets") renderSideSnippets();
+  syncHistFilterUI();
+  switchRpanel(state.rpanel);
+  syncActiveTabToUI();
+  renderMessages();
+  renderHistory();
+  renderObjectTree();
+  updateReadonlyBadge();
+  if (state.unlockedUntil > 0) startUnlockCountdown();
+  if ($("#appShell").classList.contains("detail-open") && state.selectedTable) {
+    void inspectTable(state.selectedTable, false);
+  }
+
+  const withResults = state.tabs.filter((t) => t.result).length;
+  if (withResults > 0 || state.messages.length > 0) {
+    showToast(`已恢复查询现场 · ${withResults} 个结果标签 · ${state.messages.length} 条消息`);
+  }
+  return true;
 }
 
 /* ── Editor & Context-Aware Autocomplete ── */
@@ -1359,6 +1555,7 @@ function renderObjectTree() {
   });
 
   if ($("#quickSwitcherPop").classList.contains("open")) renderQuickSwitcher();
+  scheduleSessionSave();
 }
 
 function openTableContextMenu(e: MouseEvent, tableName: string) {
@@ -1590,10 +1787,11 @@ function setConnectedChrome(conn: ConnConfig) {
 }
 
 async function applyActiveSessionsPayload(
-  payload: { activeConnId?: string; sessions?: Array<{ connId: string; config?: ConnConfig; version?: string; currentDb?: string; databases?: { name: string; count: number | null }[] }> } | null,
+  payload: { activeConnId?: string; bootId?: string; sessions?: Array<{ connId: string; config?: ConnConfig; version?: string; currentDb?: string; databases?: { name: string; count: number | null }[] }> } | null,
   shouldLoadObjects = true
 ) {
   if (!payload || !Array.isArray(payload.sessions)) return;
+  if (typeof payload.bootId === "string" && payload.bootId) state.workerBootId = payload.bootId;
   const liveIds = new Set<string>();
   let needConnSave = false;
 
@@ -1959,6 +2157,7 @@ async function executeSqlWithGuards(
           tableName,
           pkCol,
         };
+        saveSessionSnapshot();
         state.activeCell = null;
         switchRpanel("result");
         renderGrid();
@@ -2085,6 +2284,7 @@ function updatePendingEditsUI() {
         : "保存";
   }
   renderFootMain(tab);
+  scheduleSessionSave();
 }
 
 function getRowDisplayObj(tab: QueryTab | undefined, rIdx: number, origRow: Record<string, unknown>): Record<string, unknown> {
@@ -2456,6 +2656,7 @@ async function commitInlineEdits(tab: QueryTab, items: { rIdx: number; sql: stri
   } finally {
     state.savingEdits = false;
     updatePendingEditsUI();
+    saveSessionSnapshot();
     if (state.activeConnId && state.connStates[state.activeConnId] === "on") {
       setConnPill("已连接", "ok");
     }
@@ -2828,6 +3029,7 @@ function renderMessages() {
   const el = $("#msgList");
   if (state.messages.length === 0) {
     el.innerHTML = `<div class="grid-empty">暂无执行消息</div>`;
+    scheduleSessionSave();
     return;
   }
   el.innerHTML = state.messages
@@ -2858,6 +3060,7 @@ function renderMessages() {
       void runAiFixSql(m.sql, m.detail, btn);
     });
   });
+  scheduleSessionSave();
 }
 
 async function runAiFixSql(badSql: string, errMsg: string, btn?: HTMLButtonElement) {
@@ -2942,6 +3145,7 @@ function handleAiQueryResult(payload: any) {
   };
   state.activeTabId = tab.id;
   state.activeCell = null;
+  saveSessionSnapshot();
   renderTabs();
   syncActiveTabToUI();
   switchRpanel("result");
@@ -2979,6 +3183,7 @@ function handleAiProposeWrite(payload: any) {
   state.pendingConfirm = {
     sql: clean,
     verb,
+    ai: true,
   };
   $("#confirmSqlBox").innerHTML = highlightSql(clean);
   $("#confirmNoteText").innerHTML = `${reasonHtml}${estHtml}此操作由主对话 AI 提议，<strong>尚未执行</strong>；手动输入动词解锁后将直接提交事务。`;
@@ -2991,6 +3196,34 @@ function handleAiProposeWrite(payload: any) {
   $("#confirmEnvTag").classList.toggle("hidden", conn?.env !== "prod");
   $("#confirmModal").classList.add("open");
   setTimeout(() => $("#confirmInput").focus(), 60);
+}
+
+/**
+ * Pick up an AI write proposal that the worker parked because `panels.reveal` moved this panel
+ * into a main tab (remounting the webview) before `ai.proposeWrite` could be emitted to it.
+ */
+async function takePendingAiProposal() {
+  if (!hasMcode()) return;
+  try {
+    const res = await workerReq<{ payload?: any } | null>("ui.peekProposeWrite");
+    if (res?.payload) handleAiProposeWrite(res.payload);
+  } catch {
+    // Worker not ready yet; the proposal stays parked for the next boot.
+  }
+}
+
+/** The user acted on an AI-proposed write (confirmed or dismissed): drop the worker's parked copy. */
+function clearParkedAiProposal() {
+  if (!state.pendingConfirm?.ai) return;
+  if (hasMcode()) workerReq("ui.clearProposeWrite").catch(() => {});
+}
+
+/** Close any modal by id-less element; the dangerous-SQL dialog also settles its pending state. */
+function closeModal(el: HTMLElement) {
+  el.classList.remove("open");
+  if (el.id !== "confirmModal" || !state.pendingConfirm) return;
+  clearParkedAiProposal();
+  state.pendingConfirm = null;
 }
 
 function renderHistory() {
@@ -3041,6 +3274,7 @@ function renderHistory() {
       if (h) openSaveSnippetModal(h.sql, "来自历史的常用查询");
     });
   });
+  scheduleSessionSave();
 }
 
 function renderPinnedSnippets() {
@@ -3294,11 +3528,13 @@ function readConnModalConfig(): { config: ConnConfig; rawPwd: string } {
 
 /* ── Panel Switching & Resizers ── */
 function switchRpanel(name: "result" | "msg" | "hist") {
+  state.rpanel = name;
   $$(".rtab").forEach((t) => t.classList.toggle("active", t.dataset.rpanel === name));
   $("#panelResult").classList.toggle("hidden", name !== "result");
   $("#panelMsg").classList.toggle("hidden", name !== "msg");
   $("#panelHist").classList.toggle("hidden", name !== "hist");
   $("#resultActions").classList.toggle("hidden", name !== "result");
+  scheduleSessionSave();
 }
 
 function bindResizer(el: HTMLElement, apply: (ev: PointerEvent) => void, vert = false) {
@@ -3440,16 +3676,10 @@ function bindEvents() {
   // Sidebar tabs (数据源与表 / SQL 片段)
   $$(".sb-tab").forEach((tabBtn) => {
     tabBtn.addEventListener("click", () => {
-      const target = tabBtn.dataset.sbtab === "snippets" ? "snippets" : "explorer";
-      state.sidebarTab = target;
-      $$(".sb-tab").forEach((x) => {
-        const isAct = x.dataset.sbtab === target;
-        x.classList.toggle("active", isAct);
-        x.setAttribute("aria-selected", String(isAct));
-      });
-      $("#sbPaneExplorer").classList.toggle("hidden", target !== "explorer");
-      $("#sbPaneSnippets").classList.toggle("hidden", target !== "snippets");
-      if (target === "snippets") renderSideSnippets();
+      state.sidebarTab = tabBtn.dataset.sbtab === "snippets" ? "snippets" : "explorer";
+      syncSidebarTabUI();
+      scheduleSessionSave();
+      if (state.sidebarTab === "snippets") renderSideSnippets();
     });
   });
   $("#sideSnipSearch").addEventListener("input", renderSideSnippets);
@@ -3564,12 +3794,14 @@ function bindEvents() {
       if (state.unlockTimer) { window.clearInterval(state.unlockTimer); state.unlockTimer = null; }
       if (conn.type === "sqlite") await connectTo(conn, state.tempPasswords[conn.id], true, false);
       updateReadonlyBadge();
+      saveSessionSnapshot();
       showToast("已恢复只读保护");
     } else {
       state.unlockedUntil = Date.now() + 5 * 60 * 1000;
       if (conn.type === "sqlite") await connectTo(conn, state.tempPasswords[conn.id], true, true);
       updateReadonlyBadge();
       startUnlockCountdown();
+      saveSessionSnapshot();
       showToast("已临时解锁写入权限（5 分钟后自动恢复只读）", "warn");
     }
   });
@@ -3732,7 +3964,7 @@ function bindEvents() {
   $$("[data-hfilter]").forEach((b) => {
     b.addEventListener("click", () => {
       state.histFilter = b.dataset.hfilter as any;
-      $$("[data-hfilter]").forEach((x) => x.classList.toggle("active", x === b));
+      syncHistFilterUI();
       renderHistory();
     });
   });
@@ -3930,6 +4162,7 @@ function bindEvents() {
   $("#confirmOkBtn").addEventListener("click", async () => {
     const p = state.pendingConfirm;
     if (!p) return;
+    clearParkedAiProposal();
     state.pendingConfirm = null;
     $("#confirmModal").classList.remove("open");
     if (p.onConfirm) await p.onConfirm();
@@ -3937,15 +4170,15 @@ function bindEvents() {
   });
 
   // Modal close handlers
-  $$("[data-close]").forEach((b) => b.addEventListener("click", () => $("#" + b.dataset.close!).classList.remove("open")));
-  $$(".modal-mask").forEach((m) => m.addEventListener("click", (e) => { if (e.target === m) m.classList.remove("open"); }));
+  $$("[data-close]").forEach((b) => b.addEventListener("click", () => closeModal($("#" + b.dataset.close!))));
+  $$(".modal-mask").forEach((m) => m.addEventListener("click", (e) => { if (e.target === m) closeModal(m); }));
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       if (state.activeInlineEditor) { state.activeInlineEditor.cancel(); return; }
       if (acPopup.classList.contains("open")) { closeAutocomplete(); return; }
       $("#quickSwitcherPop").classList.remove("open");
       $("#tableCtxMenu").classList.remove("open");
-      $$(".modal-mask.open").forEach((m) => m.classList.remove("open"));
+      $$(".modal-mask.open").forEach((m) => closeModal(m));
       return;
     }
     const target = e.target as HTMLElement | null;
@@ -4085,9 +4318,19 @@ async function init() {
   syncActiveTabToUI();
   autoLayout();
 
+  // Flush on reload paths (dev hot-reload). Note: the host's sidebar ↔ mainTab teardown is an
+  // abrupt webview destroy that fires no unload event (verified in Electron), so that path relies
+  // solely on the coalesced + synchronous saves above, not on these listeners.
+  window.addEventListener("pagehide", saveSessionSnapshot);
+  window.addEventListener("beforeunload", saveSessionSnapshot);
+
   // Sync saved connections to worker and restore any already-live DB sessions (Fix Bug 3!)
   await syncConnectionsToWorker();
   await syncActiveSessionsFromWorker();
+  // Then bring back what only lived in the previous webview's heap: result grids, grid state,
+  // pending edits, messages. Must run after the sessions sync so `state.tables` is populated.
+  restoreSessionSnapshot();
+  await takePendingAiProposal();
 }
 
 init();
