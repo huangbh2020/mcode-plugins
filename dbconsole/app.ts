@@ -3185,8 +3185,9 @@ function handleAiProposeWrite(payload: any) {
     verb,
     ai: true,
   };
+  const opLabel = payload.operation ? `（${esc(String(payload.operation))}）` : "";
   $("#confirmSqlBox").innerHTML = highlightSql(clean);
-  $("#confirmNoteText").innerHTML = `${reasonHtml}${estHtml}此操作由主对话 AI 提议，<strong>尚未执行</strong>；手动输入动词解锁后将直接提交事务。`;
+  $("#confirmNoteText").innerHTML = `${reasonHtml}${estHtml}此操作${opLabel}由主对话 AI 提议，<strong>尚未执行</strong>；手动输入动词解锁后将直接提交事务。`;
   $("#confirmVerbLabel").textContent = verb;
   $<HTMLInputElement>("#confirmInput").value = "";
   $<HTMLInputElement>("#confirmInput").placeholder = verb;

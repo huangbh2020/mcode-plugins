@@ -143,14 +143,23 @@
 - 用户直接 `@db:users`（表级提及）时，注入该表的完整列定义（列名、类型、PK/UQ 约束、中文注释与索引）。
 - 对话过程中，AI 需要其他表的详细字段时，通过工具 `db_describe_table` 按需拉取，避免一次灌入全库 DDL。
 
-### 4.3 插件向主对话 AI 注册的 4 个受控工具
+### 4.3 插件向主对话 AI 注册的受控工具
 
 | 工具名 | 风险等级 | 职责与硬性约束 |
 | --- | --- | --- |
+| `db_list_connections` | `readonly` | 列出已保存与已连接的数据库摘要（`connId`、类型、库名、环境、只读标记），不含任何凭据 |
 | `db_list_tables` | `readonly` | 列出指定连接/库下的表、视图与中文注释（支持关键词过滤），直接读 worker 缓存 |
 | `db_describe_table` | `readonly` | 返回指定表的列、约束、注释与索引信息 |
+| `db_list_objects` | `readonly` | 按对象类型查询元数据：`table / view / index / sequence / trigger`（或 `all`），支持 `table` 过滤与关键词过滤；索引含所属表/列/唯一性，序列仅 PostgreSQL，触发器含所属表与时机/事件 |
+| `db_describe_object` | `readonly` | 查看单个对象完整定义/DDL：表/视图（列、索引、DDL）、索引、序列（PostgreSQL）、触发器 |
 | `db_query` | `readonly` | 执行只读查询。worker 层**硬拦截非只读语句**（仅允许 `SELECT` / `SHOW` / `EXPLAIN` / `PRAGMA`），强制追加 `LIMIT`（默认上限 100 行）与超时限制（默认 15s）；返回结果给 AI 的同时，可通过 `bridge.panels.emit` 把 SQL 与结果同步展示在数据库工作台面板 |
-| `db_propose_write` | `write` | **写操作安全阀门**：当用户让 AI 修改/删除数据时，AI **无权直接落库**，只能调用本工具提交 `{ connId, db, sql, reason }`；worker 唤起数据库工作台面板并直接弹出「危险操作确认弹窗」（自动试查预计影响行数 + 强制用户手输操作动词解锁执行） |
+| `db_create_object` | `write` | **创建能力**：接收单条 `CREATE` 语句（表 / 视图 / 索引 / 序列 / 触发器，以及 `SCHEMA / DATABASE / FUNCTION` 等），worker 层校验必须是单条 CREATE，随后走人工确认弹窗（手输 `CREATE` 解锁） |
+| `db_alter_object` | `write` | **修改能力**：`objectType` + 单条修改 SQL，按对象类型与方言校验：表 `ALTER TABLE`；视图 `ALTER VIEW` / `CREATE OR REPLACE VIEW`（SQLite 需删后重建）；序列 `ALTER SEQUENCE`（仅 PostgreSQL）；索引 `ALTER INDEX`（PostgreSQL）或 `ALTER TABLE ... ADD/DROP/RENAME INDEX/KEY`（MySQL），SQLite 需删后重建；触发器 `ALTER TRIGGER` / `CREATE OR REPLACE TRIGGER`（仅 PostgreSQL，MySQL/SQLite 需删后重建）。随后走人工确认弹窗 |
+| `db_drop_object` | `write` | **删除对象能力**：`objectType`（table / view / index / sequence / trigger）+ `name`，支持 `ifExists`、`cascade`（SQLite 不支持 CASCADE）；MySQL 删除索引、PostgreSQL 删除触发器会自动解析或要求提供所属表；先校验对象是否存在，再生成 `DROP ...` 并走人工确认弹窗 |
+| `db_insert_rows` | `write` | **插入能力**：结构化 `{ table, rows: [{ 列名: 值 }] }`；worker 按真实表结构校验列名、统一列集合（单次 ≤ 200 行）并生成方言正确的 `INSERT`，随后走人工确认弹窗（手输 `INSERT` 解锁） |
+| `db_update_rows` | `write` | **更新能力**：结构化 `{ table, set: { 列: 新值 }, where | whereSql }`；worker 校验列名并**强制要求 WHERE 条件**（禁止无过滤全表更新），自动预估影响行数，随后走人工确认弹窗（手输 `UPDATE` 解锁） |
+| `db_delete_rows` | `write` | **删除能力**：结构化 `{ table, where | whereSql }`；**强制要求 WHERE 条件**（禁止无过滤全表删除），自动预估影响行数，随后走人工确认弹窗（手输 `DELETE` 解锁） |
+| `db_propose_write` | `write` | **通用写操作兜底**：接收任意单条写 SQL（如 `ALTER` / `DROP` / `TRUNCATE` / 复杂手写 SQL），同样只提议不执行，唤起数据库工作台并弹出「危险操作确认弹窗」（自动试查预计影响行数 + 强制用户手输操作动词解锁执行） |
 
 ### 4.4 隐私与安全红线
 1. **读写硬隔离**：`db_query` 即使在「临时解锁写权限」状态下也绝不放行 `INSERT / UPDATE / DELETE / DDL`；所有写操作必须经过 `db_propose_write` → 人工确认。
@@ -201,6 +210,8 @@
 | **v1.0（核心底座 · 已实现）** | MySQL + PostgreSQL + SQLite（预打包驱动）；连接管理（含连接串解析、环境标签、只读模式+临时解锁、编辑/复制）；多库切换 + 搜表名/注释；SQL 编辑器（**上下文自动补全**、运行当前语句、`KILL` 真实停止、`EXPLAIN`、草稿恢复）；**常用 SQL 片段库** + 历史搜索/转收藏；单表快速筛选条 + 完整行 CRUD（增/改/删）+ 单元格预览 + 右键复制（含 `IN (...)`）+ CSV/JSON 导出；一键复制精简 Schema；默认折叠右栏 + 双主题三档响应式 |
 | **v1.1（AI 联动 · 已实现）** | 对接 Mcode 宿主 `pluginApi 1.1`（[`HOST_SPEC.md`](HOST_SPEC.md)）：主聊天框 **`@db` 提及**、4 个受控 AI 工具（只读查数同步面板 + 写操作回推危险确认弹窗）、报错卡片 **「✨ AI 修正」**（复用 `ai:complete`）、`aiDataPolicy` 隐私档位（`auto` 生产库默认仅发结构） |
 | **v1.2（布局切换不丢状态 · 已实现）** | 侧边栏 ↔ 主区标签互切（及关闭后重开）不再丢失查询结果、网格状态、未保存编辑与消息：worker 暴露 `bootId` 的会话快照机制；AI 写操作提案在 worker 侧驻留，修复面板在侧边栏时 `db_propose_write` 因 `reveal` 触发重建而丢失确认弹窗的问题 |
+| **v1.3（AI 写操作细分 · 已实现）** | 新增 4 个结构化写工具：`db_create_object`（表/视图/索引等 DDL）、`db_insert_rows`、`db_update_rows`、`db_delete_rows`，统一复用人工确认弹窗与危险动词解锁；`db_propose_write` 保留为通用兜底 |
+| **v1.4（AI 模式对象管理 · 已实现）** | 新增 `db_list_objects` / `db_describe_object` 查询能力与 `db_alter_object` / `db_drop_object` 写能力，覆盖表、视图、索引、序列、触发器的创建、修改、删除、查询，统一走人工确认弹窗 |
 | **v1.5（高阶查询）** | 工作台内 `Ctrl+K` 生成 SQL、SQL 片段参数占位符（`:param` 表单填充）、SSH 隧道 |
 | **v2.0（扩展生态）** | SQL Server（预打包驱动）、可视化建表与改表结构、表数据批量导入（CSV）、跨库表结构对比 |
 

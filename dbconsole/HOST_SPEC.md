@@ -154,7 +154,7 @@ export interface McodeWorkerBridge {
 3. **超时与熔断**：单次工具调用默认超时 `30s`（取消时同步触发 `ctx.signal`，让 `dbconsole` 立即执行 `KILL QUERY`）；若 worker 意外退出，宿主向模型返回明确错误并自动重启 worker 备下次调用。
 4. **面板联动（`panels.reveal` + `panels.emit`）**：
    - AI 调用 `db_query` 查数后，worker 可选 `panels.emit("ai.queryResult", ...)` 把结果同步渲染到数据库面板表格。
-   - AI 调用 `db_propose_write` 提议 `UPDATE/DELETE` 时，worker 调用 `panels.reveal("dbconsole")` 并 `panels.emit("ai.proposeWrite", { sql, estimatedRows, ... })`，由用户在数据库面板的危险确认弹窗内**手动输入操作动词**最终执行。
+   - AI 调用写工具（`db_create_object` / `db_alter_object` / `db_drop_object` / `db_insert_rows` / `db_update_rows` / `db_delete_rows` / 通用 `db_propose_write`）提议写操作时，worker 调用 `panels.reveal("dbconsole")` 并 `panels.emit("ai.proposeWrite", { sql, estimatedRows, operation, ... })`，由用户在数据库面板的危险确认弹窗内**手动输入操作动词**最终执行。
 
 ---
 

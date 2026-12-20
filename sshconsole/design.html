@@ -1,0 +1,1425 @@
+<!doctype html>
+<html lang="zh" data-theme="dark" data-layout="wide" data-state="connected" data-dock="xfer">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>SSH 服务器工作台 v1.0 · 设计图</title>
+<style>
+/* =====================================================================
+   Mcode SSH Console v1.0 — 交互设计稿（视觉语言对齐 todos v3.0 / dbconsole v2）
+   四大支柱：文件上传(SFTP) / 终端命令 / 登录数据保存 / AI 能力接口
+   ===================================================================== */
+:root,
+html[data-theme="dark"] {
+  --surface-muted: #1e2128;
+  --surface: #252932;
+  --surface-card: #2c313c;
+  --surface-card-well: #20242c;
+  --surface-hover: #303542;
+  --surface-active: rgba(56, 189, 248, 0.11);
+  --edge: rgba(68, 75, 92, 0.8);
+  --edge-soft: rgba(68, 75, 92, 0.48);
+  --edge-hair: rgba(68, 75, 92, 0.32);
+  --content: #f1f3f8;
+  --content-muted: #c6ccd8;
+  --content-subtle: #8e96a8;
+  --content-faint: #666e80;
+  --accent: #38bdf8;
+  --accent-hover: #60ccf9;
+  --accent-soft: rgba(56, 189, 248, 0.12);
+  --accent-band: rgba(56, 189, 248, 0.17);
+  --accent-ring: rgba(56, 189, 248, 0.25);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.13);
+  --warning: #fbbf24;
+  --warning-soft: rgba(251, 191, 36, 0.12);
+  --success: #10b981;
+  --success-soft: rgba(16, 185, 129, 0.13);
+  --purple: #c084fc;
+  --purple-soft: rgba(192, 132, 252, 0.14);
+  --term-bg: #14171c;
+  --term-fg: #d6dce6;
+  --term-dim: #7d8798;
+  --term-green: #5eead4;
+  --term-blue: #7dd3fc;
+  --term-red: #fca5a5;
+  --term-yellow: #fde68a;
+  --term-cyan: #67e8f9;
+  --term-purple: #d8b4fe;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.2);
+  --shadow-float: 0 4px 12px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(82, 90, 110, 0.5);
+  --shadow-pop: 0 14px 36px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(82, 90, 110, 0.55);
+  --shadow-modal: 0 24px 60px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(82, 90, 110, 0.55);
+  --mono: "JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace;
+  --nav-w: 204px;
+  --file-w: 276px;
+  --dock-h: 196px;
+  font-weight: 400;
+}
+html[data-theme="light"] {
+  --surface-muted: #f3f5f8;
+  --surface: #ffffff;
+  --surface-card: #ffffff;
+  --surface-card-well: #f6f7fa;
+  --surface-hover: #eef1f6;
+  --surface-active: rgba(2, 132, 199, 0.08);
+  --edge: rgba(203, 208, 218, 0.9);
+  --edge-soft: rgba(218, 222, 230, 0.65);
+  --edge-hair: rgba(226, 230, 237, 0.72);
+  --content: #111318;
+  --content-muted: #464c59;
+  --content-subtle: #737b8c;
+  --content-faint: #9aa2b1;
+  --accent: #0284c7;
+  --accent-hover: #0369a1;
+  --accent-soft: rgba(2, 132, 199, 0.09);
+  --accent-band: rgba(2, 132, 199, 0.13);
+  --accent-ring: rgba(2, 132, 199, 0.22);
+  --danger: #dc2626;
+  --danger-soft: rgba(220, 38, 38, 0.09);
+  --warning: #d97706;
+  --warning-soft: rgba(217, 119, 6, 0.1);
+  --success: #059669;
+  --success-soft: rgba(5, 150, 105, 0.1);
+  --purple: #7c3aed;
+  --purple-soft: rgba(124, 58, 237, 0.1);
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-float: 0 2px 8px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(203, 208, 218, 0.65);
+  --shadow-pop: 0 10px 28px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(203, 208, 218, 0.78);
+  --shadow-modal: 0 24px 60px rgba(15, 23, 42, 0.18), 0 0 0 1px rgba(203, 208, 218, 0.9);
+  font-weight: 450;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  width: 100%; height: 100%; overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  background: var(--surface); color: var(--content); font-size: 13px; line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--edge); border-radius: 99px; }
+::-webkit-scrollbar-thumb:hover { background: var(--content-subtle); }
+button, input, textarea, select { font-family: inherit; font-size: inherit; color: inherit; outline: none; }
+button { cursor: pointer; background: none; border: none; }
+svg.ic { width: 15px; height: 15px; flex-shrink: 0; display: block; }
+svg.ic-sm { width: 13px; height: 13px; flex-shrink: 0; display: block; }
+svg.ic-xs { width: 11px; height: 11px; flex-shrink: 0; display: block; }
+
+/* ============ Shell & 三档布局 ============ */
+.app-shell { width: 100%; height: 100%; display: flex; background: var(--surface); overflow: hidden; position: relative; }
+.pane-resizer { width: 7px; margin: 0 -3px; flex-shrink: 0; position: relative; z-index: 15; cursor: col-resize; user-select: none; }
+.pane-resizer::before {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 1px; background: var(--edge-soft);
+  transition: background 0.14s, width 0.14s, left 0.14s;
+}
+.pane-resizer:hover::before { left: 2px; width: 3px; background: var(--accent); }
+html[data-layout="medium"] .nav-col, html[data-layout="narrow"] .nav-col,
+html[data-layout="medium"] #resizerNav, html[data-layout="narrow"] #resizerNav { display: none; }
+html[data-layout="medium"] .file-col, html[data-layout="medium"] #resizerFile { display: none; }
+html[data-layout="medium"].files-open .file-col { display: flex; }
+html[data-layout="medium"].files-open #resizerFile { display: block; }
+html[data-layout="narrow"] .file-col {
+  position: absolute; left: 0; right: 0; top: 0; bottom: 0; z-index: 80; display: none;
+  box-shadow: var(--shadow-pop); border-right: 1px solid var(--edge);
+}
+html[data-layout="narrow"].files-open .file-col { display: flex; }
+html[data-layout="narrow"] #resizerFile { display: none; }
+html.files-hidden .file-col, html.files-hidden #resizerFile { display: none !important; }
+html[data-state="empty"] .main-col { display: none; }
+html:not([data-state="empty"]) .empty-state { display: none; }
+html[data-state="empty"] .file-col, html[data-state="empty"] #resizerFile { display: none !important; }
+html[data-dock="none"] .dock { display: none; }
+.srv-picker { display: none; }
+html[data-layout="medium"] .srv-picker, html[data-layout="narrow"] .srv-picker { display: inline-flex; }
+html[data-layout="narrow"] .srv-facts, html[data-layout="narrow"] .srv-addr { display: none; }
+html[data-layout="narrow"] { --dock-h: 160px; }
+
+/* ============ Column 1：服务器导航轨 ============ */
+.nav-col {
+  width: var(--nav-w); flex-shrink: 0; background: var(--surface-muted);
+  display: flex; flex-direction: column; overflow-y: auto; padding: 13px 9px 48px; gap: 16px;
+}
+.nav-section-title {
+  font-size: 11px; color: var(--content-subtle); padding: 0 9px 6px;
+  display: flex; align-items: center; justify-content: space-between; letter-spacing: 0.3px;
+}
+.nav-section-title .v { font-size: 9.5px; padding: 0 5px; border-radius: 4px; background: var(--surface-hover); color: var(--content-faint); font-weight: 500; }
+.nav-add-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; border-radius: 6px; color: var(--content-subtle);
+}
+.nav-add-btn:hover { background: var(--surface-hover); color: var(--accent); }
+.nav-list { display: flex; flex-direction: column; gap: 2px; }
+.nav-item {
+  display: flex; align-items: center; gap: 7px; padding: 6.5px 9px; border-radius: 8px;
+  color: var(--content-muted); font-size: 12.5px; width: 100%; text-align: left;
+  transition: background 0.14s, color 0.14s; position: relative; cursor: pointer;
+}
+.nav-item:hover { background: var(--surface-hover); color: var(--content); }
+.nav-item.active { background: var(--surface-active); color: var(--accent); }
+.nav-item .label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.nav-item .env-tag { font-size: 9.5px; padding: 0.5px 4.5px; border-radius: 4px; font-weight: 600; flex-shrink: 0; }
+.env-tag.prod { background: var(--danger-soft); color: var(--danger); }
+.env-tag.stage { background: var(--warning-soft); color: var(--warning); }
+.env-tag.test { background: var(--accent-soft); color: var(--accent); }
+.env-tag.local { background: var(--success-soft); color: var(--success); }
+.nav-item .jump-ic { color: var(--content-faint); flex-shrink: 0; }
+.nav-item .nav-actions { display: none; align-items: center; gap: 2px; flex-shrink: 0; }
+.nav-item:hover .nav-actions { display: inline-flex; }
+.nav-item:hover .conn-state, .nav-item:hover .env-tag, .nav-item:hover .jump-ic { display: none; }
+.nav-mini-btn { width: 20px; height: 20px; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center; color: var(--content-subtle); }
+.nav-mini-btn:hover { background: var(--surface-card); color: var(--content); }
+.nav-mini-btn.del:hover { background: var(--danger-soft); color: var(--danger); }
+.srv-dot { width: 8px; height: 8px; border-radius: 3px; flex-shrink: 0; background: var(--content-faint); }
+.srv-dot.prod { background: var(--danger); } .srv-dot.stage { background: var(--warning); }
+.srv-dot.test { background: var(--accent); } .srv-dot.local { background: var(--success); }
+.conn-state { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+.conn-state.on { background: var(--success); box-shadow: 0 0 0 3px var(--success-soft); }
+.conn-state.off { background: var(--edge); }
+.conn-state.err { background: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
+.nav-all-btn {
+  margin-top: 4px; display: flex; align-items: center; justify-content: space-between;
+  padding: 6.5px 10px; border-radius: 8px; font-size: 12px; color: var(--accent);
+  background: var(--accent-soft); border: 1px solid var(--accent-ring); width: 100%; transition: background 0.14s;
+}
+.nav-all-btn:hover { background: var(--accent-band); }
+.nav-all-btn .l { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; }
+.nav-all-btn .c { font-size: 11px; font-variant-numeric: tabular-nums; opacity: 0.85; }
+.snip-item { display: flex; align-items: center; gap: 7px; padding: 5px 9px; border-radius:7px; font-size: 11.5px; color: var(--content-muted); font-family: var(--mono); width: 100%; text-align: left; overflow: hidden; }
+.snip-item:hover { background: var(--surface-hover); color: var(--content); }
+.snip-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.snip-item .ic-xs { color: var(--purple); }
+/* ============ Column 2：远程文件（SFTP） ============ */
+.file-col {
+  width: var(--file-w); flex-shrink: 0; display: flex; flex-direction: column;
+  background: var(--surface); overflow: hidden; position: relative;
+}
+.file-head { padding: 10px 10px 8px; display: flex; flex-direction: column; gap: 7px; flex-shrink: 0; border-bottom: 1px solid var(--edge-hair); }
+.path-bar { display: flex; align-items: center; gap: 4px; }
+.path-crumb {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 1px; padding: 4px 8px; border-radius: 7px;
+  background: var(--surface-card-well); border: 1px solid var(--edge-soft); font-family: var(--mono); font-size: 11.5px;
+  color: var(--content-subtle); overflow: hidden; white-space: nowrap;
+}
+.path-crumb .seg { padding: 1px 3px; border-radius: 4px; flex-shrink: 0; }
+.path-crumb .seg.click { color: var(--content-muted); cursor: pointer; }
+.path-crumb .seg.click:hover { background: var(--surface-hover); color: var(--content); }
+.path-crumb .seg.cur { color: var(--accent); font-weight: 600; }
+.path-crumb .sep { color: var(--content-faint); }
+.icon-btn {
+  width: 26px; height: 26px; border-radius: 7px; display: inline-flex; align-items: center; justify-content: center;
+  color: var(--content-subtle); flex-shrink: 0;
+}
+.icon-btn:hover { background: var(--surface-hover); color: var(--content); }
+.icon-btn.danger:hover { background: var(--danger-soft); color: var(--danger); }
+.icon-btn.active { background: var(--surface-active); color: var(--accent); }
+.file-tools { display: flex; align-items: center; gap: 4px; }
+.file-tools .spacer { flex: 1; }
+.btn-secondary-sm {
+  display: inline-flex; align-items: center; gap: 5px; padding: 4.5px 9px; border-radius: 7px; font-size: 11.5px;
+  color: var(--content-muted); background: var(--surface-card-well); border: 1px solid var(--edge-soft); transition: 0.14s; white-space: nowrap;
+}
+.btn-secondary-sm:hover { border-color: var(--accent); color: var(--accent); }
+.btn-primary-sm {
+  display: inline-flex; align-items: center; gap: 5px; padding: 4.5px 10px; border-radius: 7px; font-size: 11.5px;
+  color: #0b1220; background: var(--accent); border: 1px solid var(--accent); font-weight: 600; transition: 0.14s; white-space: nowrap;
+}
+.btn-primary-sm:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+.file-search {
+  display: flex; align-items: center; gap: 6px; padding: 4.5px 9px; border-radius: 8px; background: var(--surface-card-well);
+  border: 1px solid var(--edge-soft); color: var(--content-subtle); transition: border-color 0.15s, box-shadow 0.15s;
+}
+.file-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.file-search input { flex: 1; min-width: 0; background: none; border: none; font-size: 12px; color: var(--content); }
+.file-search input::placeholder { color: var(--content-subtle); }
+.file-list { flex: 1; overflow-y: auto; padding: 4px 6px 10px; }
+.file-row {
+  display: grid; grid-template-columns: 15px minmax(0, 1fr) 60px 78px; align-items: center; gap: 8px; padding: 4px 7px;
+  border-radius: 7px; font-size: 12px; color: var(--content-muted); cursor: pointer; position: relative;
+}
+.file-row:hover { background: var(--surface-hover); color: var(--content); }
+.file-row.selected { background: var(--surface-active); color: var(--accent); }
+.file-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 4px; min-width: 0; }
+.file-row .name .nm { overflow: hidden; text-overflow: ellipsis; }
+.file-row .name .lk { color: var(--content-faint); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+.file-row .size { text-align: right; font-variant-numeric: tabular-nums; color: var(--content-subtle); font-size: 11px; }
+.file-row .mtime { color: var(--content-faint); font-size: 11px; text-align: right; }
+.file-row .fi { color: var(--content-subtle); }
+.file-row.dir .fi { color: var(--accent); }
+.file-row .fi.code { color: var(--purple); } .file-row .fi.archive { color: var(--warning); }
+.file-row .fi.secret { color: var(--danger); } .file-row .fi.link { color: var(--success); }
+.file-row .lock-ic { color: var(--danger); }
+.file-row .row-acts {
+  display: none; position: absolute; right: 5px; top: 50%; transform: translateY(-50%); gap: 1px;
+  background: var(--surface-card); border: 1px solid var(--edge-soft); border-radius: 7px; padding: 1px; box-shadow: var(--shadow-float);
+}
+.file-row:hover .row-acts, .file-row.selected .row-acts { display: inline-flex; }
+.file-row:hover .size, .file-row:hover .mtime, .file-row.selected .size, .file-row.selected .mtime { opacity: 0; }
+.file-row.selected:not(:hover) .size, .file-row.selected:not(:hover) .mtime { opacity: 1; }
+.file-sub { font-size: 10.5px; color: var(--content-faint); padding: 6px 8px 2px; display: flex; justify-content: space-between; }
+.file-foot { padding: 6px 10px; border-top: 1px solid var(--edge-hair); font-size: 10.5px; color: var(--content-faint); display: flex; justify-content: space-between; align-items: center; flex-shrink: 0; }
+.file-foot .sel-info { color: var(--accent); }
+.file-drop {
+  position: absolute; inset: 0; z-index: 40; display: none; align-items: center; justify-content: center;
+  background: color-mix(in srgb, var(--accent) 8%, transparent); backdrop-filter: blur(1px);
+}
+.file-col.drop-open .file-drop { display: flex; }
+.drop-card {
+  width: calc(100% - 28px); padding: 26px 16px; border-radius: 14px; border: 2px dashed var(--accent);
+  background: var(--surface-card); text-align: center; color: var(--accent); pointer-events: none;
+}
+.drop-card .big { width: 40px; height: 40px; border-radius: 12px; background: var(--accent-soft); display: inline-flex; align-items: center; justify-content: center; margin-bottom: 10px; }
+.drop-card .big svg { width: 22px; height: 22px; }
+.drop-card b { display: block; color: var(--content); font-size: 13px; margin-bottom: 3px; }
+.drop-card small { font-size: 11px; color: var(--content-subtle); font-family: var(--mono); }
+
+/* ============ Column 3：主工作区 ============ */
+.main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--surface); position: relative; overflow: hidden; }
+.main-col.is-prod::before {
+  content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px; z-index: 5;
+  background: linear-gradient(90deg, var(--danger), #f59e0b 55%, var(--danger));
+}
+.prod-banner {
+  display: none; align-items: center; gap: 8px; padding: 0 12px; height: 28px; flex-shrink: 0; white-space: nowrap; overflow: hidden;
+  background: var(--danger-soft); border-bottom: 1px solid var(--edge-hair); font-size: 11.5px; color: var(--danger);
+}
+html[data-layout="narrow"] .prod-banner .pb-n, html[data-layout="narrow"] .prod-banner .pb-sep.pbs-n { display: none; }
+html[data-layout="narrow"] .srv-title, html[data-layout="medium"] .srv-title { display: none; }
+.main-col.is-prod .prod-banner { display: flex; }
+.prod-banner .pb-sep { color: var(--edge); margin: 0 3px; }
+.prod-banner .pb-link { margin-left: auto; color: var(--content-muted); font-size: 11px; display: inline-flex; gap: 4px; align-items: center; }
+.prod-banner .pb-link:hover { color: var(--accent); }
+.srv-head { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-bottom: 1px solid var(--edge-soft); flex-shrink: 0; flex-wrap: wrap; }
+.srv-picker {
+  align-items: center; gap: 6px; padding: 4px 8px; border-radius: 8px; background: var(--surface-card-well);
+  border: 1px solid var(--edge-soft); font-size: 12px; font-weight: 600; color: var(--content); max-width: 190px;
+}
+.srv-picker:hover { border-color: var(--accent); }
+.srv-picker .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.srv-title { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 600; color: var(--content); min-width: 0; }
+.srv-title .conn-state { width: 8px; height: 8px; }
+.srv-title .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.srv-addr { font-family: var(--mono); font-size: 11.5px; color: var(--content-subtle); }
+.srv-facts { display: flex; gap: 4px; flex-wrap: wrap; }
+.fact-chip {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 99px; font-size: 10.5px;
+  color: var(--content-subtle); background: var(--surface-card-well); border: 1px solid var(--edge-hair); white-space: nowrap;
+}
+.fact-chip .ic-xs { color: var(--content-faint); }
+.srv-actions { margin-left: auto; display: flex; align-items: center; gap: 3px; }
+.srv-actions .divider { width: 1px; height: 16px; background: var(--edge-soft); margin: 0 4px; }
+.tabbar { display: flex; align-items: flex-end; gap: 2px; padding: 0 8px; background: var(--surface-muted); border-bottom: 1px solid var(--edge); flex-shrink: 0; height: 36px; }
+.term-tab {
+  display: inline-flex; align-items: center; gap: 6px; padding: 0 12px; height: 34px; font-size: 12px; color: var(--content-subtle);
+  border-bottom: 2px solid transparent; margin-bottom: -1px; position: relative; white-space: nowrap;
+}
+.term-tab:hover { color: var(--content); }
+.term-tab.active { color: var(--content); border-bottom-color: var(--accent); background: var(--surface); }
+.term-tab .tab-x { display: none; width: 16px; height: 16px; border-radius: 4px; align-items: center; justify-content: center; color: var(--content-faint); }
+.term-tab:hover .tab-x, .term-tab.active .tab-x { display: inline-flex; }
+.term-tab .tab-x:hover { background: var(--surface-hover); color: var(--danger); }
+.tabbar .spacer { flex: 1; }
+.dock-tab { display: inline-flex; align-items: center; gap: 5px; padding: 0 9px; height: 28px; font-size: 11.5px; color: var(--content-subtle); border-radius: 7px; margin-bottom: 3px; white-space: nowrap; }
+.dock-tab:hover { color: var(--content); background: var(--surface-hover); }
+.dock-tab.active { color: var(--accent); background: var(--surface-active); }
+.dock-tab .cnt { font-size: 10px; padding: 0 5px; border-radius: 99px; background: var(--surface-hover); color: var(--content-subtle); font-variant-numeric: tabular-nums; }
+.dock-tab .cnt.ai { background: var(--purple-soft); color: var(--purple); }
+.dock-tab .cnt.live { background: var(--accent-soft); color: var(--accent); }
+.term-wrap { flex: 1; min-height: 0; position: relative; background: var(--term-bg); }
+.term {
+  position: absolute; inset: 0; overflow-y: auto; padding: 10px 14px 14px; font-family: var(--mono); font-size: 12.5px;
+  line-height: 1.55; color: var(--term-fg); white-space: pre-wrap; word-break: break-all; cursor: text;
+}
+html[data-layout="narrow"] .term { font-size: 11.5px; padding: 8px 10px 10px; }
+.t-line { min-height: 1.55em; }
+.t-dim { color: var(--term-dim); } .t-green { color: var(--term-green); } .t-blue { color: var(--term-blue); }
+.t-red { color: var(--term-red); } .t-yellow { color: var(--term-yellow); } .t-cyan { color: var(--term-cyan); } .t-purple { color: var(--term-purple); }
+.t-log-info { color: var(--term-cyan); } .t-log-warn { color: var(--term-yellow); } .t-log-err { color: var(--term-red); }
+.t-log-dim { color: var(--term-dim); }
+.cursor { display: inline-block; width: 7.5px; height: 1.2em; vertical-align: -0.2em; background: var(--term-fg); animation: blink 1.1s steps(2) infinite; margin-left: 1px; }
+@keyframes blink { to { opacity: 0; } }
+.t-ai { margin: 5px 0 5px; border-left: 2px solid var(--purple); padding: 2px 0 2px 10px; color: var(--term-dim); }
+.t-ai .ai-head { display: flex; gap: 8px; align-items: center; font-size: 11px; flex-wrap: wrap; }
+.t-ai .ai-badge { color: var(--term-purple); font-weight: 600; letter-spacing: 0.3px; }
+.t-ai .ai-tool { color: var(--term-dim); }
+.t-ai .ai-cmd { color: var(--term-fg); }
+.t-ai .ai-status { margin-left: auto; color: var(--term-dim); }
+.t-ai .ai-status.ok { color: var(--term-green); } .t-ai .ai-status.wait { color: var(--term-yellow); }
+.t-ai .ai-out { color: var(--term-dim); white-space: pre-wrap; }
+.t-ai .ai-reason { color: var(--term-dim); font-size: 11px; }
+.dock { height: var(--dock-h); flex-shrink: 0; border-top: 1px solid var(--edge); background: var(--surface-muted); display: flex; flex-direction: column; }
+.dock-head { display: flex; align-items: center; padding: 4px 8px 0; gap: 2px; flex-shrink: 0; }
+.dock-head .spacer { flex: 1; }
+.dock-body { flex: 1; overflow: auto; padding: 6px 10px 10px; }
+.dock-pane { display: none; height: 100%; }
+html[data-dock="xfer"] #dockXfer, html[data-dock="hist"] #dockHist { display: block; }
+.statusbar {
+  height: 24px; flex-shrink: 0; display: flex; align-items: center; gap: 14px; padding: 0 12px; font-size: 11px;
+  color: var(--content-subtle); background: var(--surface-muted); border-top: 1px solid var(--edge-soft);
+}
+.statusbar .sb-item { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.statusbar .sb-right { margin-left: auto; display: flex; gap: 14px; }
+.statusbar .ok { color: var(--success); }
+.statusbar .ai { color: var(--purple); }
+.xfer-row { display: grid; grid-template-columns: 18px minmax(0, 1fr) 170px; gap: 10px; align-items: center; padding: 6px 6px; border-radius: 8px; font-size: 12px; }
+.xfer-row:hover { background: var(--surface-hover); }
+.xfer-row .xd { color: var(--content-subtle); } .xfer-row.up .xd { color: var(--accent); } .xfer-row.down .xd { color: var(--success); }
+.xfer-row .xf-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--content); display: flex; align-items: center; gap: 6px; }
+.xfer-row .xf-name .to { color: var(--content-faint); font-size: 11px; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; }
+.xfer-row .xf-meta { font-size: 10.5px; color: var(--content-faint); display: flex; gap: 10px; margin-top: 2px; white-space: nowrap; overflow: hidden; }
+.xfer-row .xf-meta .sp { color: var(--content-subtle); }
+.xfer-row .right { display: flex; align-items: center; gap: 8px; }
+.progress { flex: 1; height: 5px; border-radius: 99px; background: var(--edge-soft); overflow: hidden; }
+.progress > i { display: block; height: 100%; background: var(--accent); border-radius: 99px; transition: width 0.25s; }
+.xfer-row.down .progress > i { background: var(--success); }
+.progress.done > i { background: var(--success); }
+.xfer-row .pct { width: 36px; text-align: right; font-variant-numeric: tabular-nums; color: var(--content-muted); font-size: 11px; }
+.xf-acts { display: flex; gap: 1px; }
+.xf-acts .icon-btn { width: 22px; height: 22px; }
+.xfer-empty { text-align: center; color: var(--content-faint); font-size: 12px; padding: 36px 0; }
+table.hist { width: 100%; border-collapse: collapse; font-size: 12px; }
+table.hist th { font-size: 10.5px; color: var(--content-faint); text-align: left; font-weight: 500; padding: 4px 8px; border-bottom: 1px solid var(--edge-soft); position: sticky; top: -6px; background: var(--surface-muted); z-index: 1; }
+table.hist td { padding: 4.5px 8px; border-bottom: 1px solid var(--edge-hair); color: var(--content-muted); vertical-align: top; }
+table.hist tr:hover td { background: var(--surface-hover); }
+table.hist td.tm { font-family: var(--mono); font-size: 11px; color: var(--content-faint); white-space: nowrap; }
+table.hist code { font-family: var(--mono); font-size: 11.5px; color: var(--content); }
+table.hist .dur { color: var(--content-faint); white-space: nowrap; }
+.src-tag { font-size: 10px; padding: 1px 6px; border-radius: 99px; font-weight: 600; white-space: nowrap; }
+.src-tag.me { background: var(--accent-soft); color: var(--accent); }
+.src-tag.ai { background: var(--purple-soft); color: var(--purple); }
+.src-tag.ai.blocked, .src-tag.me.blocked { background: var(--danger-soft); color: var(--danger); }
+.exit-0 { color: var(--success); font-family: var(--mono); } .exit-n { color: var(--danger); font-family: var(--mono); }
+.hist-tools { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.filter-pills { display: inline-flex; gap: 2px; background: var(--surface-card-well); border: 1px solid var(--edge-soft); border-radius: 8px; padding: 2px; }
+.pill { padding: 2px 9px; border-radius: 6px; font-size: 11px; color: var(--content-subtle); }
+.pill.active { background: var(--surface-active); color: var(--accent); font-weight: 600; }
+.hist-tools .file-search { width: 200px; padding: 2.5px 8px; }
+.row-act { opacity: 0; font-size: 11px; color: var(--content-subtle); padding: 1px 6px; border-radius: 5px; border: 1px solid var(--edge-soft); }
+tr:hover .row-act { opacity: 1; } .row-act:hover { color: var(--accent); border-color: var(--accent); }
+
+/* ============ 未连接空态 ============ */
+.empty-state { flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px; }
+.empty-card { width: min(540px, 100%); background: var(--surface-card); border: 1px solid var(--edge-soft); border-radius: 14px; padding: 28px; box-shadow: var(--shadow-card); text-align: center; }
+.empty-icon { width: 52px; height: 52px; border-radius: 14px; margin: 0 auto; background: var(--accent-soft); color: var(--accent); display: flex; align-items: center; justify-content: center; }
+.empty-icon svg { width: 26px; height: 26px; }
+.empty-card h2 { font-size: 16px; font-weight: 600; margin: 14px 0 6px; }
+.empty-card p { font-size: 12.5px; color: var(--content-subtle); margin-bottom: 16px; }
+.quick-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; text-align: left; margin-bottom: 14px; }
+.field label { display: block; font-size: 11px; color: var(--content-subtle); margin-bottom: 4px; }
+.field input, .field select, .field textarea {
+  width: 100%; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--edge-soft); background: var(--surface-card-well);
+  font-size: 12.5px; color: var(--content); transition: border-color 0.15s, box-shadow 0.15s;
+}
+.field input:focus, .field select:focus, .field textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.field input.mono { font-family: var(--mono); font-size: 12px; }
+.field .hint { font-size: 10.5px; color: var(--content-faint); margin-top: 3px; }
+.empty-actions { display: flex; gap: 8px; justify-content: center; margin-bottom: 16px; }
+.recent-title { text-align: left; font-size: 11px; color: var(--content-subtle); margin-bottom: 4px; }
+.recent-list { display: flex; flex-direction: column; gap: 2px; text-align: left; }
+.recent-item { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 8px; font-size: 12.5px; color: var(--content-muted); }
+.recent-item:hover { background: var(--surface-hover); color: var(--content); }
+.recent-item .addr { margin-left: auto; font-family: var(--mono); font-size: 11px; color: var(--content-faint); }
+/* ============ 弹窗 / 表单 / Toast ============ */
+.modal-backdrop { position: fixed; inset: 0; z-index: 200; display: none; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.5); }
+html[data-theme="light"] .modal-backdrop { background: rgba(15, 23, 42, 0.32); }
+.modal-backdrop.open { display: flex; }
+.modal {
+  width: min(660px, calc(100vw - 32px)); max-height: calc(100vh - 40px); overflow: auto; background: var(--surface-card);
+  border-radius: 14px; box-shadow: var(--shadow-modal); border: 1px solid var(--edge-soft); animation: modalIn 0.16s ease-out;
+}
+@keyframes modalIn { from { opacity: 0; transform: translateY(8px) scale(0.985); } to { opacity: 1; transform: none; } }
+.modal.sm { width: min(480px, calc(100vw - 32px)); }
+.modal.danger-modal { border-color: rgba(248, 113, 113, 0.45); }
+.modal-head { display: flex; align-items: center; gap: 10px; padding: 16px 20px 10px; }
+.modal-head .icon-wrap { width: 30px; height: 30px; border-radius: 8px; display: flex; align-items: center; justify-content: center; background: var(--accent-soft); color: var(--accent); flex-shrink: 0; }
+.modal-head .icon-wrap.danger { background: var(--danger-soft); color: var(--danger); }
+.modal-head .icon-wrap.warn { background: var(--warning-soft); color: var(--warning); }
+.modal-head h3 { font-size: 14.5px; font-weight: 600; }
+.modal-head .sub { font-size: 11.5px; color: var(--content-subtle); margin-top: 1px; }
+.modal-head .close { margin-left: auto; }
+.modal-body { padding: 6px 20px 14px; display: flex; flex-direction: column; gap: 14px; }
+.modal-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 20px 16px; border-top: 1px solid var(--edge-hair); }
+.modal-foot .left { margin-right: auto; display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--content-faint); }
+.btn {
+  display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border-radius: 8px; font-size: 12.5px; font-weight: 500;
+  border: 1px solid var(--edge-soft); background: var(--surface-card-well); color: var(--content-muted); transition: 0.14s; white-space: nowrap;
+}
+.btn:hover { border-color: var(--accent); color: var(--accent); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #0b1220; font-weight: 600; }
+.btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: #0b1220; }
+.btn.danger { background: var(--danger); border-color: var(--danger); color: #fff; font-weight: 600; }
+.btn.danger:hover { filter: brightness(1.08); color: #fff; }
+.btn.ghost { background: none; border-color: transparent; }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; pointer-events: none; }
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.form-grid .span2 { grid-column: span 2; }
+.section-title { font-size: 11.5px; color: var(--content-subtle); font-weight: 600; letter-spacing: 0.3px; display: flex; align-items: center; gap: 6px; margin-bottom: -6px; }
+.section-title .ic-xs { color: var(--content-faint); }
+.seg { display: flex; gap: 6px; }
+.seg button {
+  flex: 1; padding: 7px 6px; border-radius: 8px; font-size: 12px; color: var(--content-muted); background: var(--surface-card-well);
+  border: 1px solid var(--edge-soft); display: inline-flex; align-items: center; justify-content: center; gap: 6px; transition: 0.13s; white-space: nowrap;
+}
+.seg button:hover { border-color: var(--accent); }
+.seg button.active { border-color: var(--accent); background: var(--surface-active); color: var(--accent); font-weight: 600; }
+.seg button[data-env="prod"].active { border-color: var(--danger); background: var(--danger-soft); color: var(--danger); }
+.seg button[data-env="stage"].active { border-color: var(--warning); background: var(--warning-soft); color: var(--warning); }
+.seg button[data-env="test"].active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.seg button[data-env="local"].active { border-color: var(--success); background: var(--success-soft); color: var(--success); }
+.seg.small button { padding: 5px 8px; font-size: 11.5px; }
+.auth-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--edge-soft); padding: 0 2px; }
+.auth-tab { padding: 7px 12px; font-size: 12px; color: var(--content-subtle); border-bottom: 2px solid transparent; margin-bottom: -1px; display: inline-flex; gap: 6px; align-items: center; }
+.auth-tab:hover { color: var(--content); }
+.auth-tab.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+.auth-pane { display: none; } .auth-pane.active { display: flex; flex-direction: column; gap: 12px; }
+.check-row { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; color: var(--content-muted); padding: 8px 10px; border-radius: 8px; background: var(--surface-card-well); border: 1px solid var(--edge-hair); cursor: pointer; }
+.check-row input { margin-top: 2px; accent-color: var(--accent); }
+.check-row b { color: var(--content); font-weight: 600; }
+.check-row small { display: block; color: var(--content-subtle); font-size: 11px; margin-top: 1px; }
+details.adv { border: 1px solid var(--edge-hair); border-radius: 10px; background: var(--surface-card-well); }
+details.adv summary { padding: 9px 12px; font-size: 12px; color: var(--content-subtle); cursor: pointer; list-style: none; display: flex; align-items: center; gap: 6px; }
+details.adv summary::-webkit-details-marker { display: none; }
+details.adv summary .chev { margin-left: auto; transition: transform 0.15s; }
+details.adv[open] summary .chev { transform: rotate(90deg); }
+details.adv[open] summary { border-bottom: 1px solid var(--edge-hair); }
+details.adv .adv-body { padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+.radio-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.radio-card {
+  padding: 9px 12px; border-radius: 10px; border: 1px solid var(--edge-soft); background: var(--surface-card-well); font-size: 12px;
+  color: var(--content-muted); display: flex; gap: 9px; align-items: flex-start; cursor: pointer; transition: 0.13s;
+}
+.radio-card:hover { border-color: var(--content-subtle); }
+.radio-card.active { border-color: var(--accent); background: var(--surface-active); }
+.radio-card input { margin-top: 2px; accent-color: var(--accent); }
+.radio-card b { display: block; color: var(--content); font-weight: 600; margin-bottom: 2px; }
+.radio-card small { color: var(--content-subtle); font-size: 11px; line-height: 1.4; display: block; }
+.test-result { display: none; align-items: center; gap: 8px; font-size: 12px; padding: 6px 10px; border-radius: 8px; background: var(--success-soft); color: var(--success); }
+.test-result.show { display: inline-flex; }
+.test-result .fp { font-family: var(--mono); font-size: 10.5px; color: var(--content-muted); }
+.fingerprint-box { font-family: var(--mono); font-size: 12px; padding: 10px 12px; border-radius: 10px; background: var(--surface-card-well); border: 1px solid var(--edge-soft); color: var(--content); word-break: break-all; line-height: 1.6; }
+.fingerprint-box .lbl { display: block; color: var(--content-faint); font-size: 10.5px; letter-spacing: 0.4px; margin-bottom: 2px; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 5px 14px; font-size: 12px; }
+.kv dt { color: var(--content-subtle); } .kv dd { color: var(--content); font-family: var(--mono); font-size: 11.5px; word-break: break-all; }
+.fp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.fp-card { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--edge-soft); background: var(--surface-card-well); font-size: 11px; }
+.fp-card .t { color: var(--content-subtle); font-weight: 600; display: flex; align-items: center; gap: 5px; }
+.fp-card.old .t { color: var(--content-subtle); } .fp-card.new { border-color: var(--danger); background: var(--danger-soft); } .fp-card.new .t { color: var(--danger); }
+.fp-card .fp-val { font-family: var(--mono); word-break: break-all; color: var(--content); margin-top: 5px; font-size: 11.5px; }
+.cmd-box {
+  font-family: var(--mono); font-size: 12.5px; padding: 11px 13px; border-radius: 10px; background: var(--term-bg); color: var(--term-fg);
+  border: 1px solid var(--edge-soft); white-space: pre-wrap; word-break: break-all; line-height: 1.65;
+}
+.cmd-box mark { background: rgba(248, 113, 113, 0.22); color: #fca5a5; border-radius: 3px; padding: 0 2px; font-weight: 600; }
+.cmd-box .u { color: var(--term-green); } .cmd-box .p { color: var(--term-blue); }
+.risk-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.risk-chip { font-size: 11px; padding: 2px 8px; border-radius: 99px; background: var(--danger-soft); color: var(--danger); font-weight: 600; display: inline-flex; align-items: center; gap: 4px; }
+.risk-chip.warn { background: var(--warning-soft); color: var(--warning); }
+.risk-chip svg { width: 11px; height: 11px; }
+.unlock-row { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--content-muted); }
+.unlock-row input { flex: 1; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--edge-soft); background: var(--surface-card-well); font-family: var(--mono); font-size: 12.5px; color: var(--content); }
+.unlock-row input:focus { border-color: var(--danger); box-shadow: 0 0 0 2px var(--danger-soft); }
+.unlock-row code { font-family: var(--mono); color: var(--danger); font-weight: 600; }
+.alert-box { display: flex; gap: 10px; padding: 10px 12px; border-radius: 10px; font-size: 12px; line-height: 1.55; }
+.alert-box svg { margin-top: 1px; }
+.alert-box.danger { background: var(--danger-soft); color: var(--danger); border: 1px solid rgba(248, 113, 113, 0.3); }
+.alert-box.warn { background: var(--warning-soft); color: var(--warning); border: 1px solid rgba(251, 191, 36, 0.3); }
+.alert-box.info { background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-ring); }
+.alert-box b { color: var(--content); }
+.perm-grid { display: grid; grid-template-columns: auto 1fr; gap: 16px; align-items: start; }
+.perm-oct { display: flex; flex-direction: column; gap: 6px; }
+.perm-oct input { width: 112px; padding: 9px 11px; border-radius: 9px; border: 1px solid var(--edge-soft); background: var(--surface-card-well); font-family: var(--mono); font-size: 15px; color: var(--content); letter-spacing: 2px; }
+.perm-oct input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.perm-oct .sym { font-family: var(--mono); font-size: 12px; color: var(--content-subtle); padding-left: 2px; }
+.perm-oct .sym b { color: var(--content); }
+.perm-table { border-collapse: collapse; font-size: 11.5px; width: 100%; }
+.perm-table th { font-weight: 500; color: var(--content-faint); padding: 2px 8px; text-align: center; }
+.perm-table th:first-child { text-align: left; }
+.perm-table td { padding: 4px 8px; text-align: center; color: var(--content-muted); border-top: 1px solid var(--edge-hair); }
+.perm-table td:first-child { color: var(--content-subtle); text-align: left; padding-right: 6px; }
+.perm-table input { accent-color: var(--accent); width: 14px; height: 14px; }
+.file-cmp { display: grid; grid-template-columns: 1fr auto 1fr; gap: 10px; align-items: stretch; }
+.file-cmp .fc { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--edge-soft); background: var(--surface-card-well); font-size: 11.5px; }
+.file-cmp .fc.new { border-color: var(--accent); background: var(--accent-soft); }
+.file-cmp .fc .t { font-size: 10.5px; color: var(--content-subtle); font-weight: 600; margin-bottom: 4px; }
+.file-cmp .fc .n { color: var(--content); font-family: var(--mono); margin-bottom: 2px; }
+.file-cmp .fc .m { color: var(--content-faint); }
+.file-cmp .arrow { display: flex; align-items: center; color: var(--content-faint); }
+.toast-wrap { position: fixed; top: 14px; right: 14px; z-index: 400; display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
+.toast {
+  display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 10px; background: var(--surface-card);
+  border: 1px solid var(--edge-soft); box-shadow: var(--shadow-pop); font-size: 12px; color: var(--content); animation: toastIn 0.18s ease-out; max-width: 380px;
+}
+.toast.ok { border-color: rgba(16, 185, 129, 0.4); } .toast.err { border-color: rgba(248, 113, 113, 0.4); } .toast.ai { border-color: rgba(192, 132, 252, 0.4); }
+.toast .ti { color: var(--success); } .toast.err .ti { color: var(--danger); } .toast.ai .ti { color: var(--purple); }
+@keyframes toastIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+
+/* ============ 终端未连接遮罩 ============ */
+.term-overlay { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; z-index: 6; background: color-mix(in srgb, var(--term-bg) 74%, transparent); backdrop-filter: blur(2px); }
+.term-overlay.show { display: flex; }
+.term-overlay .card { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 22px 28px; border-radius: 14px; background: var(--surface-card); border: 1px solid var(--edge-soft); box-shadow: var(--shadow-pop); color: var(--content-subtle); font-size: 13px; text-align: center; }
+.term-overlay .card .t { width: 40px; height: 40px; border-radius: 12px; background: var(--accent-soft); color: var(--accent); display: flex; align-items: center; justify-content: center; }
+.term-overlay .card .t svg { width: 20px; height: 20px; }
+.t-ai .ai-status.blocked { color: var(--term-red); }
+
+/* ============ 设计稿预览控制条（仅演示） ============ */
+.mockbar { position: fixed; bottom: 10px; left: 10px; z-index: 300; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.mockbar-toggle {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px; border-radius: 99px;
+  background: var(--surface-card); color: var(--warning); font-size: 11.5px; font-weight: 600;
+  border: 1px dashed var(--warning); box-shadow: var(--shadow-float);
+}
+.mockbar-panel {
+  display: none; flex-direction: column; gap: 4px; padding: 9px; border-radius: 11px;
+  background: var(--surface-card); border: 1px dashed var(--warning); box-shadow: var(--shadow-pop);
+  width: 262px; max-height: 75vh; overflow-y: auto;
+}
+.mockbar-panel.open { display: flex; }
+.mockbar-panel .mb-label { font-size: 10.5px; color: var(--content-faint); padding: 4px 4px 0; }
+.mb-btn {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4.5px 9px; border-radius: 7px;
+  font-size: 11.5px; color: var(--content-muted); background: var(--surface-card-well); border: 1px solid var(--edge-hair);
+  text-align: left; transition: 0.13s;
+}
+.mb-btn:hover { border-color: var(--accent); color: var(--accent); }
+</style>
+</head>
+<body>
+
+  <!-- ====== 设计稿预览控制条（仅演示，非产品 UI） ====== -->
+  <div class="mockbar">
+    <button class="mockbar-toggle" id="mockbarToggle" type="button">⚙ 设计图预览控制</button>
+    <div class="mockbar-panel" id="mockbarPanel">
+      <span class="mb-label">视图与布局</span>
+      <button class="mb-btn" id="mbTheme" type="button">🌓 主题：深色 / 浅色</button>
+      <button class="mb-btn" id="mbLayout" type="button">📐 布局：宽版 / 中版 / 窄版</button>
+      <button class="mb-btn" id="mbState" type="button">🔌 状态：已连接 / 未连接空态</button>
+      <button class="mb-btn" id="mbFiles" type="button">📁 远程文件栏：显示 / 隐藏</button>
+      <button class="mb-btn" id="mbDock" type="button">🐬 底部坞：传输 / 历史 / 收起</button>
+      <span class="mb-label">核心交互演示</span>
+      <button class="mb-btn" id="mbDanger" type="button">⌨️ 终端：输入高危命令（二次确认）</button>
+      <button class="mb-btn" id="mbDangerRoot" type="button">🧨 终端：rm -rf 根路径（最高级警示）</button>
+      <button class="mb-btn" id="mbAiSafe" type="button">🤖 AI：只读命令（白名单自动放行）</button>
+      <button class="mb-btn" id="mbAiExec" type="button">🤖 AI：写命令（审批 → 执行镜像）</button>
+      <button class="mb-btn" id="mbUpload" type="button">⬆️ 传输：模拟上传（含覆盖冲突）</button>
+      <button class="mb-btn" id="mbDrop" type="button">🔗 文件栏：拖放上传浮层</button>
+      <span class="mb-label">弹窗预览</span>
+      <button class="mb-btn" data-open="connModal" type="button">🖥️ 新建 / 编辑服务器</button>
+      <button class="mb-btn" data-open="hostKeyModal" type="button">🔐 首次连接：主机指纹确认</button>
+      <button class="mb-btn" data-open="hostKeyChangedModal" type="button">🚨 主机指纹变更（阻断）</button>
+      <button class="mb-btn" data-open="permModal" type="button">🔑 修改文件权限</button>
+      <button class="mb-btn" data-open="conflictModal" type="button">📤 上传覆盖冲突</button>
+    </div>
+  </div>
+
+  <div class="app-shell" id="appShell">
+
+    <!-- ====== Column 1：服务器导航轨 ====== -->
+    <aside class="nav-col">
+      <div>
+        <div class="nav-section-title">
+          服务器
+          <button class="nav-add-btn" data-open="connModal" type="button" title="新建服务器">
+            <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+        </div>
+        <div class="nav-list" id="srvList"></div>
+      </div>
+      <div>
+        <div class="nav-section-title">常用命令 <span class="v">v1.1</span></div>
+        <div class="nav-list">
+          <button class="snip-item" type="button" title="发送到终端"><svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span>tail -n 200 logs/app.log</span></button>
+          <button class="snip-item" type="button" title="发送到终端"><svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span>systemctl status app</span></button>
+        </div>
+        <button class="nav-all-btn" type="button">
+          <span class="l"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>全部片段</span>
+          <span class="c">6</span>
+        </button>
+      </div>
+      <div style="flex:1"></div>
+    </aside>
+
+    <div class="pane-resizer" id="resizerNav" role="separator" aria-orientation="vertical"></div>
+
+    <!-- ====== Column 2：远程文件（SFTP） ====== -->
+    <aside class="file-col" id="fileCol">
+      <div class="file-head">
+        <div class="path-bar">
+          <button class="icon-btn" id="btnUp" type="button" title="上级目录"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17V7h10"/><path d="M17 17 7 7"/></svg></button>
+          <div class="path-crumb" title="/var/www/app">
+            <span class="sep">/</span><span class="seg click">var</span><span class="sep">/</span><span class="seg click">www</span><span class="sep">/</span><span class="seg cur">app</span>
+          </div>
+          <button class="icon-btn" type="button" title="刷新"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg></button>
+        </div>
+        <div class="file-tools">
+          <button class="btn-primary-sm" id="btnUpload" type="button" title="上传文件 / 文件夹到当前目录"><svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5M12 3v12"/></svg>上传<svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button>
+          <button class="icon-btn" type="button" title="新建文件 / 文件夹"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+          <span class="spacer"></span>
+          <button class="icon-btn active" id="btnHidden" type="button" title="显示隐藏文件"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg></button>
+          <button class="icon-btn" type="button" title="在终端中 cd 到此目录"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-5-6-5"/><path d="M12 19h8"/></svg></button>
+        </div>
+        <div class="file-search">
+          <svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <input id="fileSearch" type="text" placeholder="筛选当前目录（名称）" />
+        </div>
+      </div>
+      <div class="file-list" id="fileList"></div>
+      <div class="file-foot"><span id="fileSummary">10 项 · 48.7 MB</span><span class="sel-info" id="fileSel"></span><span>名称 ▾</span></div>
+      <div class="file-drop"><div class="drop-card"><div class="big"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5M12 3v12"/></svg></div><b>拖放到此处上传</b><small>/var/www/app</small></div></div>
+    </aside>
+
+    <div class="pane-resizer" id="resizerFile" role="separator" aria-orientation="vertical"></div>
+
+    <!-- ====== 未连接空态 ====== -->
+    <section class="empty-state">
+      <div class="empty-card">
+        <div class="empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 6.5h.01M6 17.5h.01"/></svg></div>
+        <h2>连接一台 Linux 服务器</h2>
+        <p>交互式终端 · SFTP 文件上传 · 登录数据加密保存 · <span style="color:var(--purple)">AI 受控工具</span></p>
+        <div class="quick-grid">
+          <div class="field"><label>快速连接（user@host[:port]）</label><input class="mono" value="root@47.98.12.34:22" /><div class="hint">支持粘贴 ssh://user@host:22 自动拆分</div></div>
+          <div class="field"><label>认证方式</label><select><option>私钥 · ~/.ssh/id_ed25519</option><option>密码</option><option>SSH Agent</option><option>键盘交互</option></select></div>
+        </div>
+        <div class="empty-actions">
+          <button class="btn primary" data-open="connModal" type="button">新建服务器</button>
+          <button class="btn" type="button">快速连接…</button>
+        </div>
+        <div class="recent-title">最近连接</div>
+        <div class="recent-list" id="recentList"></div>
+      </div>
+    </section>
+
+    <!-- ====== Column 3：主工作区 ====== -->
+    <main class="main-col is-prod" id="mainCol">
+      <div class="prod-banner">
+        <svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/></svg>
+        <b>生产环境</b>
+        <span class="pb-sep">|</span>
+        <span>AI 策略：仅只读白名单命令</span>
+        <span class="pb-sep pbs-n">|</span>
+        <span class="pb-n">高危命令需二次确认</span>
+        <span class="pb-sep pbs-n">|</span>
+        <span class="pb-n">主机指纹已校验 (ED25519)</span>
+        <button class="pb-link" type="button" data-open="connModal">调整策略<svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></button>
+      </div>
+
+      <header class="srv-head">
+        <button class="srv-picker" type="button" title="切换服务器">
+          <span class="srv-dot prod" id="pickerDot"></span><span class="label" id="pickerLabel">生产 web-01</span>
+          <svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--content-subtle)"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <div class="srv-title">
+          <span class="conn-state on" id="srvState" title="已连接"></span>
+          <span class="nm" id="srvName">生产 web-01</span>
+          <span class="env-tag prod" id="srvEnv">生产</span>
+        </div>
+        <span class="srv-addr" id="srvAddr">root@47.98.12.34:22</span>
+        <div class="srv-facts" id="srvFacts">
+          <span class="fact-chip"><svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20"/></svg>Ubuntu 22.04.3 LTS</span>
+          <span class="fact-chip"><svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"/></svg>x86_64 · 4C 8G</span>
+          <span class="fact-chip"><svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></svg>38 ms · 已连接 12:34</span>
+        </div>
+        <div class="srv-actions">
+          <button class="icon-btn" id="btnFilesToggle" type="button" title="远程文件栏"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></button>
+          <button class="icon-btn" type="button" title="新建终端标签"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-5-6-5"/><path d="M12 19h4M18 16v6"/></svg></button>
+          <button class="icon-btn" type="button" title="重连"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg></button>
+          <button class="icon-btn" type="button" title="断开"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg></button>
+          <span class="divider"></span>
+          <button class="icon-btn" type="button" title="服务器设置" data-open="connModal"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3"/><path d="M1 14h6M9 8h6M17 16h6"/></svg></button>
+          <button class="icon-btn" type="button" title="更多"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg></button>
+        </div>
+      </header>
+
+      <div class="tabbar">
+        <button class="term-tab active" type="button" data-tab="shell-1"><svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-5-6-5"/><path d="M12 19h8"/></svg>shell-1<span class="tab-x"><svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></span></button>
+        <button class="term-tab" type="button" data-tab="shell-2"><svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-5-6-5"/><path d="M12 19h8"/></svg>shell-2<span class="tab-x"><svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></span></button>
+        <button class="icon-btn" type="button" title="新建终端 (Ctrl+Shift+T)" style="height:34px"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+        <span class="spacer"></span>
+        <button class="dock-tab" type="button" id="tabAi" title="AI 执行记录"><svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></svg>AI<span class="cnt ai" id="aiCount">2</span></button>
+        <button class="dock-tab" type="button" data-docktab="xfer"><svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5M12 3v12"/></svg>传输<span class="cnt" id="xferCount">1</span></button>
+        <button class="dock-tab" type="button" data-docktab="hist"><svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>历史<span class="cnt" id="histCount">4</span></button>
+      </div>
+
+      <div class="term-wrap">
+        <div class="term" id="term"></div>
+      </div>
+
+      <div class="dock" id="dock">
+        <div class="dock-head" id="dockHead"></div>
+        <div class="dock-body">
+          <div class="dock-pane" id="dockXfer"></div>
+          <div class="dock-pane" id="dockHist"></div>
+        </div>
+      </div>
+
+      <div class="statusbar">
+        <span class="sb-item"><span class="conn-state on"></span><span class="ok">已连接 12:34</span></span>
+        <span class="sb-item">bash · utf-8</span>
+        <span class="sb-item">148 × 32</span>
+        <span class="sb-item"><svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>指纹已校验</span>
+        <span class="sb-right">
+          <span class="sb-item ai">AI 今日 12 次 · 全部可审计</span>
+          <span class="sb-item">最后活动 2 秒前</span>
+        </span>
+      </div>
+    </main>
+  </div>
+
+  <!-- ====== 弹窗：新建 / 编辑服务器 ====== -->
+  <div class="modal-backdrop" id="connModal">
+    <div class="modal">
+      <div class="modal-head">
+        <div class="icon-wrap"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 6.5h.01M6 17.5h.01"/></svg></div>
+        <div><h3>新建服务器</h3><div class="sub">登录数据默认经系统加密保存；私钥文件只记录路径，不入库</div></div>
+        <button class="icon-btn close" type="button" data-close><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <div class="form-grid">
+          <div class="field span2"><label>快速填写（粘贴 <code>user@host:22</code> 或 <code>ssh://user@host:22</code> 自动拆分）</label><input class="mono" placeholder="root@47.98.12.34:22" /></div>
+          <div class="field"><label>名称</label><input value="生产 web-01" /></div>
+          <div class="field"><label>环境标签</label>
+            <div class="seg">
+              <button type="button" data-env="prod" class="active">生产</button>
+              <button type="button" data-env="stage">预发</button>
+              <button type="button" data-env="test">测试</button>
+              <button type="button" data-env="local">本地</button>
+            </div>
+          </div>
+          <div class="field span2"><label>主机</label><input class="mono" value="47.98.12.34" /></div>
+          <div class="field"><label>端口</label><input class="mono" value="22" /></div>
+          <div class="field"><label>用户名</label><input class="mono" value="root" /></div>
+        </div>
+        <div class="auth-tabs">
+          <button class="auth-tab" type="button" data-auth="password"><svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>密码</button>
+          <button class="auth-tab active" type="button" data-auth="key"><svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></svg>私钥</button>
+          <button class="auth-tab" type="button" data-auth="agent"><svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="7" r="4"/><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/></svg>SSH Agent</button>
+          <button class="auth-tab" type="button" data-auth="kbd"><svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M6 14h.01M18 14h.01M9 14h6"/></svg>键盘交互</button>
+        </div>
+        <div class="auth-pane" data-pane="password">
+          <div class="form-grid"><div class="field span2"><label>密码</label><input type="password" value="••••••••••" /></div></div>
+        </div>
+        <div class="auth-pane active" data-pane="key">
+          <div class="radio-cards">
+            <label class="radio-card active"><input type="radio" name="keysrc" checked /><span><b>本机私钥文件</b><small>由后台进程直接读取，私钥内容不保存（推荐）</small></span></label>
+            <label class="radio-card"><input type="radio" name="keysrc" /><span><b>粘贴私钥内容</b><small>OpenSSH / PEM / PKCS#8 / PPK，加密保存</small></span></label>
+          </div>
+          <div class="form-grid">
+            <div class="field span2"><label>私钥路径</label><input class="mono" value="~/.ssh/id_ed25519" /><div class="hint">支持 ~ 展开；可选 id_rsa / id_ecdsa / *.ppk</div></div>
+            <div class="field span2"><label>口令 Passphrase（可选）</label><input type="password" placeholder="私钥未加密则留空" /></div>
+          </div>
+        </div>
+        <div class="auth-pane" data-pane="agent">
+          <div class="alert-box info"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg><div>复用本机 <b>ssh-agent</b> / Pageant 中已加载的密钥，无需保存任何私钥。Windows OpenSSH agent（命名管道）v1 验证中。</div></div>
+        </div>
+        <div class="auth-pane" data-pane="kbd">
+          <div class="alert-box info"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg><div>服务端要求 <b>keyboard-interactive</b> 时自动应答保存的密码；OTP 验证码提示会弹窗转交给你输入（v1.1）。</div></div>
+        </div>
+        <div class="form-grid">
+          <div class="field span2"><label>凭据保存策略</label>
+            <div class="radio-cards">
+              <label class="radio-card active"><input type="radio" name="save" checked /><span><b>系统加密保存</b><small>经宿主 safeStorage 加密，下次免输</small></span></label>
+              <label class="radio-card"><input type="radio" name="save" /><span><b>不保存凭据</b><small>每次连接时临时输入，仅驻留后台内存</small></span></label>
+            </div>
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="field"><label>AI 策略（主对话工具可做什么）</label>
+            <div class="seg small">
+              <button type="button">禁止</button>
+              <button type="button" class="active">仅只读白名单</button>
+              <button type="button">每次审批</button>
+            </div>
+          </div>
+          <div class="field"><label>安全防护</label>
+            <label class="check-row"><input type="checkbox" checked /><span><b>高危命令二次确认</b><small>rm -rf / mkfs / shutdown / systemctl stop … 需输入命令首词解锁</small></span></label>
+          </div>
+        </div>
+        <details class="adv">
+          <summary><svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg>高级选项：跳板机 / 启动目录 / Keepalive<svg class="ic-xs chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></summary>
+          <div class="adv-body">
+            <div class="form-grid">
+              <div class="field"><label>跳板机（单跳）</label><select><option>不使用</option><option selected>bastion-01 · jump@120.55.x.x:22</option></select></div>
+              <div class="field"><label>连接后自动 cd</label><input class="mono" value="/var/www/app" /></div>
+              <div class="field"><label>Keepalive（秒）</label><input class="mono" value="15" /></div>
+              <div class="field"><label>连接超时（秒）</label><input class="mono" value="20" /></div>
+            </div>
+            <label class="check-row"><input type="checkbox" checked /><span><b>连接后自动打开终端标签</b></span></label>
+          </div>
+        </details>
+      </div>
+      <div class="modal-foot">
+        <div class="left"><span class="test-result show" id="testResult"><svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>22 ms · ED25519 <span class="fp">SHA256:tQd0L3f…kX9p</span> · 已知主机</span></div>
+        <button class="btn" type="button" data-close>取消</button>
+        <button class="btn" type="button" id="btnTest">测试连接</button>
+        <button class="btn primary" type="button" data-close>保存并连接</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====== 弹窗：首次连接主机指纹确认（TOFU） ====== -->
+  <div class="modal-backdrop" id="hostKeyModal">
+    <div class="modal sm">
+      <div class="modal-head">
+        <div class="icon-wrap"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg></div>
+        <div><h3>首次连接 · 确认服务器指纹</h3><div class="sub">无法在已知主机库中找到该服务器的密钥</div></div>
+      </div>
+      <div class="modal-body">
+        <dl class="kv"><dt>主机</dt><dd>47.98.12.34:22</dd><dt>密钥类型</dt><dd>ssh-ed25519</dd><dt>服务器版本</dt><dd>OpenSSH_8.9p1 Ubuntu-3ubuntu0.6</dd></dl>
+        <div class="fingerprint-box"><span class="lbl">SHA256 FINGERPRINT</span>SHA256:tQd0L3fM8yKxVbq9W2nR7cJh5eA1uP0sZgXkX9pLmNw</div>
+        <div class="alert-box warn"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/></svg><div>请通过带外渠道（云控制台 / 运维同事）核对该指纹。<b>指纹不一致可能意味着中间人攻击</b>，请勿继续。信任后指纹写入插件私有指纹库，后续变更将阻断连接。</div></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" type="button" data-close>取消</button>
+        <button class="btn primary" type="button" data-close id="btnTrustHost">信任并连接</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====== 弹窗：主机指纹变更（阻断） ====== -->
+  <div class="modal-backdrop" id="hostKeyChangedModal">
+    <div class="modal sm danger-modal">
+      <div class="modal-head">
+        <div class="icon-wrap danger"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/></svg></div>
+        <div><h3>主机指纹已变更 · 连接已阻止</h3><div class="sub">凭据不会发送给未经核实的主机</div></div>
+      </div>
+      <div class="modal-body">
+        <div class="alert-box danger"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></svg><div><b>生产 web-01 (47.98.12.34:22)</b> 的主机密钥与上次信任时不一致。常见原因：服务器重装 / 换 IP / 云主机重建；也可能是中间人攻击。</div></div>
+        <div class="fp-grid">
+          <div class="fp-card old"><div class="t">上次信任 · 2026-10-02</div><div class="fp-val">ssh-ed25519<br/>SHA256:tQd0L3fM8yKx…kX9pLmNw</div></div>
+          <div class="fp-card new"><div class="t">本次返回</div><div class="fp-val">ssh-rsa 3072<br/>SHA256:Qp8Wm2ZrT4yU…cVbN1xKjH</div></div>
+        </div>
+        <div class="unlock-row"><span>确认已核实，输入主机名以信任新指纹</span><input id="hkUnlock" placeholder="47.98.12.34" /></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" type="button" data-close>取消</button>
+        <button class="btn danger" type="button" data-close id="btnTrustNew" disabled>信任新指纹并连接</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====== 弹窗：危险命令二次确认 ====== -->
+  <div class="modal-backdrop" id="dangerModal">
+    <div class="modal sm danger-modal">
+      <div class="modal-head">
+        <div class="icon-wrap danger"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/></svg></div>
+        <div><h3>危险命令确认</h3><div class="sub" id="dangerSub">生产 web-01 · root@47.98.12.34 · 来自 shell-1</div></div>
+      </div>
+      <div class="modal-body">
+        <div class="cmd-box" id="dangerCmd"></div>
+        <div class="risk-chips" id="dangerRisks"></div>
+        <div class="unlock-row"><span>输入命令首词 <code id="dangerVerb">rm</code> 解锁执行</span><input id="dangerUnlock" placeholder="" autocomplete="off" /></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" type="button" data-close>取消</button>
+        <button class="btn danger" type="button" id="dangerConfirm" disabled>执行一次</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====== 弹窗：修改文件权限 ====== -->
+  <div class="modal-backdrop" id="permModal">
+    <div class="modal sm">
+      <div class="modal-head">
+        <div class="icon-wrap"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></div>
+        <div><h3>修改权限</h3><div class="sub">/var/www/app/deploy.sh · deploy:www-data</div></div>
+        <button class="icon-btn close" type="button" data-close><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <div class="perm-grid">
+          <div class="perm-oct"><input value="0755" id="permOct" /><div class="sym">符号 <b id="permSym">-rwxr-xr-x</b></div></div>
+          <table class="perm-table" id="permTable">
+            <tr><th></th><th>读 r</th><th>写 w</th><th>执行 x</th></tr>
+            <tr><td>所有者 u</td><td><input type="checkbox" checked data-b="400" /></td><td><input type="checkbox" checked data-b="200" /></td><td><input type="checkbox" checked data-b="100" /></td></tr>
+            <tr><td>组 g</td><td><input type="checkbox" checked data-b="40" /></td><td><input type="checkbox" data-b="20" /></td><td><input type="checkbox" checked data-b="10" /></td></tr>
+            <tr><td>其他 o</td><td><input type="checkbox" checked data-b="4" /></td><td><input type="checkbox" data-b="2" /></td><td><input type="checkbox" checked data-b="1" /></td></tr>
+          </table>
+        </div>
+        <label class="check-row"><input type="checkbox" /><span><b>递归应用到目录内全部文件</b><small>仅当目标是目录时生效（chmod -R）</small></span></label>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" type="button" data-close>取消</button>
+        <button class="btn primary" type="button" data-close id="permApply">应用 chmod 0755</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====== 弹窗：上传覆盖冲突 ====== -->
+  <div class="modal-backdrop" id="conflictModal">
+    <div class="modal sm">
+      <div class="modal-head">
+        <div class="icon-wrap warn"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5M12 3v12"/></svg></div>
+        <div><h3>目标文件已存在</h3><div class="sub">上传到 /var/www/app/</div></div>
+      </div>
+      <div class="modal-body">
+        <div class="file-cmp">
+          <div class="fc"><div class="t">远程 · 12-12 20:11</div><div class="n">app.jar</div><div class="m">48.2 MB · -rw-r--r-- · deploy:www-data</div></div>
+          <div class="arrow"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5l7 7-7 7"/></svg></div>
+          <div class="fc new"><div class="t">本地 · 刚刚</div><div class="n">app.jar</div><div class="m">48.2 MB · 新构建产物</div></div>
+        </div>
+        <div class="radio-cards" style="grid-template-columns:1fr">
+          <label class="radio-card active"><input type="radio" name="cf" checked /><span><b>覆盖</b><small>覆盖前自动在远端生成 app.jar.bak-20261219-183001（可在传输坞回滚）</small></span></label>
+          <label class="radio-card"><input type="radio" name="cf" /><span><b>跳过</b><small>保留远程文件</small></span></label>
+          <label class="radio-card"><input type="radio" name="cf" /><span><b>保留两者</b><small>上传为 app (1).jar</small></span></label>
+        </div>
+        <label class="check-row"><input type="checkbox" /><span><b>应用到本次上传的全部 3 个冲突</b></span></label>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" type="button" data-close>取消</button>
+        <button class="btn primary" type="button" data-close id="conflictContinue">继续上传</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-wrap" id="toastWrap"></div>
+
+  <script>
+(function () {
+  "use strict";
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const nowT = () => new Date().toTimeString().slice(0, 8);
+  const ICONS = {
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    server: '<rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 6.5h.01M6 17.5h.01"/>',
+    terminal: '<path d="m4 17 6-5-6-5"/><path d="M12 19h8"/>',
+    folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+    file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+    fileCode: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="m10 13-2 2 2 2M14 17l2-2-2-2"/>',
+    archive: '<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8"/><path d="M10 12h4"/>',
+    link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+    lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+    upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5M12 3v12"/>',
+    download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5M12 15V3"/>',
+    trash: '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+    pencil: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+    copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+    chevD: '<path d="m6 9 6 6 6-6"/>',
+    x: '<path d="M18 6 6 18M6 6l12 12"/>',
+    check: '<path d="M20 6 9 17l-5-5"/>',
+    alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/>',
+    search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+    key: '<path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/>',
+    route: '<circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/>',
+    cpu: '<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"/>',
+    activity: '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>',
+    sparkles: '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/>',
+    globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20"/>',
+    ban: '<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>',
+    info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
+  };
+  const icon = (n, cls = "ic", extra = "") => `<svg class="${cls}${extra ? " " + extra : ""}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${ICONS[n] || ""}</svg>`;
+  const ENV = { prod: "生产", stage: "预发", test: "测试", local: "本地" };
+  const fmtSize = (b) => { if (b == null) return ""; if (b < 1024) return b + " B"; if (b < 1048576) return (b / 1024).toFixed(1) + " KB"; if (b < 1073741824) return (b / 1048576).toFixed(1) + " MB"; return (b / 1073741824).toFixed(2) + " GB"; };
+
+  /* ───── 模拟数据 ───── */
+  const SERVERS = [
+    { id: "prod-web-01", name: "生产 web-01", host: "47.98.12.34", user: "root", env: "prod", state: "on", os: "Ubuntu 22.04.3 LTS", specs: "x86_64 · 4C 8G", ms: 38, since: "12:34", jump: false },
+    { id: "prod-db-01", name: "生产 db-01", host: "47.98.12.35", user: "deploy", env: "prod", state: "off", os: "Debian 12", specs: "x86_64 · 8C 32G", ms: 41, since: "—", jump: false },
+    { id: "stage-01", name: "预发 app-01", host: "10.8.0.11", user: "deploy", env: "stage", state: "on", os: "Ubuntu 22.04.3 LTS", specs: "x86_64 · 2C 4G", ms: 62, since: "03:02", jump: true },
+    { id: "dev-box", name: "开发机 dev-box", host: "dev.internal", user: "huangbh", env: "test", state: "err", os: "CentOS 7.9", specs: "x86_64 · 2C 4G", ms: 120, since: "—", jump: false },
+    { id: "local-lxc", name: "本地 LXC", host: "192.168.1.20", user: "root", env: "local", state: "off", os: "Alpine 3.19", specs: "aarch64 · 1C 1G", ms: 2, since: "—", jump: false },
+  ];
+  const FILES = [
+    { type: "dir", name: "logs", owner: "root:root", size: 4096, mtime: "12-18 14:02", count: "6 项" },
+    { type: "dir", name: "public", owner: "deploy:www-data", size: 4096, mtime: "12-09 11:40", count: "12 项" },
+    { type: "dir", name: "releases", owner: "deploy:www-data", size: 4096, mtime: "12-17 09:12", count: "4 项" },
+    { type: "file", name: "app.jar", owner: "deploy:www-data", size: 50543718, mtime: "12-12 20:11", kind: "archive" },
+    { type: "file", name: "deploy.sh", owner: "deploy:www-data", size: 3480, mtime: "12-15 10:00", kind: "code" },
+    { type: "file", name: "ecosystem.config.js", owner: "deploy:www-data", size: 1229, mtime: "12-15 10:00", kind: "code" },
+    { type: "file", name: "README.md", owner: "deploy:www-data", size: 921, mtime: "12-02 18:20" },
+    { type: "link", name: "current", owner: "root:root", size: 18, mtime: "12-10 16:45", target: "releases/v2.3.1" },
+    { type: "file", name: ".env", owner: "deploy:www-data", size: 2150, mtime: "12-19 18:30", kind: "secret", hidden: true },
+    { type: "file", name: ".env.example", owner: "deploy:www-data", size: 612, mtime: "12-01 09:00", hidden: true },
+  ];
+  const XFER = [
+    { id: "x1", dir: "up", name: "dist/", to: "/var/www/app/public/", total: 18454016, done: 10330000, speed: 2.4, state: "active", note: "23 / 41 个文件" },
+    { id: "x2", dir: "down", name: "app.log.2026-12-18.gz", to: "~/Downloads", total: 2202009, done: 2202009, state: "done", dur: "1.4s" },
+  ];
+  const HIST = [
+    { t: "18:31:02", src: "me", where: "shell-1", cmd: "tail -n 5 logs/app.log", code: 0, dur: "0.1s" },
+    { t: "18:29:40", src: "ai", tool: "exec_safe", cmd: "ps aux | grep node", code: 0, dur: "0.8s", approved: "auto" },
+    { t: "18:27:15", src: "ai", tool: "exec", cmd: "cat .env", code: null, dur: "—", blocked: true, blockReason: "敏感路径 .env · 工具层硬拒绝" },
+    { t: "18:20:11", src: "me", where: "shell-1", cmd: "df -h", code: 0, dur: "0.1s" },
+    { t: "18:12:48", src: "me", where: "shell-1", cmd: "systemctl status app", code: 3, dur: "0.1s" },
+  ];
+
+  const state = { server: "prod-web-01", hidden: true, q: "", sel: null, dock: "xfer", tab: "shell-1", hfilter: "all" };
+  const currentServer = () => SERVERS.find((s) => s.id === state.server);
+  const stateCls = (s) => (s.state === "on" ? "on" : s.state === "err" ? "err" : "off");
+  const stateTitle = (s) => (s.state === "on" ? "已连接" : s.state === "err" ? "连接失败" : "未连接");
+
+  /* ───── 渲染：导航轨 / 空态最近列表 ───── */
+  function renderServers() {
+    $("#srvList").innerHTML = SERVERS.map((s) => `
+      <div class="nav-item ${s.id === state.server ? "active" : ""}" data-srv="${s.id}" role="button" tabindex="0" title="${esc(s.user)}@${esc(s.host)} · ${stateTitle(s)}">
+        <span class="srv-dot ${s.env}"></span>
+        <span class="label">${esc(s.name)}</span>
+        ${s.jump ? `<span class="jump-ic" title="经跳板机 bastion-01">${icon("route", "ic-xs")}</span>` : ""}
+        <span class="env-tag ${s.env}">${ENV[s.env]}</span>
+        <span class="conn-state ${stateCls(s)}"></span>
+        <span class="nav-actions">
+          <button class="nav-mini-btn" data-act="edit" type="button" title="编辑">${icon("pencil", "ic-xs")}</button>
+          <button class="nav-mini-btn" data-act="dup" type="button" title="复制">${icon("copy", "ic-xs")}</button>
+          <button class="nav-mini-btn del" data-act="del" type="button" title="删除">${icon("trash", "ic-xs")}</button>
+        </span>
+      </div>`).join("");
+    $("#recentList").innerHTML = SERVERS.slice(0, 3).map((s) => `
+      <button class="recent-item" data-srv="${s.id}" type="button">
+        <span class="srv-dot ${s.env}"></span><span>${esc(s.name)}</span><span class="addr">${esc(s.user)}@${esc(s.host)} · ${ENV[s.env]}</span>
+      </button>`).join("");
+  }
+
+  function selectServer(id) {
+    const s = SERVERS.find((x) => x.id === id); if (!s) return;
+    state.server = id;
+    renderServers();
+    $("#srvName").textContent = s.name; $("#pickerLabel").textContent = s.name;
+    $("#srvAddr").textContent = `${s.user}@${s.host}:22`;
+    $("#srvEnv").textContent = ENV[s.env]; $("#srvEnv").className = `env-tag ${s.env}`;
+    $("#pickerDot").className = `srv-dot ${s.env}`;
+    $("#srvState").className = `conn-state ${stateCls(s)}`;
+    $("#srvFacts").innerHTML = `
+      <span class="fact-chip">${icon("globe", "ic-xs")}${esc(s.os)}</span>
+      <span class="fact-chip">${icon("cpu", "ic-xs")}${esc(s.specs)}</span>
+      <span class="fact-chip">${icon("activity", "ic-xs")}${s.state === "on" ? `${s.ms} ms · 已连接 ${s.since}` : stateTitle(s)}</span>`;
+    $("#mainCol").classList.toggle("is-prod", s.env === "prod");
+    $("#termOverlay").classList.toggle("show", s.state !== "on");
+    $("#termOverlayText").textContent = s.state === "err" ? "上次连接失败：认证被拒绝（publickey,password）" : "未连接 · 凭据仅在连接时解密使用";
+  }
+
+  /* ───── 渲染：远程文件列表 ───── */
+  function renderFiles() {
+    const q = state.q.trim().toLowerCase();
+    const list = FILES.filter((f) => (state.hidden || !f.hidden) && (!q || f.name.toLowerCase().includes(q)));
+    const byName = (a, b) => a.name.replace(/^\./, "").localeCompare(b.name.replace(/^\./, ""));
+    const dirs = list.filter((f) => f.type === "dir").sort(byName);
+    const rest = list.filter((f) => f.type !== "dir").sort(byName);
+    const row = (f) => {
+      const ic = f.type === "dir" ? icon("folder", "ic", "fi") : f.type === "link" ? icon("link", "ic", "fi link")
+        : f.kind === "code" ? icon("fileCode", "ic", "fi code") : f.kind === "archive" ? icon("archive", "ic", "fi archive")
+        : f.kind === "secret" ? icon("file", "ic", "fi secret") : icon("file", "ic", "fi");
+      return `<div class="file-row ${f.type} ${state.sel === f.name ? "selected" : ""}" data-name="${esc(f.name)}" data-type="${f.type}" title="${esc(f.owner)} · ${f.mtime}">
+        ${ic}
+        <span class="name"><span class="nm">${esc(f.name)}</span>${f.kind === "secret" ? `<span class="lock-ic" title="敏感文件：AI 工具不可读取">${icon("lock", "ic-xs")}</span>` : ""}${f.target ? `<span class="lk">→ ${esc(f.target)}</span>` : ""}</span>
+        <span class="size">${f.type === "dir" ? f.count : fmtSize(f.size)}</span>
+        <span class="mtime">${f.mtime}</span>
+        <span class="row-acts">
+          ${f.type !== "dir" ? `<button class="icon-btn" data-fact="download" type="button" title="下载">${icon("download", "ic-xs")}</button>` : ""}
+          <button class="icon-btn" data-fact="rename" type="button" title="重命名">${icon("pencil", "ic-xs")}</button>
+          <button class="icon-btn" data-fact="perm" type="button" title="修改权限">${icon("key", "ic-xs")}</button>
+          <button class="icon-btn danger" data-fact="delete" type="button" title="删除">${icon("trash", "ic-xs")}</button>
+        </span>
+      </div>`;
+    };
+    $("#fileList").innerHTML =
+      `<div class="file-sub"><span>文件夹</span><span>${dirs.length}</span></div>` + dirs.map(row).join("") +
+      `<div class="file-sub"><span>文件</span><span>${rest.length}</span></div>` + rest.map(row).join("");
+    const total = FILES.filter((f) => f.type !== "dir").reduce((a, f) => a + (f.size || 0), 0);
+    $("#fileSummary").textContent = `${list.length} 项 · ${fmtSize(total)}`;
+    $("#fileSel").textContent = state.sel ? `已选：${state.sel}` : "";
+    $("#btnHidden").classList.toggle("active", state.hidden);
+    $("#btnHidden").title = state.hidden ? "隐藏隐藏文件" : "显示隐藏文件";
+  }
+
+  /* ───── 渲染：传输坞 / 历史坞 ───── */
+  function renderXfer() {
+    const el = $("#dockXfer");
+    el.innerHTML = XFER.length ? XFER.map((x) => {
+      const pct = Math.min(100, Math.round((x.done / x.total) * 100));
+      const remain = x.state === "active" && x.speed ? `剩余 ${Math.max(0, ((x.total - x.done) / x.speed / 1048576)).toFixed(0)} s` : (x.dur || "");
+      return `<div class="xfer-row ${x.dir}" data-xid="${x.id}">
+        <span class="xd">${icon(x.dir === "up" ? "upload" : "download")}</span>
+        <div style="min-width:0"><div class="xf-name"><span>${esc(x.name)}</span>${icon("chevD", "ic-xs")}<span class="to">${esc(x.to)}</span></div>
+        <div class="xf-meta"><span>${fmtSize(x.done)} / ${fmtSize(x.total)}</span>${x.note ? `<span>${esc(x.note)}</span>` : ""}
+          ${x.state === "active" ? `<span class="sp">${(x.speed || 0).toFixed(1)} MB/s</span><span>${remain}</span>` : `<span class="sp">${x.state === "done" ? "✓ 已完成" : "已取消"} · ${x.dur || ""}</span>`}</div></div>
+        <div class="right"><div class="progress ${x.state === "done" ? "done" : ""}"><i style="width:${pct}%"></i></div><span class="pct">${pct}%</span>
+          <span class="xf-acts">${x.state === "active" ? `<button class="icon-btn" data-xact="cancel" type="button" title="取消">${icon("x", "ic-xs")}</button>` : `<button class="icon-btn" data-xact="clear" type="button" title="清除">${icon("trash", "ic-xs")}</button>`}</span></div>
+      </div>`;
+    }).join("") : `<div class="xfer-empty">暂无传输 · 把文件拖到左侧文件栏，或点击「上传」</div>`;
+    $("#xferCount").textContent = XFER.length;
+    $("#xferCount").classList.toggle("live", XFER.some((x) => x.state === "active"));
+    renderDockHead();
+  }
+
+  function addHist(h) { HIST.unshift(h); renderHist(); }
+
+  function renderHist() {
+    const list = HIST.filter((h) => state.hfilter === "all" || h.src === state.hfilter);
+    const srcTag = (h) => h.src === "me" ? `<span class="src-tag me ${h.blocked ? "blocked" : ""}">你 · ${esc(h.where)}${h.blocked ? " · 已拦截" : ""}</span>`
+      : `<span class="src-tag ai ${h.blocked ? "blocked" : ""}">AI · ${esc(h.tool)}${h.blocked ? " · 已拦截" : h.approved === true ? " ✓已审批" : h.approved === "auto" ? " · 自动放行" : ""}</span>`;
+    $("#dockHist").innerHTML = `
+      <div class="hist-tools">
+        <div class="filter-pills">${[["all", "全部"], ["me", "我的"], ["ai", "AI"]].map(([k, l]) => `<button class="pill ${state.hfilter === k ? "active" : ""}" data-hfilter="${k}" type="button">${l}</button>`).join("")}</div>
+        <div class="file-search">${icon("search", "ic-xs")}<input placeholder="搜索命令" /></div>
+        <span style="flex:1"></span>
+        <button class="btn-secondary-sm" type="button" id="histClear">${icon("trash", "ic-xs")}清空审计</button>
+      </div>
+      <table class="hist"><thead><tr><th style="width:66px">时间</th><th style="width:168px">来源</th><th>命令</th><th style="width:62px">退出</th><th style="width:50px">耗时</th><th style="width:136px"></th></tr></thead>
+      <tbody>${list.length ? list.map((h, i) => `<tr><td class="tm">${h.t}</td><td>${srcTag(h)}</td><td><code>${esc(h.cmd)}</code></td>
+        <td>${h.blocked ? `<span class="exit-n">blocked</span>` : `<span class="${h.code === 0 ? "exit-0" : "exit-n"}">${h.code}</span>`}</td><td class="dur">${h.dur}</td>
+        <td>${h.blocked ? `<span style="font-size:10.5px;color:var(--content-faint)">${esc(h.blockReason || "已拦截")}</span>` : `<button class="row-act" data-hact="fill" data-hi="${i}" type="button">回填到终端</button> <button class="row-act" data-hact="copy" data-hi="${i}" type="button">复制</button>`}</td></tr>`).join("")
+        : `<tr><td colspan="6" style="text-align:center;color:var(--content-faint);padding:30px 0">暂无记录</td></tr>`}</tbody></table>`;
+    $("#histCount").textContent = HIST.length;
+    $("#aiCount").textContent = HIST.filter((h) => h.src === "ai").length;
+  }
+
+  function renderDockHead() {
+    const d = state.dock;
+    $("#dockHead").innerHTML = d === "none" ? "" :
+      `<span style="font-size:11px;color:var(--content-faint);padding:0 8px 5px">${d === "xfer" ? `传输队列 · 并发 2 · 分块 64 KiB` : `命令历史 · 全量审计（含 AI 调用）`}</span><span class="spacer"></span>
+       <button class="dock-tab active" data-dockswap="1" type="button" title="切换 传输 / 历史">${icon("chevD", "ic-xs")}</button>
+       <button class="dock-tab" data-docktab="none" type="button" title="关闭坞">${icon("x", "ic-xs")}</button>`;
+  }
+
+  function setDock(d) { state.dock = d; document.documentElement.dataset.dock = d; $$("[data-docktab]").forEach((b) => b.classList.toggle("active", b.dataset.docktab === d && !b.closest("#dockHead"))); renderDockHead(); }
+  /* ───── 终端（设计稿为静态渲染，产品中为 xterm.js + ssh2 shell 通道） ───── */
+  const term = $("#term");
+  const PROMPT = `<span class="t-green">root@prod-web-01</span><span class="t-dim">:</span><span class="t-blue">/var/www/app</span><span class="t-dim">#</span> `;
+  const DIM = (s) => `<span class="t-dim">${s}</span>`;
+  const promptEl = document.createElement("div");
+  promptEl.className = "t-line";
+  let typed = "";
+  function renderPrompt() { promptEl.innerHTML = `${PROMPT}<span>${esc(typed)}</span><span class="cursor"></span>`; term.scrollTop = term.scrollHeight; }
+  function termLine(html) { const d = document.createElement("div"); d.className = "t-line"; d.innerHTML = html; term.insertBefore(d, promptEl); term.scrollTop = term.scrollHeight; return d; }
+  function aiBlock({ tool, cmd, reason, status, statusText, out }) {
+    const d = document.createElement("div"); d.className = "t-ai";
+    d.innerHTML = `<div class="ai-head"><span class="ai-badge">AI</span><span class="ai-tool">${esc(tool)}</span><span class="ai-cmd">${esc(cmd)}</span><span class="ai-status ${status}">${statusText}</span></div>${reason ? `<div class="ai-reason">理由：${esc(reason)}</div>` : ""}${out ? `<div class="ai-out">${out}</div>` : ""}`;
+    term.insertBefore(d, promptEl); term.scrollTop = term.scrollHeight; return d;
+  }
+  const setStatus = (b, cls, text) => { const el = b.querySelector(".ai-status"); el.className = `ai-status ${cls}`; el.textContent = text; };
+  const TERM_INIT = [
+    DIM("Last login: Fri Dec 19 18:21:07 2026 from 203.0.113.42"),
+    `${PROMPT}<span class="t-cyan">cd /var/www/app</span>`,
+    `${PROMPT}<span class="t-cyan">tail -n 5 logs/app.log</span>`,
+    `<span class="t-dim">[2026-12-19 18:29:58.412]</span> <span class="t-log-info">INFO </span> <span class="t-log-dim">[http-nio-8080] c.a.controller.OrderController</span>  - create order ok orderId=10293 (12ms)`,
+    `<span class="t-dim">[2026-12-19 18:30:01.110]</span> <span class="t-log-warn">WARN </span> <span class="t-log-dim">[scheduling-3] c.a.task.SyncTask</span>        - redis latency high: 412ms`,
+    `<span class="t-dim">[2026-12-19 18:30:04.003]</span> <span class="t-log-info">INFO </span> <span class="t-log-dim">[http-nio-8080] c.a.filter.AccessLog</span>       - GET /api/orders/10293 200 8ms`,
+    `<span class="t-dim">[2026-12-19 18:30:05.887]</span> <span class="t-log-err">ERROR</span> <span class="t-log-dim">[http-nio-8080] c.a.controller.PayController</span> - callback verify failed: sign mismatch txn=2026121918300501`,
+    `<span class="t-dim">[2026-12-19 18:30:06.221]</span> <span class="t-log-info">INFO </span> <span class="t-log-dim">[http-nio-8080] c.a.filter.AccessLog</span>       - POST /api/pay/callback 500 15ms`,
+  ];
+  function initTerm() {
+    term.appendChild(promptEl); renderPrompt();
+    TERM_INIT.forEach((l) => termLine(l));
+    aiBlock({ tool: "exec_safe", cmd: "ps aux | grep node", status: "ok", statusText: "只读白名单 · 自动放行 · exit 0 · 0.8s",
+      out: DIM("deploy   1123  0.3  2.1 1245120 86812 ?  Sl   Dec18  12:04 node /var/www/app/server.js") + "\n" + DIM("deploy   1198  0.1  1.2  812340 49216 ?  Sl   Dec18   3:11 node /var/www/app/worker.js") });
+  }
+
+  /* ───── 危险命令分析 ───── */
+  const RISKS = [
+    [/(^|\s)sudo(\s|$)/, "sudo 提权", "danger"],
+    [/\brm\s+-[a-zA-Z]*[rR]/, "递归删除 rm -r", "danger"],
+    [/\brm\s+-[a-zA-Z]*f/, "强制删除 rm -f", "warn"],
+    [/\brm\s+-\S+\s+(\/|\/\*|~|\*|\.)(\s|$)/, "目标为根 / 家目录 / 通配", "danger"],
+    [/\b(mkfs(\.\w+)?|dd\s+if=)/, "磁盘写入 / 格式化", "danger"],
+    [/\b(shutdown|reboot|poweroff|halt\b|init\s+[06])\b/, "关机 / 重启", "danger"],
+    [/\bsystemctl\s+(stop|disable|mask|restart)\b/, "停止 / 禁用 / 重启系统服务", "danger"],
+    [/\bchmod\b[^|;&]*-R/, "递归修改权限", "warn"],
+    [/\bchmod\b[^|;&]*777/, "权限过宽 777", "danger"],
+    [/>\s*\/dev\/(sd|nvme|vd|mmcblk)/, "直接写入块设备", "danger"],
+    [/\bgit\s+push\b[^|;&]*(--force(?!\-with\-lease)|\s-f\b)/, "强制推送", "warn"],
+    [/\b(userdel|usermod|passwd|chpasswd)\b/, "账户变更", "danger"],
+    [/\bcrontab\s+-r\b/, "删除计划任务", "danger"],
+    [/\b(iptables\s+-F|ufw\s+(disable|reset)|firewall-cmd\s+--panic-on)/, "防火墙变更", "danger"],
+    [/\b(truncate|shred)\b/, "数据销毁", "danger"],
+    [/:\(\)\s*\{/, "Fork 炸弹特征", "danger"],
+    [/\b(kill\s+-9|pkill|killall)\b/, "批量终止进程", "warn"],
+    [/\b(docker\s+(rm|rmi|system\s+prune)|kubectl\s+delete)\b/, "删除容器 / 资源", "danger"],
+  ];
+  const analyze = (cmd) => RISKS.filter(([re]) => re.test(cmd)).map(([, label, level]) => ({ label, level }));
+  const HARD_BLOCK = /\b(mkfs(\.\w+)?|dd\s+if=|shutdown|reboot|poweroff)\b|:\(\)\s*\{|>\s*\/dev\/(sd|nvme)/;
+  function highlight(cmd) {
+    const re = /(sudo|rm\s+-\S+|mkfs\.\w+|dd\s+if=\S+|shutdown|reboot|poweroff|systemctl\s+(?:stop|disable|mask|restart)\s+\S+|chmod\s+-R|chmod[^|;&]*777|git\s+push[^|;&]*--force|userdel|usermod|passwd|crontab\s+-r|iptables\s+-F|truncate|shred|docker\s+(?:rm|rmi)|kubectl\s+delete)/g;
+    return esc(cmd).replace(re, (m) => `<mark>${m}</mark>`);
+  }
+  const hostLabel = (s) => s.name.split(" ").pop();
+  let dangerCmd = "", dangerVerb = "";
+  function openDanger(cmd) {
+    const s = currentServer(); dangerCmd = cmd;
+    $("#dangerSub").textContent = `${s.name} · ${s.user}@${s.host} · 来自 ${state.tab} · ${ENV[s.env]}环境`;
+    $("#dangerCmd").innerHTML = `<span class="u">${esc(s.user)}@${esc(hostLabel(s))}</span>:<span class="p">/var/www/app</span># ${highlight(cmd)}`;
+    const risks = analyze(cmd);
+    $("#dangerRisks").innerHTML = (risks.length ? risks : [{ label: "非白名单命令", level: "warn" }]).map((r) => `<span class="risk-chip ${r.level}">${icon("alert", "ic-xs")}${esc(r.label)}</span>`).join("");
+    dangerVerb = cmd.trim().split(/\s+/)[0];
+    $("#dangerVerb").textContent = dangerVerb;
+    const inp = $("#dangerUnlock"); inp.value = ""; inp.placeholder = dangerVerb; $("#dangerConfirm").disabled = !HARD_BLOCK.test(cmd);
+    openModal("dangerModal"); setTimeout(() => inp.focus(), 60);
+  }
+  $("#dangerUnlock").addEventListener("input", (e) => { $("#dangerConfirm").disabled = e.target.value.trim() !== dangerVerb; });
+  $("#dangerConfirm").addEventListener("click", () => {
+    closeModal($("#dangerModal"));
+    const s = currentServer();
+    termLine(`${PROMPT}<span class="t-cyan">${esc(dangerCmd)}</span>`); typed = ""; renderPrompt();
+    if (HARD_BLOCK.test(dangerCmd)) {
+      termLine(`<span class="t-log-err">已阻止：该命令在 ${ENV[s.env]}环境被硬性禁止，请通过云控制台等带外渠道操作</span>`);
+      addHist({ t: nowT(), src: "me", where: state.tab, cmd: dangerCmd, code: null, dur: "—", blocked: true, blockReason: "生产红线硬性禁止 · 未执行" });
+      showToast("硬性禁止的命令已阻止（生产红线）", "err"); return;
+    }
+    addHist({ t: nowT(), src: "me", where: state.tab, cmd: dangerCmd, code: 0, dur: "0.4s" });
+    showToast(`已在 ${s.name} 执行（二次确认通过 · ${analyze(dangerCmd).length} 项风险提示）`, "ok");
+  });
+
+  /* ───── 演示：终端输入 / AI 执行 ───── */
+  function ensureConnected() {
+    const s = currentServer();
+    if (s.state !== "on") { s.state = "on"; s.since = "00:01"; selectServer(s.id); showToast(`已连接 ${s.name}（${s.ms} ms · ED25519 指纹已校验）`, "ok"); }
+  }
+  function typeIn(text, cb) { let i = 0; (function step() { if (i < text.length) { typed += text[i++]; renderPrompt(); setTimeout(step, 24 + Math.random() * 26); } else if (cb) cb(); })(); }
+  function demoDanger(cmd) { ensureConnected(); typeIn(cmd, () => setTimeout(() => openDanger(cmd), 380)); }
+  function demoAiSafe() {
+    ensureConnected();
+    const cmd = "ps aux | grep node";
+    const b = aiBlock({ tool: "exec_safe", cmd, status: "wait", statusText: "白名单校验通过 · 执行中…" });
+    setTimeout(() => { setStatus(b, "ok", "只读白名单 · 自动放行 · exit 0 · 0.8s"); b.insertAdjacentHTML("beforeend", `<div class="ai-out">${DIM("deploy   1123  0.3  2.1 1245120 86812 ?  Sl   Dec18  12:04 node /var/www/app/server.js")}</div>`); term.scrollTop = term.scrollHeight; }, 600);
+    setTimeout(() => { addHist({ t: nowT(), src: "ai", tool: "exec_safe", cmd, code: 0, dur: "0.8s", approved: "auto" }); showToast("AI 只读命令：命令头白名单 + 受控管道校验通过，免审批执行并记入审计", "ai"); }, 800);
+  }
+  function demoAiExec() {
+    ensureConnected();
+    const s = currentServer(); const cmd = "systemctl restart app"; const reason = "应用内存持续上涨（2.1G），需重启释放";
+    if (s.env === "prod") {
+      const b = aiBlock({ tool: "exec", cmd, reason, status: "wait", statusText: "档案策略校验…" });
+      setTimeout(() => { setStatus(b, "blocked", "已拦截 · 生产档案 AI 策略 = 仅只读白名单"); b.insertAdjacentHTML("beforeend", `<div class="ai-out">${DIM("模型收到指引：该服务器仅允许只读命令，请提示用户在终端手动执行或调整 AI 策略。")}</div>`); term.scrollTop = term.scrollHeight; }, 500);
+      setTimeout(() => { addHist({ t: nowT(), src: "ai", tool: "exec", cmd, code: null, dur: "—", blocked: true, blockReason: "档案策略 readonly · 未进入审批" }); showToast("生产档案默认只读：AI 写命令被拦截。切到「预发 app-01」再点一次可演示审批通过流程", "err"); }, 700);
+      return;
+    }
+    const b = aiBlock({ tool: "exec", cmd, reason, status: "wait", statusText: "等待宿主审批卡…" });
+    setTimeout(() => setStatus(b, "wait", "用户已批准 ✓ · 执行中…"), 1200);
+    setTimeout(() => { setStatus(b, "ok", "已审批 ✓ · exit 0 · 1.2s"); b.insertAdjacentHTML("beforeend", `<div class="ai-out">${DIM(`（已在 ${esc(s.user)}@${esc(s.host)} 执行 · 审计记录含会话 id 与审批信息）`)}</div>`); term.scrollTop = term.scrollHeight; }, 2400);
+    setTimeout(() => { addHist({ t: nowT(), src: "ai", tool: "exec", cmd, code: 0, dur: "1.2s", approved: true }); showToast("AI 写命令经宿主审批卡放行后执行，已镜像到终端与审计", "ai"); }, 2500);
+  }
+
+  /* ───── 演示：上传 / 拖放 ───── */
+  let uploadTimer = null;
+  function startUpload() {
+    setDock("xfer");
+    const x = { id: "x" + Date.now(), dir: "up", name: "app.jar", to: "/var/www/app/app.jar", total: 50543718, done: 0, speed: 0, state: "active" };
+    XFER.unshift(x); renderXfer();
+    const t0 = Date.now();
+    clearInterval(uploadTimer);
+    uploadTimer = setInterval(() => {
+      x.speed = 5.6 + Math.random() * 1.4; x.done = Math.min(x.total, x.done + x.speed * 1048576 * 0.25); renderXfer();
+      if (x.done >= x.total) {
+        clearInterval(uploadTimer); x.state = "done"; x.speed = 0; x.dur = ((Date.now() - t0) / 1000).toFixed(1) + "s"; renderXfer();
+        showToast("上传完成 app.jar → /var/www/app（48.2 MB，旧文件已备份为 .bak-20261219-183001）", "ok");
+      }
+    }, 250);
+  }
+  $("#conflictContinue").addEventListener("click", startUpload);
+  function demoDrop() {
+    const h = document.documentElement; h.classList.remove("files-hidden");
+    if (h.dataset.layout !== "wide") h.classList.add("files-open");
+    if (h.dataset.state === "empty") h.dataset.state = "connected";
+    $("#fileCol").classList.add("drop-open"); setTimeout(() => $("#fileCol").classList.remove("drop-open"), 2600);
+    showToast("拖放上传：文件夹递归展开（webkitGetAsEntry），远端自动 mkdir -p", "ok");
+  }
+
+  /* ───── 弹窗：权限 / 指纹 / 测试连接 ───── */
+  const permInputs = $$("#permTable input");
+  const symOf = (v) => [0, 1, 2].map((g) => ["r", "w", "x"].map((ch, i) => ((v >> (g * 3 + (2 - i))) & 1) ? ch : "-").join("")).join("");
+  function syncPerm(fromOct) {
+    let v = 0;
+    if (fromOct) { v = parseInt($("#permOct").value, 8) || 0; permInputs.forEach((c) => { c.checked = !!(v & Number(c.dataset.b)); }); }
+    else { permInputs.forEach((c) => { if (c.checked) v += Number(c.dataset.b); }); $("#permOct").value = "0" + v.toString(8).padStart(3, "0"); }
+    $("#permSym").textContent = "-" + symOf(v);
+    $("#permApply").textContent = `应用 chmod ${$("#permOct").value}`;
+  }
+  permInputs.forEach((c) => c.addEventListener("change", () => syncPerm(false)));
+  $("#permOct").addEventListener("input", () => syncPerm(true));
+  $("#permApply").addEventListener("click", () => showToast("已应用 chmod " + $("#permOct").value + " deploy.sh", "ok"));
+  $("#hkUnlock").addEventListener("input", (e) => { $("#btnTrustNew").disabled = e.target.value.trim() !== "47.98.12.34"; });
+  $("#btnTrustNew").addEventListener("click", () => showToast("已信任新指纹并更新指纹库", "ok"));
+  $("#btnTrustHost").addEventListener("click", () => showToast("已信任并写入指纹库（TOFU）", "ok"));
+  $("#btnTest").addEventListener("click", () => { const r = $("#testResult"); r.classList.remove("show"); setTimeout(() => { r.classList.add("show"); showToast("测试连接成功：22 ms · ED25519 已知主机", "ok"); }, 600); });
+
+  /* ───── 弹窗开关 / 全局事件委托 ───── */
+  const openModal = (id) => { $("#" + id).classList.add("open"); $("#mockbarPanel").classList.remove("open"); };
+  const closeModal = (el) => { const b = el.closest(".modal-backdrop"); if (b) b.classList.remove("open"); };
+  function showToast(msg, tone = "") {
+    const el = document.createElement("div"); el.className = "toast " + tone;
+    el.innerHTML = `${icon(tone === "err" ? "alert" : tone === "ai" ? "sparkles" : "check", "ic-sm")}<span>${esc(msg)}</span>`;
+    $("#toastWrap").appendChild(el);
+    setTimeout(() => { el.style.transition = "opacity .25s"; el.style.opacity = "0"; setTimeout(() => el.remove(), 260); }, 3800);
+  }
+  document.addEventListener("click", (e) => {
+    const t = e.target;
+    const open = t.closest("[data-open]"); if (open) { openModal(open.dataset.open); return; }
+    const close = t.closest("[data-close]"); if (close) { closeModal(close); return; }
+    const act = t.closest("[data-act]");
+    if (act) { e.stopPropagation(); const a = act.dataset.act; if (a === "edit") openModal("connModal"); else showToast(a === "dup" ? "复制服务器档案（不含凭据）" : "删除服务器需二次确认"); return; }
+    const swap = t.closest("[data-dockswap]"); if (swap) { setDock(state.dock === "xfer" ? "hist" : "xfer"); return; }
+    const dt = t.closest("[data-docktab]"); if (dt) { setDock(dt.dataset.docktab); return; }
+    const srv = t.closest("[data-srv]"); if (srv) { const h = document.documentElement; if (h.dataset.state === "empty") h.dataset.state = "connected"; selectServer(srv.dataset.srv); return; }
+    const hf = t.closest("[data-hfilter]"); if (hf) { state.hfilter = hf.dataset.hfilter; renderHist(); return; }
+    if (t.closest("#histClear")) { HIST.length = 0; renderHist(); showToast("审计记录已清空", "ok"); return; }
+    const tab = t.closest(".term-tab"); if (tab) { $$(".term-tab").forEach((x) => x.classList.toggle("active", x === tab)); state.tab = tab.dataset.tab; return; }
+    if (t.closest("#tabAi")) { state.hfilter = "ai"; setDock("hist"); return; }
+    if (t.closest("#btnFilesToggle")) { $("#mbFiles").click(); return; }
+    if (t.closest("#btnUpload")) { openModal("conflictModal"); return; }
+    if (t.closest("#btnHidden")) { state.hidden = !state.hidden; renderFiles(); return; }
+    if (t.closest("#btnUp")) { showToast("已返回上级目录（示意）"); return; }
+    const snip = t.closest(".snip-item"); if (snip) { ensureConnected(); typeIn(snip.textContent.trim(), () => {}); return; }
+    const seg = t.closest(".seg button"); if (seg) { seg.parentElement.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === seg)); return; }
+    const at = t.closest(".auth-tab"); if (at) { $$(".auth-tab").forEach((b) => b.classList.toggle("active", b === at)); $$(".auth-pane").forEach((p) => p.classList.toggle("active", p.dataset.pane === at.dataset.auth)); return; }
+    const rc = t.closest(".radio-card"); if (rc) { rc.parentElement.querySelectorAll(".radio-card").forEach((c) => c.classList.toggle("active", c === rc)); const inp = rc.querySelector("input"); if (inp) inp.checked = true; return; }
+    const fr = t.closest(".file-row");
+    if (fr) {
+      const fa = t.closest("[data-fact]"); const name = fr.dataset.name;
+      if (fa) {
+        e.stopPropagation();
+        if (fa.dataset.fact === "perm") { openModal("permModal"); syncPerm(true); }
+        else if (fa.dataset.fact === "delete") showToast(`删除 ${name}：需二次确认${fr.dataset.type === "dir" ? "（递归）" : ""}`, "err");
+        else if (fa.dataset.fact === "download") {
+          const x = { id: "x" + Date.now(), dir: "down", name, to: "~/Downloads", total: fr.dataset.type === "link" ? 18 : 50543718, done: 0, speed: 3.1, state: "active" };
+          XFER.unshift(x); renderXfer(); setDock("xfer");
+          setTimeout(() => { x.done = x.total; x.state = "done"; x.dur = "0.9s"; renderXfer(); showToast(`已下载 ${name}`, "ok"); }, 1400);
+        } else showToast(`重命名 ${name}（示意）`);
+        return;
+      }
+      state.sel = name; renderFiles(); return;
+    }
+    const xa = t.closest("[data-xact]");
+    if (xa) { const row = xa.closest(".xfer-row"); const i = XFER.findIndex((x) => x.id === row.dataset.xid); if (i >= 0) { if (xa.dataset.xact === "cancel") { XFER[i].state = "cancelled"; XFER[i].speed = 0; showToast("已取消传输（支持断点续传）", "err"); } else XFER.splice(i, 1); renderXfer(); } return; }
+    const ha = t.closest("[data-hact]");
+    if (ha) { const h = HIST.filter((x) => state.hfilter === "all" || x.src === state.hfilter)[Number(ha.dataset.hi)]; if (!h) return; if (ha.dataset.hact === "copy") showToast("已复制：" + h.cmd, "ok"); else { ensureConnected(); typeIn(h.cmd, () => {}); } return; }
+  });
+  $$(".modal-backdrop").forEach((b) => b.addEventListener("mousedown", (e) => { if (e.target === b) b.classList.remove("open"); }));
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") { const open = $$(".modal-backdrop.open").pop(); if (open) open.classList.remove("open"); } });
+  $("#fileSearch").addEventListener("input", (e) => { state.q = e.target.value; renderFiles(); });
+  $("#fileList").addEventListener("dblclick", (e) => { const r = e.target.closest(".file-row"); if (r && r.dataset.type === "dir") showToast(`进入 ${r.dataset.name}（示意 · 产品中刷新路径栏与列表）`); });
+
+  /* ───── 预览控制条 ───── */
+  $("#mockbarToggle").addEventListener("click", () => $("#mockbarPanel").classList.toggle("open"));
+  $("#mbTheme").addEventListener("click", () => { const h = document.documentElement; h.dataset.theme = h.dataset.theme === "dark" ? "light" : "dark"; });
+  $("#mbLayout").addEventListener("click", () => {
+    const h = document.documentElement; const order = ["wide", "medium", "narrow"];
+    const n = order[(order.indexOf(h.dataset.layout) + 1) % 3]; h.dataset.layout = n; h.classList.remove("files-open");
+    showToast("布局：" + { wide: "宽版 mainTab（≥1040px）", medium: "中版（700–1039px）· 文件栏按需滑出", narrow: "窄版 sidebar（<700px）· 文件栏为覆盖抽屉" }[n]);
+  });
+  $("#mbFiles").addEventListener("click", () => {
+    const h = document.documentElement;
+    if (h.dataset.layout === "wide") h.classList.toggle("files-hidden"); else h.classList.toggle("files-open");
+    showToast(h.dataset.layout === "wide" ? (h.classList.contains("files-hidden") ? "文件栏已隐藏" : "文件栏已显示") : (h.classList.contains("files-open") ? "文件栏抽屉已打开" : "文件栏抽屉已收起"));
+  });
+  $("#mbDock").addEventListener("click", () => setDock({ xfer: "hist", hist: "none", none: "xfer" }[state.dock]));
+  $("#mbState").addEventListener("click", () => { const h = document.documentElement; h.dataset.state = h.dataset.state === "connected" ? "empty" : "connected"; });
+  $("#mbDanger").addEventListener("click", () => demoDanger("rm -rf releases/old-*"));
+  $("#mbDangerRoot").addEventListener("click", () => demoDanger("sudo rm -rf /"));
+  $("#mbAiSafe").addEventListener("click", demoAiSafe);
+  $("#mbAiExec").addEventListener("click", demoAiExec);
+  $("#mbUpload").addEventListener("click", () => openModal("conflictModal"));
+  $("#mbDrop").addEventListener("click", demoDrop);
+
+  /* ───── 未连接遮罩（主工作区） ───── */
+  const overlay = document.createElement("div"); overlay.className = "term-overlay"; overlay.id = "termOverlay";
+  overlay.innerHTML = `<div class="card"><div class="t">${icon("server")}</div><div id="termOverlayText">未连接</div><button class="btn primary" id="btnConnectNow" type="button">连接</button></div>`;
+  $(".term-wrap").appendChild(overlay);
+  $("#btnConnectNow").addEventListener("click", () => { const s = currentServer(); s.state = "on"; s.since = "00:01"; selectServer(s.id); showToast(`已连接 ${s.name}（${s.ms} ms · ED25519 指纹已校验）`, "ok"); });
+
+  /* ───── 初始化 ───── */
+  renderServers(); selectServer("prod-web-01"); renderFiles(); renderXfer(); renderHist(); initTerm(); setDock("xfer"); syncPerm(true);
+})();
+  </script>
+
+</body>
+</html>

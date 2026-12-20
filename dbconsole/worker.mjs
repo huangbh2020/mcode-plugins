@@ -231,8 +231,10 @@ const SAFE_PRAGMAS = new Set([
 
 function stripSqlStringsAndComments(sql) {
   return String(sql || "")
+    .replace(/\$([A-Za-z_][A-Za-z0-9_]*)?\$[\s\S]*?\$\1\$/g, "''")
     .replace(/'(?:\\.|''|[^'\\])*'/g, "''")
     .replace(/"(?:\\.|""|[^"\\])*"/g, '""')
+    .replace(/`(?:``|[^`])*`/g, '""')
     .replace(/--[^\n]*/g, " ")
     .replace(/\/\*[\s\S]*?\*\//g, " ");
 }
@@ -249,7 +251,7 @@ function isReadOnlySql(sql) {
   if (!allowed.has(head)) {
     return {
       ok: false,
-      reason: `db_query 仅允许只读查询（SELECT/WITH/SHOW/EXPLAIN/DESCRIBE/PRAGMA），已拦截 ${head || "未知"} 语句。如需修改数据，请改用 db_propose_write 提议并等待人工确认。`,
+      reason: `db_query 仅允许只读查询（SELECT/WITH/SHOW/EXPLAIN/DESCRIBE/PRAGMA），已拦截 ${head || "未知"} 语句。创建表/视图/索引/序列/触发器请用 db_create_object，修改用 db_alter_object，删除对象用 db_drop_object；插入/更新/删除数据分别用 db_insert_rows / db_update_rows / db_delete_rows，其他写操作请用 db_propose_write；所有写操作均需人工确认。`,
     };
   }
   if (/\b(FOR\s+UPDATE|LOCK\s+IN\s+SHARE\s+MODE|INTO\s+OUTFILE|INTO\s+DUMPFILE)\b/i.test(stripped)) {
@@ -509,7 +511,7 @@ function buildCompactCatalogText(session, dbName, objs) {
     lines.push(`- [VIEW] ${v.name}${v.comment ? ` (${v.comment})` : ""}`);
   }
   lines.push("");
-  lines.push("Tip: call `db_describe_table` to inspect full columns/indexes before writing complex SQL, and `db_query` for readonly SELECT queries.");
+  lines.push("Tip: call `db_list_objects` / `db_describe_object` (or `db_describe_table`) to inspect schema objects before writing SQL, and `db_query` for readonly SELECT queries. Writes are proposed for human confirmation: `db_create_object` (CREATE TABLE/VIEW/INDEX/SEQUENCE/TRIGGER...), `db_alter_object`, `db_drop_object`, `db_insert_rows`, `db_update_rows`, `db_delete_rows`, or `db_propose_write` as generic fallback.");
   return lines.join("\n");
 }
 
@@ -1410,6 +1412,681 @@ async function estimateAffectedRows(session, sql, dbName) {
   }
 }
 
+/* ── AI structured write builders (create / insert / update / delete) ── */
+
+const AI_MAX_INSERT_ROWS = 200;
+
+function aiSqlVerb(sql) {
+  const clean = stripLeadingComments(String(sql || "")).trim().replace(/;+\s*$/, "");
+  if (!clean) return "";
+  return stripSqlStringsAndComments(clean).trim().match(/^([A-Za-z]+)/)?.[1]?.toUpperCase() || "";
+}
+
+function isCompoundTriggerStatement(strippedSql) {
+  const stripped = String(strippedSql || "").trim().replace(/;+\s*$/, "").trim();
+  if (!/^CREATE\s+(?:OR\s+REPLACE\s+)?(?:DEFINER\s*=\s*\S+\s+)?(?:TEMP(?:ORARY)?\s+)?TRIGGER\b/i.test(stripped)) return false;
+  // MySQL / SQLite trigger bodies may use BEGIN ... END with internal semicolons.
+  return /\bBEGIN\b/i.test(stripped) && /\bEND$/i.test(stripped);
+}
+
+function validateSingleWriteStatement(sql) {
+  const clean = stripLeadingComments(String(sql || "")).trim().replace(/;+\s*$/, "");
+  if (!clean) throw new Error("SQL 不能为空");
+  const stripped = stripSqlStringsAndComments(clean).trim();
+  const compoundTrigger = isCompoundTriggerStatement(stripped);
+  if (/;/.test(stripped) && !compoundTrigger) throw new Error("仅允许单条 SQL 语句（禁止多语句执行）");
+  const verb = stripped.match(/^([A-Za-z]+)/)?.[1]?.toUpperCase() || "";
+  return { sql: clean, verb };
+}
+
+function aiSqlStringLiteral(dbType, value) {
+  const s = String(value);
+  if (s.includes("\u0000")) throw new Error("字段值包含非法空字符 (NUL)");
+  if (dbType === "mysql") return "'" + s.replace(/\\/g, "\\\\").replace(/'/g, "''") + "'";
+  return "'" + s.replace(/'/g, "''") + "'";
+}
+
+function aiSqlLiteral(dbType, value) {
+  if (value === null || value === undefined) return "NULL";
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw new Error("数值必须是有限数字");
+    return String(value);
+  }
+  if (typeof value === "bigint") return String(value);
+  if (typeof value === "boolean") return dbType === "pg" ? (value ? "TRUE" : "FALSE") : value ? "1" : "0";
+  if (typeof value === "object") return aiSqlStringLiteral(dbType, JSON.stringify(value));
+  return aiSqlStringLiteral(dbType, value);
+}
+
+function aiPlainObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function aiRequireTableName(table) {
+  const name = String(table || "").trim();
+  if (!name) throw new Error("缺少 table 参数");
+  if (name.includes(".")) throw new Error("table 参数请填不带库/模式前缀的表名，库或模式名请通过 db 参数指定");
+  return name;
+}
+
+async function aiLoadTableColumns(session, dbName, table) {
+  const detail = await describeTable(session, dbName, table);
+  return new Set((detail.cols || []).map((c) => String(c.name)));
+}
+
+function aiAssertColumns(cols, names, label) {
+  const unknown = names.filter((n) => !cols.has(n));
+  if (unknown.length > 0) {
+    throw new Error(`${label}包含表中不存在的列：${unknown.join(", ")}。请先调用 db_describe_table 确认列名。`);
+  }
+}
+
+function aiBuildWhereClause(dbType, cols, where, whereSql) {
+  const hasWhere = where !== undefined && where !== null;
+  const hasWhereSql = whereSql !== undefined && whereSql !== null && String(whereSql).trim() !== "";
+  if (hasWhere && hasWhereSql) throw new Error("where 与 whereSql 不能同时提供，请只使用其中一种");
+  if (hasWhere) {
+    if (!aiPlainObject(where)) throw new Error("where 必须是 { 列名: 值 } 形式的对象");
+    const entries = Object.entries(where);
+    if (entries.length === 0) throw new Error("where 不能为空：为防止误改/误删全表，必须提供筛选条件");
+    aiAssertColumns(cols, entries.map(([k]) => k), "where 条件");
+    return entries
+      .map(([col, val]) => {
+        const ident = qIdent(dbType, col);
+        if (val === null || val === undefined) return `${ident} IS NULL`;
+        if (Array.isArray(val)) {
+          if (val.length === 0) throw new Error(`where.${col} 的 IN 列表不能为空`);
+          return `${ident} IN (${val.map((v) => aiSqlLiteral(dbType, v)).join(", ")})`;
+        }
+        return `${ident} = ${aiSqlLiteral(dbType, val)}`;
+      })
+      .join(" AND ");
+  }
+  if (hasWhereSql) {
+    const raw = String(whereSql).trim().replace(/;+\s*$/, "");
+    if (!raw) throw new Error("whereSql 不能为空");
+    const stripped = stripSqlStringsAndComments(raw);
+    if (stripped.includes(";")) throw new Error("whereSql 仅允许单个条件表达式，不能包含分号或多条语句");
+    if (/--|\/\*|\*\//.test(stripped)) throw new Error("whereSql 不允许包含 SQL 注释");
+    return raw;
+  }
+  throw new Error("必须提供 where（{ 列名: 值 }）或 whereSql 筛选条件：为防止误改/误删全表，update/delete 不允许无 WHERE 执行");
+}
+
+function aiValidateCreateSql(sql) {
+  const parsed = validateSingleWriteStatement(sql);
+  if (parsed.verb !== "CREATE") {
+    throw new Error(`db_create_object 仅接受 CREATE 语句（表/视图/索引等），已拦截 ${parsed.verb || "未知"} 语句。其他写操作用对应工具或 db_propose_write。`);
+  }
+  const body = stripSqlStringsAndComments(parsed.sql).trim().slice(0, 240);
+  const m = body.match(
+    /\b(MATERIALIZED\s+VIEW|TABLE|VIEW|INDEX|SCHEMA|DATABASE|TRIGGER|FUNCTION|PROCEDURE|SEQUENCE|TYPE|EXTENSION|DOMAIN|ROLE)\b/i
+  );
+  const objectType = m ? m[1].replace(/\s+/g, " ").toUpperCase() : "OBJECT";
+  return { sql: parsed.sql, objectType };
+}
+
+async function aiBuildInsertSql(session, dbName, table, rows) {
+  if (!Array.isArray(rows) || rows.length === 0) throw new Error("rows 必须是非空数组，每个元素为 { 列名: 值 } 对象");
+  if (rows.length > AI_MAX_INSERT_ROWS) throw new Error(`单次最多插入 ${AI_MAX_INSERT_ROWS} 行，请分批提议`);
+  const cols = await aiLoadTableColumns(session, dbName, table);
+  const first = rows[0];
+  if (!aiPlainObject(first)) throw new Error("rows[0] 必须是 { 列名: 值 } 对象");
+  const colOrder = Object.keys(first);
+  if (colOrder.length === 0) throw new Error("rows[0] 不能为空对象，至少提供一个列");
+  aiAssertColumns(cols, colOrder, "rows");
+  const keySig = [...colOrder].sort().join("\u0001");
+  rows.forEach((row, idx) => {
+    if (!aiPlainObject(row)) throw new Error(`rows[${idx}] 必须是 { 列名: 值 } 对象`);
+    if (Object.keys(row).sort().join("\u0001") !== keySig) {
+      throw new Error("所有插入行的列集合必须一致；请补齐缺失列（可填 null）或分批调用");
+    }
+  });
+  const colSql = colOrder.map((c) => qIdent(session.type, c)).join(", ");
+  const valuesSql = rows
+    .map((row) => "(" + colOrder.map((c) => aiSqlLiteral(session.type, row[c])).join(", ") + ")")
+    .join(", ");
+  return {
+    sql: `INSERT INTO ${qIdent(session.type, table)} (${colSql})\nVALUES ${valuesSql}`,
+    rowCount: rows.length,
+  };
+}
+
+async function aiBuildUpdateSql(session, dbName, table, setObj, where, whereSql) {
+  if (!aiPlainObject(setObj)) throw new Error("set 必须是 { 列名: 新值 } 形式的对象");
+  const entries = Object.entries(setObj);
+  if (entries.length === 0) throw new Error("set 不能为空，至少提供一个要更新的列");
+  const cols = await aiLoadTableColumns(session, dbName, table);
+  aiAssertColumns(cols, entries.map(([k]) => k), "set");
+  const whereFinal = aiBuildWhereClause(session.type, cols, where, whereSql);
+  const setClause = entries
+    .map(([col, val]) => `${qIdent(session.type, col)} = ${aiSqlLiteral(session.type, val)}`)
+    .join(", ");
+  return `UPDATE ${qIdent(session.type, table)}\nSET ${setClause}\nWHERE ${whereFinal}`;
+}
+
+async function aiBuildDeleteSql(session, dbName, table, where, whereSql) {
+  const cols = await aiLoadTableColumns(session, dbName, table);
+  const whereFinal = aiBuildWhereClause(session.type, cols, where, whereSql);
+  return `DELETE FROM ${qIdent(session.type, table)}\nWHERE ${whereFinal}`;
+}
+
+/* ── AI schema-object management (list / describe / drop / alter) ── */
+
+const AI_SCHEMA_OBJECT_TYPES = ["table", "view", "index", "sequence", "trigger"];
+
+function aiNormalizeObjectType(objectType, opts = {}) {
+  const t = String(objectType || "").trim().toLowerCase();
+  if (opts.allowAll && (!t || t === "all")) return "all";
+  if (!AI_SCHEMA_OBJECT_TYPES.includes(t)) {
+    throw new Error(`未知对象类型 "${objectType}"，仅支持：${AI_SCHEMA_OBJECT_TYPES.join(" / ")}${opts.allowAll ? " / all" : ""}`);
+  }
+  return t;
+}
+
+function aiRequireObjectName(name, label = "name") {
+  const s = String(name || "").trim();
+  if (!s) throw new Error(`缺少 ${label} 参数`);
+  if (s.includes(".")) throw new Error(`${label} 参数请填不带库/模式前缀的对象名，库或模式名请通过 db 参数指定`);
+  if (s.includes("\u0000")) throw new Error(`${label} 包含非法字符`);
+  return s;
+}
+
+function aiSequenceUnsupportedMessage(type) {
+  if (type === "mysql") return "MySQL 不支持独立的 SEQUENCE 对象（可使用 AUTO_INCREMENT）";
+  if (type === "sqlite") return "SQLite 不支持独立的 SEQUENCE 对象（可使用 INTEGER PRIMARY KEY AUTOINCREMENT）";
+  return "当前数据库不支持独立序列对象";
+}
+
+function aiParseTriggerTimingEvent(ddl) {
+  const m = String(ddl || "").match(
+    /\b(BEFORE|AFTER|INSTEAD\s+OF)\s+((?:INSERT|UPDATE|DELETE)(?:\s+OF\s+[\s\S]+?)?(?:\s+OR\s+(?:INSERT|UPDATE|DELETE))*)\s+ON\b/i
+  );
+  return m
+    ? { timing: m[1].replace(/\s+/g, " ").toUpperCase(), event: m[2].replace(/\s+/g, " ").toUpperCase() }
+    : { timing: "", event: "" };
+}
+
+async function aiListIndexes(session, dbName, tableFilter) {
+  const db = dbName || session.currentDb || "";
+  const tf = String(tableFilter || "").trim();
+  if (session.type === "sqlite") {
+    const rows = tf
+      ? session.client
+          .prepare(`SELECT name, tbl_name AS tableName, sql FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%' AND tbl_name = ? ORDER BY tbl_name, name`)
+          .all(tf)
+      : session.client
+          .prepare(`SELECT name, tbl_name AS tableName, sql FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%' ORDER BY tbl_name, name`)
+          .all();
+    return rows.map((r) => {
+      let columns = "";
+      try {
+        columns = session.client
+          .prepare(`PRAGMA index_info(${qIdent("sqlite", r.name)})`)
+          .all()
+          .map((c) => c.name)
+          .join(", ");
+      } catch {}
+      return {
+        name: r.name,
+        tableName: r.tableName,
+        columns,
+        unique: /^\s*CREATE\s+UNIQUE\b/i.test(r.sql || ""),
+        method: "BTREE",
+        primary: false,
+        ddl: r.sql || "",
+      };
+    });
+  }
+  if (session.type === "mysql") {
+    const params = tf ? [db, tf] : [db];
+    const [rows] = await session.client.query(
+      `SELECT INDEX_NAME AS name, TABLE_NAME AS tableName, MIN(NON_UNIQUE) AS non_unique, MIN(INDEX_TYPE) AS method,
+              GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX SEPARATOR ', ') AS columns
+       FROM information_schema.STATISTICS
+       WHERE TABLE_SCHEMA = ?${tf ? " AND TABLE_NAME = ?" : ""}
+       GROUP BY TABLE_NAME, INDEX_NAME
+       ORDER BY TABLE_NAME, INDEX_NAME`,
+      params
+    );
+    return rows.map((r) => {
+      const primary = String(r.name || "").toUpperCase() === "PRIMARY";
+      const unique = primary || Number(r.non_unique) === 0;
+      const columns = String(r.columns || "");
+      const colSql = columns
+        .split(", ")
+        .filter(Boolean)
+        .map((c) => qIdent("mysql", c))
+        .join(", ");
+      const ddl = primary
+        ? ""
+        : `CREATE ${unique ? "UNIQUE " : ""}INDEX ${qIdent("mysql", r.name)} ON ${qIdent("mysql", r.tableName)} (${colSql}) USING ${r.method || "BTREE"}`;
+      return { name: r.name, tableName: r.tableName, columns, unique, method: r.method || "BTREE", primary, ddl };
+    });
+  }
+  if (session.type === "pg") {
+    const params = tf ? [db, tf] : [db];
+    const res = await session.client.query(
+      `SELECT i.relname AS name, t.relname AS "tableName", ix.indisunique AS "unique", am.amname AS method,
+              pg_get_indexdef(i.oid) AS ddl
+       FROM pg_class i
+       JOIN pg_index ix ON ix.indexrelid = i.oid
+       JOIN pg_class t ON t.oid = ix.indrelid
+       JOIN pg_namespace n ON n.oid = i.relnamespace
+       JOIN pg_am am ON am.oid = i.relam
+       WHERE n.nspname = $1${tf ? " AND t.relname = $2" : ""}
+       ORDER BY t.relname, i.relname`,
+      params
+    );
+    return res.rows.map((r) => {
+      const m = String(r.ddl || "").match(/\sUSING\s+[A-Za-z0-9_]+\s+\((.+)\)\s*$/i);
+      return {
+        name: r.name,
+        tableName: r.tableName,
+        columns: m ? m[1] : "",
+        unique: Boolean(r.unique),
+        method: r.method || "btree",
+        primary: false,
+        ddl: r.ddl || "",
+      };
+    });
+  }
+  return [];
+}
+
+async function aiListSequences(session, dbName) {
+  if (session.type !== "pg") return [];
+  const schema = dbName || session.currentDb || "public";
+  const res = await session.client.query(
+    `SELECT c.relname AS name, format_type(s.seqtypid, NULL) AS data_type,
+            s.seqstart AS start_value, s.seqincrement AS increment_by,
+            s.seqmin AS min_value, s.seqmax AS max_value,
+            s.seqcycle AS cycle, s.seqcache AS cache_size
+     FROM pg_class c
+     JOIN pg_sequence s ON s.seqrelid = c.oid
+     JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = $1 AND c.relkind = 'S'
+     ORDER BY c.relname`,
+    [schema]
+  );
+  return res.rows.map((r) => ({
+    name: r.name,
+    dataType: r.data_type || "bigint",
+    startValue: String(r.start_value ?? ""),
+    incrementBy: String(r.increment_by ?? 1),
+    minValue: String(r.min_value ?? ""),
+    maxValue: String(r.max_value ?? ""),
+    cycle: Boolean(r.cycle),
+    cacheSize: String(r.cache_size ?? 1),
+    ddl:
+      `CREATE SEQUENCE ${qIdent("pg", r.name)} AS ${r.data_type || "bigint"}` +
+      ` INCREMENT BY ${r.increment_by ?? 1} MINVALUE ${r.min_value ?? ""} MAXVALUE ${r.max_value ?? ""}` +
+      ` START WITH ${r.start_value ?? ""} CACHE ${r.cache_size ?? 1}${r.cycle ? " CYCLE" : " NO CYCLE"};`,
+  }));
+}
+
+async function aiListTriggers(session, dbName, tableFilter) {
+  const db = dbName || session.currentDb || "";
+  const tf = String(tableFilter || "").trim();
+  if (session.type === "sqlite") {
+    const rows = tf
+      ? session.client
+          .prepare(`SELECT name, tbl_name AS tableName, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ? ORDER BY name`)
+          .all(tf)
+      : session.client
+          .prepare(`SELECT name, tbl_name AS tableName, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name`)
+          .all();
+    return rows.map((r) => {
+      const info = aiParseTriggerTimingEvent(r.sql || "");
+      return { name: r.name, tableName: r.tableName, timing: info.timing, event: info.event, ddl: r.sql || "" };
+    });
+  }
+  if (session.type === "mysql") {
+    const params = tf ? [db, tf] : [db];
+    const [rows] = await session.client.query(
+      `SELECT TRIGGER_NAME AS name, EVENT_OBJECT_TABLE AS tableName, ACTION_TIMING AS timing,
+              EVENT_MANIPULATION AS event, ACTION_STATEMENT AS body
+       FROM information_schema.TRIGGERS
+       WHERE TRIGGER_SCHEMA = ?${tf ? " AND EVENT_OBJECT_TABLE = ?" : ""}
+       ORDER BY TRIGGER_NAME`,
+      params
+    );
+    return rows.map((r) => ({
+      name: r.name,
+      tableName: r.tableName,
+      timing: r.timing || "",
+      event: r.event || "",
+      ddl:
+        `CREATE TRIGGER ${qIdent("mysql", r.name)} ${r.timing || ""} ${r.event || ""} ON ${qIdent("mysql", r.tableName)} FOR EACH ROW ${r.body || ""}`.trim(),
+    }));
+  }
+  if (session.type === "pg") {
+    const params = tf ? [db, tf] : [db];
+    const res = await session.client.query(
+      `SELECT t.tgname AS name, c.relname AS "tableName", pg_get_triggerdef(t.oid) AS ddl
+       FROM pg_trigger t
+       JOIN pg_class c ON c.oid = t.tgrelid
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = $1 AND NOT t.tgisinternal${tf ? " AND c.relname = $2" : ""}
+       ORDER BY c.relname, t.tgname`,
+      params
+    );
+    return res.rows.map((r) => {
+      const info = aiParseTriggerTimingEvent(r.ddl || "");
+      return { name: r.name, tableName: r.tableName, timing: info.timing, event: info.event, ddl: r.ddl || "" };
+    });
+  }
+  return [];
+}
+
+async function aiFetchSchemaObjects(session, dbName, objectType, opts = {}) {
+  const type = aiNormalizeObjectType(objectType, { allowAll: opts.allowAll });
+  if (type === "sequence" && session.type !== "pg") throw new Error(aiSequenceUnsupportedMessage(session.type));
+  const table = opts.table ? String(opts.table).trim() : "";
+  const types = type === "all" ? AI_SCHEMA_OBJECT_TYPES : [type];
+  let objectsList = null;
+  const getList = async () => {
+    if (!objectsList) objectsList = await listObjects(session, dbName || session.currentDb);
+    return objectsList;
+  };
+  const groups = {};
+  for (const t of types) {
+    if (t === "table" || t === "view") {
+      const objs = await getList();
+      const src = t === "table" ? objs.tables || [] : objs.views || [];
+      groups[t] = src
+        .filter((o) => !table || o.name === table)
+        .map((o) => ({
+          name: o.name,
+          tableName: null,
+          comment: o.comment || "",
+          rows: o.rows !== null && o.rows !== undefined ? Number(o.rows) : null,
+          columns: (o.cols || []).length,
+        }));
+    } else if (t === "index") {
+      groups.index = await aiListIndexes(session, dbName, table);
+    } else if (t === "sequence") {
+      groups.sequence = session.type === "pg" ? await aiListSequences(session, dbName) : [];
+    } else if (t === "trigger") {
+      groups.trigger = await aiListTriggers(session, dbName, table);
+    }
+  }
+  return groups;
+}
+
+function aiFormatObjectList(session, dbName, groups, keyword) {
+  const kw = String(keyword || "").trim().toLowerCase();
+  const hit = (o, extra) => !kw || `${o.name || ""} ${o.tableName || ""} ${extra || ""}`.toLowerCase().includes(kw);
+  const lines = [
+    `# Database objects · ${session.config?.name || session.config?.id || ""} / ${dbName || "default"}`,
+    `Dialect: ${session.version || dbTypeLabel(session.type)} · connId: "${session.config?.id || ""}"`,
+    "",
+  ];
+  if (groups.table) {
+    const items = groups.table.filter((o) => hit(o, o.comment));
+    lines.push(`Tables (${items.length}):`);
+    for (const o of items) {
+      const meta = [o.comment, o.rows !== null ? `≈${o.rows.toLocaleString()} rows` : "", `${o.columns} cols`].filter(Boolean).join(", ");
+      lines.push(`- ${o.name}${meta ? ` (${meta})` : ""}`);
+    }
+    lines.push("");
+  }
+  if (groups.view) {
+    const items = groups.view.filter((o) => hit(o, o.comment));
+    lines.push(`Views (${items.length}):`);
+    for (const o of items) {
+      const meta = [o.comment, `${o.columns} cols`].filter(Boolean).join(", ");
+      lines.push(`- ${o.name}${meta ? ` (${meta})` : ""}`);
+    }
+    lines.push("");
+  }
+  if (groups.index) {
+    const items = groups.index.filter((o) => hit(o, `${o.columns || ""} ${o.unique ? "unique" : ""}`));
+    lines.push(`Indexes (${items.length}):`);
+    for (const o of items) {
+      const tags = [o.unique ? "UNIQUE" : "", o.primary ? "PRIMARY" : ""].filter(Boolean).join(" ");
+      lines.push(`- ${o.name} ON ${o.tableName} (${o.columns || "?"})${tags ? ` [${tags}]` : ""}`);
+    }
+    lines.push("");
+  }
+  if (groups.sequence) {
+    if (session.type !== "pg") {
+      lines.push(`Sequences: not supported by ${dbTypeLabel(session.type)}`, "");
+    } else {
+      const items = groups.sequence.filter((o) => hit(o));
+      lines.push(`Sequences (${items.length}):`);
+      for (const o of items) {
+        lines.push(`- ${o.name} (${o.dataType}, start ${o.startValue}, increment ${o.incrementBy}${o.cycle ? ", CYCLE" : ""})`);
+      }
+      lines.push("");
+    }
+  }
+  if (groups.trigger) {
+    const items = groups.trigger.filter((o) => hit(o, o.ddl));
+    lines.push(`Triggers (${items.length}):`);
+    for (const o of items) {
+      const when = [o.timing, o.event].filter(Boolean).join(" ");
+      lines.push(`- ${o.name} ON ${o.tableName}${when ? ` [${when}]` : ""}`);
+    }
+    lines.push("");
+  }
+  lines.push("Tip: call `db_describe_object` for the full DDL of one object, `db_create_object` to create, `db_alter_object` to modify, and `db_drop_object` to drop (all writes require human confirmation).");
+  return lines.join("\n");
+}
+
+async function aiDescribeSchemaObject(session, dbName, objectType, name, tableHint) {
+  const db = dbName || session.currentDb;
+  const connLabel = `${session.config?.name || session.config?.id || ""} / ${db || "default"}`;
+  if (objectType === "table") {
+    const detail = await describeTable(session, db, name);
+    return buildTableDetailText(session, db, detail);
+  }
+  if (objectType === "view") {
+    const detail = await describeTable(session, db, name);
+    let ddl = detail.ddl || "";
+    try {
+      if (session.type === "sqlite") {
+        const row = session.client.prepare("SELECT sql FROM sqlite_master WHERE type = 'view' AND name = ?").get(name);
+        if (row?.sql) ddl = row.sql;
+      } else if (session.type === "mysql") {
+        const [rows] = await session.client.query(
+          `SHOW CREATE VIEW ${qIdent("mysql", db || session.currentDb)}.${qIdent("mysql", name)}`
+        );
+        const row = rows?.[0] || {};
+        ddl = row["Create View"] || ddl;
+      } else if (session.type === "pg") {
+        const res = await session.client.query(
+          `SELECT pg_get_viewdef(c.oid, true) AS def
+           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('v', 'm')`,
+          [db, name]
+        );
+        if (res.rows?.[0]) {
+          ddl = `CREATE OR REPLACE VIEW ${qIdent("pg", db)}.${qIdent("pg", name)} AS\n${res.rows[0].def}`;
+        }
+      }
+    } catch {}
+    const lines = [
+      `# View: ${connLabel} . ${name}`,
+      `Dialect: ${session.version || dbTypeLabel(session.type)} · Env: ${envBadgeFor(session.config || {}).text}`,
+    ];
+    if (detail.comment) lines.push(`Comment: ${detail.comment}`);
+    lines.push("", "## Columns");
+    for (const c of detail.cols || []) lines.push(`- ${c.name}: ${c.type}`);
+    if (ddl) lines.push("", "## DDL", "```sql", ddl, "```");
+    return lines.join("\n");
+  }
+  if (objectType === "index") {
+    const matches = (await aiListIndexes(session, dbName, tableHint)).filter((o) => o.name === name);
+    if (matches.length === 0) throw new Error(`找不到索引：${name}${tableHint ? `（表 ${tableHint}）` : ""}`);
+    if (matches.length > 1) {
+      throw new Error(`存在多个同名索引 ${name}，请提供 table 参数指定所属表：${matches.map((m) => m.tableName).join(", ")}`);
+    }
+    const ix = matches[0];
+    const lines = [
+      `# Index: ${connLabel} . ${ix.name}`,
+      `Table: ${ix.tableName} · ${ix.unique ? "UNIQUE" : "NON-UNIQUE"} · Method: ${ix.method}${ix.primary ? " · PRIMARY" : ""}`,
+      `Columns: ${ix.columns || "(see DDL)"}`,
+    ];
+    if (ix.ddl) lines.push("", "## DDL", "```sql", ix.ddl, "```");
+    return lines.join("\n");
+  }
+  if (objectType === "sequence") {
+    if (session.type !== "pg") throw new Error(aiSequenceUnsupportedMessage(session.type));
+    const seq = (await aiListSequences(session, dbName)).find((s) => s.name === name);
+    if (!seq) throw new Error(`找不到序列：${name}`);
+    return [
+      `# Sequence: ${connLabel} . ${seq.name}`,
+      `Type: ${seq.dataType} · Start: ${seq.startValue} · Increment: ${seq.incrementBy} · Min: ${seq.minValue} · Max: ${seq.maxValue} · Cache: ${seq.cacheSize} · Cycle: ${seq.cycle ? "YES" : "NO"}`,
+      "",
+      "## DDL",
+      "```sql",
+      seq.ddl,
+      "```",
+    ].join("\n");
+  }
+  if (objectType === "trigger") {
+    const matches = (await aiListTriggers(session, dbName, tableHint)).filter((o) => o.name === name);
+    if (matches.length === 0) throw new Error(`找不到触发器：${name}${tableHint ? `（表 ${tableHint}）` : ""}`);
+    if (matches.length > 1) {
+      throw new Error(`存在多个同名触发器 ${name}，请提供 table 参数指定所属表：${matches.map((m) => m.tableName).join(", ")}`);
+    }
+    const trg = matches[0];
+    const when = [trg.timing, trg.event].filter(Boolean).join(" ");
+    return [
+      `# Trigger: ${connLabel} . ${trg.name}`,
+      `Table: ${trg.tableName}${when ? ` · ${when}` : ""}`,
+      "",
+      "## DDL",
+      "```sql",
+      trg.ddl || "(definition unavailable)",
+      "```",
+    ].join("\n");
+  }
+  throw new Error(`不支持的对象类型：${objectType}`);
+}
+
+function aiBuildDropSql(session, objectType, name, opts = {}) {
+  const type = session.type;
+  const ifExists = Boolean(opts.ifExists);
+  const cascade = Boolean(opts.cascade);
+  const ident = qIdent(type, name);
+  const ie = ifExists ? "IF EXISTS " : "";
+  const cascadeSql = cascade ? " CASCADE" : "";
+  if (cascade && type === "sqlite") throw new Error("SQLite 不支持 DROP ... CASCADE / RESTRICT 子句");
+  if (objectType === "table") return `DROP TABLE ${ie}${ident}${cascadeSql}`;
+  if (objectType === "view") return `DROP VIEW ${ie}${ident}${cascadeSql}`;
+  if (objectType === "index") {
+    if (type === "mysql") {
+      const tbl = aiRequireTableName(opts.tableName);
+      if (opts.primary) {
+        if (ifExists) throw new Error("MySQL 的 DROP PRIMARY KEY 不支持 IF EXISTS，请设置 ifExists=false");
+        return `ALTER TABLE ${qIdent(type, tbl)} DROP PRIMARY KEY`;
+      }
+      if (cascade) throw new Error("MySQL 的 DROP INDEX 不支持 CASCADE");
+      if (ifExists) throw new Error("MySQL 的 DROP INDEX 不支持 IF EXISTS；请先用 db_list_objects 确认索引存在，再以 ifExists=false 删除。");
+      return `DROP INDEX ${qIdent(type, name)} ON ${qIdent(type, tbl)}`;
+    }
+    if (cascade) throw new Error(`${dbTypeLabel(type)} 的 DROP INDEX 不支持 CASCADE`);
+    return `DROP INDEX ${ie}${ident}`;
+  }
+  if (objectType === "sequence") {
+    if (type !== "pg") throw new Error(aiSequenceUnsupportedMessage(type));
+    return `DROP SEQUENCE ${ie}${ident}${cascadeSql}`;
+  }
+  if (objectType === "trigger") {
+    if (type === "pg") {
+      const tbl = aiRequireTableName(opts.tableName);
+      return `DROP TRIGGER ${ie}${ident} ON ${qIdent(type, tbl)}${cascadeSql}`;
+    }
+    if (cascade) throw new Error(`${dbTypeLabel(type)} 的 DROP TRIGGER 不支持 CASCADE`);
+    return `DROP TRIGGER ${ie}${ident}`;
+  }
+  throw new Error(`不支持删除的对象类型：${objectType}`);
+}
+
+function aiValidateAlterSql(session, objectType, sql) {
+  const parsed = validateSingleWriteStatement(sql);
+  const upper = stripSqlStringsAndComments(parsed.sql).toUpperCase().trim();
+  const fail = (expected) => {
+    throw new Error(`db_alter_object(${objectType}) 仅接受 ${expected} 语句，已拦截：${parsed.verb || "未知"} 语句`);
+  };
+  if (objectType === "table") {
+    if (!/^ALTER\s+TABLE\b/.test(upper)) fail("ALTER TABLE");
+  } else if (objectType === "view") {
+    if (session.type === "sqlite") {
+      throw new Error("SQLite 不支持 ALTER VIEW / CREATE OR REPLACE VIEW；修改视图请先调用 db_drop_object 再调用 db_create_object。");
+    }
+    const ok = /^ALTER\s+(?!TABLE\b)[\s\S]*\bVIEW\b/.test(upper) || /^CREATE\s+OR\s+REPLACE\b[\s\S]*\bVIEW\b/.test(upper);
+    if (!ok) fail("ALTER VIEW 或 CREATE OR REPLACE VIEW");
+  } else if (objectType === "sequence") {
+    if (session.type !== "pg") throw new Error(aiSequenceUnsupportedMessage(session.type));
+    if (!/^ALTER\s+SEQUENCE\b/.test(upper)) fail("ALTER SEQUENCE");
+  } else if (objectType === "index") {
+    if (session.type === "sqlite") {
+      throw new Error("SQLite 不支持 ALTER INDEX；修改索引请先调用 db_drop_object 再调用 db_create_object。");
+    }
+    if (session.type === "mysql") {
+      const ok = /^ALTER\s+TABLE\b[\s\S]*\b(INDEX|KEY)\b/.test(upper);
+      if (!ok) fail("ALTER TABLE ... ADD/DROP/RENAME INDEX 或 KEY");
+    } else if (session.type === "pg") {
+      if (!/^ALTER\s+INDEX\b/.test(upper)) fail("ALTER INDEX（重建索引请先 db_drop_object 再 db_create_object）");
+    }
+  } else if (objectType === "trigger") {
+    if (session.type === "mysql" || session.type === "sqlite") {
+      throw new Error(`${dbTypeLabel(session.type)} 不支持 ALTER TRIGGER / CREATE OR REPLACE TRIGGER；修改触发器请先调用 db_drop_object 再调用 db_create_object。`);
+    }
+    const ok = /^ALTER\s+TRIGGER\b/.test(upper) || /^CREATE\s+OR\s+REPLACE\s+TRIGGER\b/.test(upper);
+    if (!ok) fail("ALTER TRIGGER 或 CREATE OR REPLACE TRIGGER");
+  }
+  const isReplace = /^CREATE\s+OR\s+REPLACE\b/.test(upper);
+  const label = isReplace
+    ? `CREATE OR REPLACE ${objectType.toUpperCase()}`
+    : objectType === "index" && session.type === "mysql"
+      ? "ALTER INDEX (ALTER TABLE)"
+      : `ALTER ${objectType.toUpperCase()}`;
+  return { sql: parsed.sql, label };
+}
+
+async function proposeAiSql(bridge, session, dbName, sql, opts = {}) {
+  let estCount = opts.estimatedRows;
+  if (estCount === undefined) {
+    const est = await estimateAffectedRows(session, sql, dbName);
+    estCount = est.count;
+  }
+  const proposal = {
+    connId: session.config.id,
+    connName: session.config.name || session.config.id,
+    db: dbName,
+    sql,
+    reason: String(opts.reason || "").trim(),
+    estimatedRows: estCount,
+    operation: opts.kind || "",
+  };
+  // Park the proposal before revealing: moving the panel into a main tab remounts its
+  // webview, so the emit below may only reach the frame that is being torn down.
+  pendingProposeWrite = proposal;
+  await bridge.panels.reveal("dbconsole", { placement: "mainTab" });
+  bridge.panels.emit("ai.proposeWrite", proposal);
+  return proposal;
+}
+
+function aiProposalAck(proposal) {
+  const op = proposal.operation ? `${proposal.operation} ` : "";
+  const est = proposal.estimatedRows !== null && proposal.estimatedRows !== undefined
+    ? `预计影响 ${Number(proposal.estimatedRows).toLocaleString()} 行。`
+    : "";
+  const verb = aiSqlVerb(proposal.sql) || "EXECUTE";
+  return {
+    content:
+      `已生成 ${op}SQL 并推送至数据库工作台等待用户人工确认（尚未执行，AI 无权直接落库）。${est}` +
+      `用户需在确认弹窗中手动输入操作动词（${verb}）解锁并点击执行后才会真正生效。\n` +
+      "```sql\n" +
+      proposal.sql +
+      "\n```",
+  };
+}
+
 /* ── Export helpers (CSV with UTF-8 BOM / JSON) ── */
 
 function formatCsv(columns, rows) {
@@ -1790,14 +2467,40 @@ export async function activate(bridge) {
           return {
             contextText: buildTableDetailText(session, dbName, detail),
             summary: `${session.config.name || parsed.connId}/${dbName}.${parsed.table}`,
-            suggestedTools: ["db_list_connections", "db_describe_table", "db_query", "db_propose_write"],
+            suggestedTools: [
+              "db_list_connections",
+              "db_list_objects",
+              "db_describe_table",
+              "db_describe_object",
+              "db_query",
+              "db_create_object",
+              "db_alter_object",
+              "db_drop_object",
+              "db_insert_rows",
+              "db_update_rows",
+              "db_delete_rows",
+              "db_propose_write",
+            ],
           };
         }
         const objs = await getCachedObjects(session, dbName);
         return {
           contextText: buildCompactCatalogText(session, dbName, objs),
           summary: `${session.config.name || parsed.connId}/${dbName} (${(objs.tables || []).length} tables)`,
-          suggestedTools: ["db_list_connections", "db_list_tables", "db_describe_table", "db_query"],
+          suggestedTools: [
+            "db_list_connections",
+            "db_list_tables",
+            "db_list_objects",
+            "db_describe_table",
+            "db_describe_object",
+            "db_query",
+            "db_create_object",
+            "db_alter_object",
+            "db_drop_object",
+            "db_insert_rows",
+            "db_update_rows",
+            "db_delete_rows",
+          ],
         };
       },
     });
@@ -1978,9 +2681,359 @@ export async function activate(bridge) {
 
     bridge.tools.register(
       {
+        name: "db_list_objects",
+        description:
+          "List database objects, optionally filtered by type and table. Supports table / view / index / sequence / trigger (or all). Readonly metadata call. Note: sequences exist only in PostgreSQL; MySQL uses AUTO_INCREMENT and SQLite uses AUTOINCREMENT. Use db_describe_object for full DDL of one object.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            connId: { type: "string", description: "Saved connection id" },
+            db: { type: "string", description: "Optional database/schema name" },
+            objectType: {
+              type: "string",
+              enum: ["all", "table", "view", "index", "sequence", "trigger"],
+              description: "Object type filter (default: all)",
+            },
+            table: { type: "string", description: "Optional table name filter (for indexes/triggers: objects attached to that table)" },
+            keyword: { type: "string", description: "Optional case-insensitive keyword matched against object name/table/comment" },
+          },
+          required: ["connId"],
+        },
+        riskLevel: "readonly",
+        activation: "on-mention",
+      },
+      async (args) => {
+        try {
+          const objectType = args.objectType ? String(args.objectType) : "all";
+          const session = await ensureSessionForAi(bridge, String(args.connId || ""), args.db ? String(args.db) : undefined);
+          const dbName = args.db ? String(args.db) : session.currentDb;
+          const groups = await aiFetchSchemaObjects(session, dbName, objectType, {
+            allowAll: true,
+            table: args.table ? String(args.table) : "",
+          });
+          return { content: aiFormatObjectList(session, dbName, groups, args.keyword) };
+        } catch (err) {
+          return { content: normalizeError(err), isError: true };
+        }
+      },
+    );
+
+    bridge.tools.register(
+      {
+        name: "db_describe_object",
+        description:
+          "Inspect one database object and return its definition/DDL: table or view (columns, indexes, DDL), index (table, columns, uniqueness, DDL), sequence (options + DDL; PostgreSQL only), or trigger (table, timing/event, DDL). Readonly metadata call.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            connId: { type: "string", description: "Saved connection id" },
+            db: { type: "string", description: "Optional database/schema name" },
+            objectType: { type: "string", enum: ["table", "view", "index", "sequence", "trigger"], description: "Object type" },
+            name: { type: "string", description: "Object name (without database/schema prefix)" },
+            table: { type: "string", description: "Optional owning table name (disambiguates same-named indexes/triggers across tables)" },
+          },
+          required: ["connId", "objectType", "name"],
+        },
+        riskLevel: "readonly",
+        activation: "on-mention",
+      },
+      async (args) => {
+        try {
+          const objectType = aiNormalizeObjectType(args.objectType);
+          const name = aiRequireObjectName(args.name);
+          const tableHint = args.table ? aiRequireTableName(args.table) : "";
+          const session = await ensureSessionForAi(bridge, String(args.connId || ""), args.db ? String(args.db) : undefined);
+          const dbName = args.db ? String(args.db) : session.currentDb;
+          const content = await aiDescribeSchemaObject(session, dbName, objectType, name, tableHint);
+          return { content };
+        } catch (err) {
+          return { content: normalizeError(err), isError: true };
+        }
+      },
+    );
+
+    bridge.tools.register(
+      {
+        name: "db_create_object",
+        description:
+          "Propose a DDL CREATE statement (CREATE TABLE / VIEW / INDEX / SCHEMA / DATABASE / TRIGGER / FUNCTION / SEQUENCE etc.) for HUMAN confirmation. This tool NEVER executes SQL directly — it opens the DB Console panel with the dangerous-operation confirmation modal (manual verb unlock). Inspect existing objects with db_list_objects / db_describe_object first. For modifying or dropping existing objects use db_alter_object / db_drop_object; db_propose_write is the generic fallback.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            connId: { type: "string", description: "Saved connection id" },
+            db: { type: "string", description: "Optional database/schema name" },
+            sql: {
+              type: "string",
+              description: "Single dialect-correct CREATE statement, e.g. CREATE TABLE ... / CREATE VIEW ... / CREATE INDEX ...",
+            },
+            reason: { type: "string", description: "Brief explanation shown to the user before confirming" },
+          },
+          required: ["connId", "sql"],
+        },
+        riskLevel: "write",
+        activation: "on-mention",
+      },
+      async (args) => {
+        try {
+          const { sql, objectType } = aiValidateCreateSql(args.sql);
+          const session = await ensureSessionForAi(bridge, String(args.connId || ""), args.db ? String(args.db) : undefined);
+          if (objectType === "SEQUENCE" && session.type !== "pg") throw new Error(aiSequenceUnsupportedMessage(session.type));
+          const dbName = args.db ? String(args.db) : session.currentDb;
+          const proposal = await proposeAiSql(bridge, session, dbName, sql, {
+            reason: args.reason,
+            kind: `CREATE ${objectType}`,
+            estimatedRows: null,
+          });
+          return aiProposalAck(proposal);
+        } catch (err) {
+          return { content: normalizeError(err), isError: true };
+        }
+      },
+    );
+
+    bridge.tools.register(
+      {
+        name: "db_insert_rows",
+        description:
+          "Propose inserting rows into a table (INSERT). Pass structured rows ({ column: value }) instead of raw SQL; the worker validates columns against the live table schema and builds the INSERT statement. This tool NEVER executes directly — it opens the DB Console panel with the confirmation modal (manual verb unlock). Inspect columns with db_describe_table first; omit auto-increment columns or pass null only if the column allows it.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            connId: { type: "string", description: "Saved connection id" },
+            db: { type: "string", description: "Optional database/schema name" },
+            table: { type: "string", description: "Target table name (without database/schema prefix; use db for that)" },
+            rows: {
+              type: "array",
+              description: "Non-empty array (max 200) of objects mapping column name to value. All rows must share the same column set.",
+              items: { type: "object", additionalProperties: true },
+            },
+            reason: { type: "string", description: "Brief explanation shown to the user before confirming" },
+          },
+          required: ["connId", "table", "rows"],
+        },
+        riskLevel: "write",
+        activation: "on-mention",
+      },
+      async (args) => {
+        try {
+          const table = aiRequireTableName(args.table);
+          const session = await ensureSessionForAi(bridge, String(args.connId || ""), args.db ? String(args.db) : undefined);
+          const dbName = args.db ? String(args.db) : session.currentDb;
+          const built = await aiBuildInsertSql(session, dbName, table, args.rows);
+          const proposal = await proposeAiSql(bridge, session, dbName, built.sql, {
+            reason: args.reason,
+            kind: "INSERT",
+            estimatedRows: built.rowCount,
+          });
+          return aiProposalAck(proposal);
+        } catch (err) {
+          return { content: normalizeError(err), isError: true };
+        }
+      },
+    );
+
+    bridge.tools.register(
+      {
+        name: "db_update_rows",
+        description:
+          "Propose updating rows in a table (UPDATE). Pass structured set ({ column: newValue }) plus a mandatory filter (where object or whereSql); the worker validates columns and builds the UPDATE statement. Full-table updates without WHERE are rejected. This tool NEVER executes directly — it opens the DB Console panel with the confirmation modal (manual verb unlock, estimated affected rows).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            connId: { type: "string", description: "Saved connection id" },
+            db: { type: "string", description: "Optional database/schema name" },
+            table: { type: "string", description: "Target table name (without database/schema prefix)" },
+            set: { type: "object", additionalProperties: true, description: "Columns to update, as { column: newValue }" },
+            where: {
+              type: "object",
+              additionalProperties: true,
+              description: "Equality filter as { column: value }; null means IS NULL, arrays mean IN (...). Required unless whereSql is given.",
+            },
+            whereSql: { type: "string", description: "Raw SQL WHERE expression for complex filters (no semicolons/comments). Required unless where is given." },
+            reason: { type: "string", description: "Brief explanation shown to the user before confirming" },
+          },
+          required: ["connId", "table", "set"],
+        },
+        riskLevel: "write",
+        activation: "on-mention",
+      },
+      async (args) => {
+        try {
+          const table = aiRequireTableName(args.table);
+          const session = await ensureSessionForAi(bridge, String(args.connId || ""), args.db ? String(args.db) : undefined);
+          const dbName = args.db ? String(args.db) : session.currentDb;
+          const sql = await aiBuildUpdateSql(session, dbName, table, args.set, args.where, args.whereSql);
+          const proposal = await proposeAiSql(bridge, session, dbName, sql, {
+            reason: args.reason,
+            kind: "UPDATE",
+          });
+          return aiProposalAck(proposal);
+        } catch (err) {
+          return { content: normalizeError(err), isError: true };
+        }
+      },
+    );
+
+    bridge.tools.register(
+      {
+        name: "db_delete_rows",
+        description:
+          "Propose deleting rows from a table (DELETE). A mandatory filter (where object or whereSql) is required; full-table deletes without WHERE are rejected. This tool NEVER executes directly — it opens the DB Console panel with the confirmation modal (manual verb unlock, estimated affected rows). Prefer filtering by primary key.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            connId: { type: "string", description: "Saved connection id" },
+            db: { type: "string", description: "Optional database/schema name" },
+            table: { type: "string", description: "Target table name (without database/schema prefix)" },
+            where: {
+              type: "object",
+              additionalProperties: true,
+              description: "Equality filter as { column: value }; null means IS NULL, arrays mean IN (...). Required unless whereSql is given.",
+            },
+            whereSql: { type: "string", description: "Raw SQL WHERE expression for complex filters (no semicolons/comments). Required unless where is given." },
+            reason: { type: "string", description: "Brief explanation shown to the user before confirming" },
+          },
+          required: ["connId", "table"],
+        },
+        riskLevel: "write",
+        activation: "on-mention",
+      },
+      async (args) => {
+        try {
+          const table = aiRequireTableName(args.table);
+          const session = await ensureSessionForAi(bridge, String(args.connId || ""), args.db ? String(args.db) : undefined);
+          const dbName = args.db ? String(args.db) : session.currentDb;
+          const sql = await aiBuildDeleteSql(session, dbName, table, args.where, args.whereSql);
+          const proposal = await proposeAiSql(bridge, session, dbName, sql, {
+            reason: args.reason,
+            kind: "DELETE",
+          });
+          return aiProposalAck(proposal);
+        } catch (err) {
+          return { content: normalizeError(err), isError: true };
+        }
+      },
+    );
+
+    bridge.tools.register(
+      {
+        name: "db_alter_object",
+        description:
+          "Propose modifying an existing schema object (ALTER / CREATE OR REPLACE) for HUMAN confirmation. objectType=table → ALTER TABLE ...; view → ALTER VIEW or CREATE OR REPLACE VIEW (not supported by SQLite); sequence → ALTER SEQUENCE (PostgreSQL only); index → ALTER INDEX (PostgreSQL) or ALTER TABLE ... ADD/DROP/RENAME INDEX/KEY (MySQL) — SQLite indexes must be dropped and recreated; trigger → ALTER TRIGGER or CREATE OR REPLACE TRIGGER (PostgreSQL only; MySQL/SQLite triggers must be dropped and recreated via db_drop_object + db_create_object). This tool NEVER executes directly — it opens the DB Console panel with the confirmation modal (manual verb unlock).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            connId: { type: "string", description: "Saved connection id" },
+            db: { type: "string", description: "Optional database/schema name" },
+            objectType: { type: "string", enum: ["table", "view", "index", "sequence", "trigger"], description: "Type of object being modified" },
+            sql: { type: "string", description: "Single dialect-correct ALTER (or CREATE OR REPLACE for view/trigger) statement" },
+            reason: { type: "string", description: "Brief explanation shown to the user before confirming" },
+          },
+          required: ["connId", "objectType", "sql"],
+        },
+        riskLevel: "write",
+        activation: "on-mention",
+      },
+      async (args) => {
+        try {
+          const objectType = aiNormalizeObjectType(args.objectType);
+          const session = await ensureSessionForAi(bridge, String(args.connId || ""), args.db ? String(args.db) : undefined);
+          const dbName = args.db ? String(args.db) : session.currentDb;
+          const parsed = aiValidateAlterSql(session, objectType, args.sql);
+          const proposal = await proposeAiSql(bridge, session, dbName, parsed.sql, {
+            reason: args.reason,
+            kind: parsed.label,
+            estimatedRows: null,
+          });
+          return aiProposalAck(proposal);
+        } catch (err) {
+          return { content: normalizeError(err), isError: true };
+        }
+      },
+    );
+
+    bridge.tools.register(
+      {
+        name: "db_drop_object",
+        description:
+          "Propose dropping an existing schema object (table / view / index / sequence / trigger) for HUMAN confirmation. Sequence drops are PostgreSQL only. MySQL DROP INDEX and PostgreSQL DROP TRIGGER require the owning table (resolved automatically when unambiguous, otherwise pass table). This tool NEVER executes directly — it opens the DB Console panel with the confirmation modal (manual verb unlock).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            connId: { type: "string", description: "Saved connection id" },
+            db: { type: "string", description: "Optional database/schema name" },
+            objectType: { type: "string", enum: ["table", "view", "index", "sequence", "trigger"], description: "Type of object to drop" },
+            name: { type: "string", description: "Object name (without database/schema prefix)" },
+            table: { type: "string", description: "Owning table name (optional; required for MySQL index / PostgreSQL trigger when it cannot be auto-resolved)" },
+            ifExists: { type: "boolean", description: "Add IF EXISTS to the DROP statement (default false)" },
+            cascade: { type: "boolean", description: "Add CASCADE where the dialect supports it (not supported by SQLite)" },
+            reason: { type: "string", description: "Brief explanation shown to the user before confirming" },
+          },
+          required: ["connId", "objectType", "name"],
+        },
+        riskLevel: "write",
+        activation: "on-mention",
+      },
+      async (args) => {
+        try {
+          const objectType = aiNormalizeObjectType(args.objectType);
+          const name = aiRequireObjectName(args.name);
+          const tableHint = args.table ? aiRequireTableName(args.table) : "";
+          const ifExists = Boolean(args.ifExists);
+          const cascade = Boolean(args.cascade);
+          const session = await ensureSessionForAi(bridge, String(args.connId || ""), args.db ? String(args.db) : undefined);
+          const dbName = args.db ? String(args.db) : session.currentDb;
+
+          let matches = [];
+          if (objectType === "table" || objectType === "view") {
+            const objs = await listObjects(session, dbName);
+            const list = objectType === "table" ? objs.tables || [] : objs.views || [];
+            matches = list.filter((o) => o.name === name).map((o) => ({ name: o.name, tableName: null }));
+          } else if (objectType === "index") {
+            matches = (await aiListIndexes(session, dbName, tableHint)).filter((o) => o.name === name);
+          } else if (objectType === "trigger") {
+            matches = (await aiListTriggers(session, dbName, tableHint)).filter((o) => o.name === name);
+          } else if (objectType === "sequence") {
+            if (session.type !== "pg") throw new Error(aiSequenceUnsupportedMessage(session.type));
+            matches = (await aiListSequences(session, dbName)).filter((o) => o.name === name);
+          }
+          if (!ifExists && matches.length === 0) {
+            throw new Error(`找不到 ${objectType} "${name}"${tableHint ? `（表 ${tableHint}）` : ""}，请先用 db_list_objects 查看现有对象。`);
+          }
+
+          let resolvedTable = tableHint;
+          const needsTable = (objectType === "index" && session.type === "mysql") || (objectType === "trigger" && session.type === "pg");
+          if (needsTable && !resolvedTable) {
+            if (matches.length === 1) resolvedTable = matches[0].tableName;
+            else if (matches.length > 1) {
+              throw new Error(`存在多个同名 ${objectType} "${name}"，请用 table 参数指定所属表：${matches.map((m) => m.tableName).join(", ")}`);
+            } else {
+              throw new Error(`${dbTypeLabel(session.type)} 删除 ${objectType} 需要提供 table 参数指定所属表`);
+            }
+          }
+          const sql = aiBuildDropSql(session, objectType, name, {
+            ifExists,
+            cascade,
+            tableName: resolvedTable,
+            primary: Boolean(matches[0]?.primary),
+          });
+          const proposal = await proposeAiSql(bridge, session, dbName, sql, {
+            reason: args.reason,
+            kind: `DROP ${objectType.toUpperCase()}`,
+            estimatedRows: null,
+          });
+          return aiProposalAck(proposal);
+        } catch (err) {
+          return { content: normalizeError(err), isError: true };
+        }
+      },
+    );
+
+    bridge.tools.register(
+      {
         name: "db_propose_write",
         description:
-          "Propose a write/mutating SQL statement (INSERT/UPDATE/DELETE/DDL) for HUMAN confirmation. This tool NEVER executes the SQL directly — it opens the DB Console panel with the dangerous-operation confirmation modal (estimated affected rows + manual verb unlock).",
+          "Generic fallback: propose any other mutating SQL statement (ALTER/DROP/TRUNCATE/REPLACE or complex hand-written SQL) for HUMAN confirmation. Prefer the dedicated tools when applicable: db_create_object (CREATE TABLE/VIEW/INDEX...), db_insert_rows, db_update_rows, db_delete_rows. This tool NEVER executes SQL directly — it opens the DB Console panel with the dangerous-operation confirmation modal (estimated affected rows + manual verb unlock).",
         inputSchema: {
           type: "object",
           properties: {
@@ -2000,29 +3053,12 @@ export async function activate(bridge) {
           if (!sql) return { content: "Proposed SQL cannot be empty", isError: true };
           const session = await ensureSessionForAi(bridge, String(args.connId || ""), args.db ? String(args.db) : undefined);
           const dbName = args.db ? String(args.db) : session.currentDb;
-          const est = await estimateAffectedRows(session, sql, dbName);
-          const reason = String(args.reason || "").trim();
-
-          // Park the proposal before revealing: moving the panel into a main tab remounts its
-          // webview, so the emit below may only reach the frame that is being torn down.
-          const proposal = {
-            connId: session.config.id,
-            connName: session.config.name || session.config.id,
-            db: dbName,
-            sql,
-            reason,
-            estimatedRows: est.count,
-          };
-          pendingProposeWrite = proposal;
-          await bridge.panels.reveal("dbconsole", { placement: "mainTab" });
-          bridge.panels.emit("ai.proposeWrite", proposal);
-
-          return {
-            content:
-              `已推送至数据库工作台等待用户人工确认（未直接执行）。` +
-              (est.count !== null ? `预计影响 ${est.count} 行。` : "") +
-              `请在打开的确认弹窗中输入对应操作动词解锁执行。`,
-          };
+          const parsed = validateSingleWriteStatement(sql);
+          const proposal = await proposeAiSql(bridge, session, dbName, parsed.sql, {
+            reason: args.reason,
+            kind: parsed.verb || "",
+          });
+          return aiProposalAck(proposal);
         } catch (err) {
           return { content: normalizeError(err), isError: true };
         }

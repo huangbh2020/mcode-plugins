@@ -1,0 +1,150 @@
+{
+  "$schema": "../schemas/mcode-plugin.v1.schema.json",
+  "id": "sshconsole",
+  "version": "1.0.0",
+  "displayName": {
+    "zh": "服务器工作台",
+    "en": "SSH Console"
+  },
+  "description": {
+    "zh": "连接 Linux 服务器工作台：交互式终端（多 shell）、SFTP 文件上传/下载与管理、服务器登录数据加密保存与主机指纹校验；主聊天框 @ssh 引用服务器并开放受控 AI 工具（只读白名单命令免审批，任意命令经审批）。",
+    "en": "Linux server workbench: interactive multi-shell terminal, SFTP upload/download and remote file management, encrypted credential storage with host key verification; exposes @ssh mentions and controlled AI tools (allow-listed readonly commands run freely, arbitrary commands go through approval)."
+  },
+  "icon": "icon.svg",
+  "engines": {
+    "mcode": ">=0.1.0"
+  },
+  "pluginApi": 1,
+  "execution": "trusted-worker",
+  "main": "worker.mjs",
+  "capabilities": [
+    "ui:panel",
+    "storage:own",
+    "settings:own",
+    "chat:mention",
+    "chat:tools"
+  ],
+  "contributes": {
+    "mentions": [
+      {
+        "id": "ssh",
+        "prefix": "ssh",
+        "title": {
+          "zh": "服务器",
+          "en": "Server"
+        },
+        "description": {
+          "zh": "引用已保存的 Linux 服务器（环境、系统信息、AI 策略），并激活受控远程执行与文件工具",
+          "en": "Reference a saved Linux server (env, facts, AI policy) and activate controlled remote exec and file tools"
+        },
+        "icon": "terminal"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": "sshconsole",
+      "title": {
+        "zh": "服务器",
+        "en": "SSH Console"
+      },
+      "entry": "panel.html",
+      "icon": "icon.svg",
+      "allowMainTab": true,
+      "defaultPlacement": "mainTab"
+    }
+  ],
+  "settings": [
+    {
+      "key": "connectionSecrets",
+      "title": {
+        "zh": "连接加密凭据（内部存储）",
+        "en": "Encrypted Connection Secrets"
+      },
+      "description": {
+        "zh": "由插件自动维护，经宿主 safeStorage 加密保存各服务器的密码 / 私钥口令 / 粘贴的私钥内容",
+        "en": "Managed automatically by SSH Console using host safeStorage encryption"
+      },
+      "type": "string",
+      "default": "{}",
+      "sensitive": true
+    },
+    {
+      "key": "confirmDangerousCommand",
+      "title": {
+        "zh": "高危命令二次确认",
+        "en": "Confirm Dangerous Commands"
+      },
+      "description": {
+        "zh": "在终端输入 rm -rf / mkfs / shutdown / systemctl stop 等命令时弹窗确认并需输入命令首词解锁",
+        "en": "Intercept rm -rf / mkfs / shutdown / systemctl stop in the terminal and require typing the command verb to unlock"
+      },
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "aiDefaultPolicy",
+      "title": {
+        "zh": "AI 执行默认策略",
+        "en": "Default AI Policy"
+      },
+      "description": {
+        "zh": "新建服务器时主对话 AI 可执行的范围（可在每台服务器上单独覆盖）",
+        "en": "What the chat AI may do on newly added servers (can be overridden per server)"
+      },
+      "type": "select",
+      "default": "auto",
+      "options": [
+        { "value": "auto", "label": { "zh": "自动（生产只读 / 其他每次审批）", "en": "Auto (readonly on prod, ask otherwise)" } },
+        { "value": "disabled", "label": { "zh": "禁止 AI 执行", "en": "Disabled" } },
+        { "value": "readonly", "label": { "zh": "仅只读白名单命令", "en": "Allow-listed readonly commands only" } },
+        { "value": "ask", "label": { "zh": "每次审批（写命令走宿主审批卡）", "en": "Ask every time (host approval card)" } }
+      ]
+    },
+    {
+      "key": "aiMaskHost",
+      "title": {
+        "zh": "@ssh 上下文掩码主机 IP",
+        "en": "Mask Host IP in @ssh Context"
+      },
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "scrollbackLines",
+      "title": {
+        "zh": "终端滚动缓冲行数",
+        "en": "Terminal Scrollback Lines"
+      },
+      "type": "number",
+      "default": 10000
+    },
+    {
+      "key": "copyOnSelect",
+      "title": {
+        "zh": "选中即复制",
+        "en": "Copy on Select"
+      },
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "key": "keepaliveSec",
+      "title": {
+        "zh": "SSH Keepalive 间隔（秒）",
+        "en": "SSH Keepalive Interval (seconds)"
+      },
+      "type": "number",
+      "default": 15
+    },
+    {
+      "key": "maxDownloadMiB",
+      "title": {
+        "zh": "单文件下载上限（MiB）",
+        "en": "Max Single-file Download (MiB)"
+      },
+      "type": "number",
+      "default": 512
+    }
+  ]
+}
