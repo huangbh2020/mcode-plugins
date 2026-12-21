@@ -1580,6 +1580,12 @@ html[data-theme="light"][data-layout="sidebar"] .detail-col {
 html[data-layout="sidebar"] .detail-col.mobile-open {
   transform: translateX(0);
 }
+html[data-layout="sidebar"] .detail-col.mobile-full {
+  width: 100%;
+  min-width: 0;
+  border-left: none;
+  box-shadow: none;
+}
 
 .detail-topbar {
   height: 44px;

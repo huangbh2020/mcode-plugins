@@ -1114,9 +1114,13 @@ function applyPanelWidths(): void {
   shell.style.setProperty("--detail-width", `${detail}px`);
 }
 
-function setDetailDrawerOpen(open: boolean): void {
-  document.getElementById("detailCol")?.classList.toggle("mobile-open", open);
-  document.getElementById("detailBackdrop")?.classList.toggle("open", open);
+function setDetailDrawerOpen(open: boolean, fullPage = false): void {
+  const col = document.getElementById("detailCol");
+  col?.classList.toggle("mobile-open", open);
+  if (open) {
+    col?.classList.toggle("mobile-full", fullPage);
+  }
+  document.getElementById("detailBackdrop")?.classList.toggle("open", open && !fullPage);
 }
 
 function updateResponsiveLayout(): void {
@@ -3497,7 +3501,9 @@ function bindEvents(): void {
       renderTaskList();
       renderDetail();
       if (document.documentElement.dataset.layout === "sidebar") {
-        setDetailDrawerOpen(true);
+        const selected = findTaskWithPath(selEl.dataset.select, state.tasks)?.task;
+        const hasSubtasks = Boolean(selected && selected.children.length > 0);
+        setDetailDrawerOpen(true, hasSubtasks);
       }
       return;
     }
