@@ -1,0 +1,179 @@
+{
+  "$schema": "../schemas/mcode-plugin.v1.schema.json",
+  "id": "javarun",
+  "version": "1.0.0",
+  "displayName": {
+    "zh": "Java / Maven 工作台",
+    "en": "Java / Maven Workbench"
+  },
+  "description": {
+    "zh": "轻量化 IDEA 平替：手动添加 Maven 项目后按项目管理，左侧为项目列表，右侧为专属操作区（多模块选择、一键 clean / compile / package / install / dependency:tree、多 Profile 与 -pl/-am 组合、服务启停重启、端口检测强杀、实时彩色日志及多 JDK 切换）。可在主对话通过 @mvn 引用项目或服务。",
+    "en": "Lightweight IDEA alternative: manually add Maven projects with a clean project list on the left and a dedicated workspace on the right (module selector, one-click clean / compile / package / install / dependency:tree, profiles & -pl/-am flags, service start/stop/restart, port check & kill, ANSI live logs, and multi-JDK switching). Exposes @mvn chat mentions and controlled AI tools."
+  },
+  "icon": "icon.svg",
+  "engines": {
+    "mcode": ">=0.1.0"
+  },
+  "pluginApi": 1,
+  "execution": "trusted-worker",
+  "main": "worker.mjs",
+  "capabilities": [
+    "ui:panel",
+    "storage:own",
+    "settings:own",
+    "shell:openExternal",
+    "chat:mention",
+    "chat:tools"
+  ],
+  "contributes": {
+    "mentions": [
+      {
+        "id": "mvn",
+        "prefix": "mvn",
+        "title": {
+          "zh": "Maven / 服务",
+          "en": "Maven / Service"
+        },
+        "description": {
+          "zh": "引用 Maven 模块、Spring Boot 服务或最近构建状态，并激活受控构建与服务管理工具",
+          "en": "Reference a Maven module, Spring Boot service, or build state and activate controlled build/service tools"
+        },
+        "icon": "terminal"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": "javarun",
+      "title": {
+        "zh": "Java 工作台",
+        "en": "Java Run"
+      },
+      "entry": "panel.html",
+      "icon": "icon.svg",
+      "allowMainTab": true,
+      "defaultPlacement": "mainTab"
+    }
+  ],
+  "settings": [
+    {
+      "key": "mavenPath",
+      "title": {
+        "zh": "Maven 可执行文件路径",
+        "en": "Maven Executable Path"
+      },
+      "description": {
+        "zh": "留空则自动使用环境变量中的 mvn / mvn.cmd（项目含 mvnw 时按下方开关优先）",
+        "en": "Leave empty to use mvn / mvn.cmd from PATH (mvnw takes precedence if enabled below)"
+      },
+      "type": "string",
+      "default": ""
+    },
+    {
+      "key": "useWrapper",
+      "title": {
+        "zh": "优先使用项目 Maven Wrapper (mvnw)",
+        "en": "Prefer Project Maven Wrapper (mvnw)"
+      },
+      "description": {
+        "zh": "检测到项目根目录存在 mvnw / mvnw.cmd 时优先调用它",
+        "en": "Use mvnw / mvnw.cmd when present in the project root"
+      },
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "defaultJavaHome",
+      "title": {
+        "zh": "默认 JAVA_HOME",
+        "en": "Default JAVA_HOME"
+      },
+      "description": {
+        "zh": "留空使用系统 JAVA_HOME；每个服务也可在运行配置中单独覆盖 JDK",
+        "en": "Leave empty to use system JAVA_HOME; can be overridden per service run configuration"
+      },
+      "type": "string",
+      "default": ""
+    },
+    {
+      "key": "defaultSkipTests",
+      "title": {
+        "zh": "Maven 默认跳过测试 (-DskipTests)",
+        "en": "Skip Tests by Default (-DskipTests)"
+      },
+      "description": {
+        "zh": "构建/打包命令栏默认勾选 -DskipTests，可随时在界面中临时切换",
+        "en": "Pre-select -DskipTests in the Maven toolbar (toggleable anytime)"
+      },
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "mavenSettingsXml",
+      "title": {
+        "zh": "自定义 settings.xml 路径",
+        "en": "Custom settings.xml Path"
+      },
+      "description": {
+        "zh": "可选，指定公司私服或镜像配置文件（会自动追加 -s 参数）",
+        "en": "Optional path passed via -s for custom mirrors or private registries"
+      },
+      "type": "string",
+      "default": ""
+    },
+    {
+      "key": "mavenJvmOpts",
+      "title": {
+        "zh": "Maven 默认 JVM 参数 (MAVEN_OPTS)",
+        "en": "Default MAVEN_OPTS"
+      },
+      "description": {
+        "zh": "例如 -Xms256m -Xmx1024m -Dfile.encoding=UTF-8",
+        "en": "e.g. -Xms256m -Xmx1024m -Dfile.encoding=UTF-8"
+      },
+      "type": "string",
+      "default": "-Dfile.encoding=UTF-8"
+    },
+    {
+      "key": "defaultServiceJvmOpts",
+      "title": {
+        "zh": "服务默认 JVM 内存参数",
+        "en": "Default Service JVM Options"
+      },
+      "description": {
+        "zh": "新建 Java 服务配置时的默认参数，帮助控制本地内存占用",
+        "en": "Default JVM flags for new service run configs to keep memory footprint lean"
+      },
+      "type": "string",
+      "default": "-Xms128m -Xmx512m -Dfile.encoding=UTF-8"
+    },
+    {
+      "key": "maxLogLines",
+      "title": {
+        "zh": "单会话最大保留日志行数",
+        "en": "Max Log Lines per Session"
+      },
+      "type": "select",
+      "default": "3000",
+      "options": [
+        { "value": "1000", "label": { "zh": "1,000 行", "en": "1,000 lines" } },
+        { "value": "3000", "label": { "zh": "3,000 行", "en": "3,000 lines" } },
+        { "value": "5000", "label": { "zh": "5,000 行", "en": "5,000 lines" } },
+        { "value": "10000", "label": { "zh": "10,000 行", "en": "10,000 lines" } }
+      ]
+    },
+    {
+      "key": "forceUtf8",
+      "title": {
+        "zh": "强制 UTF-8 输出（推荐 Windows）",
+        "en": "Force UTF-8 Output (Recommended on Windows)"
+      },
+      "description": {
+        "zh": "启动 Java/Maven 时注入 UTF-8 编码参数，并对 GBK 遗留输出自动回退解码，避免中文乱码",
+        "en": "Passes UTF-8 encoding flags and falls back to GBK decoding for garbled Windows output"
+      },
+      "type": "boolean",
+      "default": true
+    }
+  ]
+}

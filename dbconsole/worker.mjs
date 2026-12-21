@@ -2063,10 +2063,10 @@ async function proposeAiSql(bridge, session, dbName, sql, opts = {}) {
     estimatedRows: estCount,
     operation: opts.kind || "",
   };
-  // Park the proposal before revealing: moving the panel into a main tab remounts its
-  // webview, so the emit below may only reach the frame that is being torn down.
+  // Park the proposal before revealing: if the host opens the panel in a different placement it
+  // remounts the webview, so the emit below may only reach the frame that is being torn down.
   pendingProposeWrite = proposal;
-  await bridge.panels.reveal("dbconsole", { placement: "mainTab" });
+  await bridge.panels.reveal("dbconsole");
   bridge.panels.emit("ai.proposeWrite", proposal);
   return proposal;
 }

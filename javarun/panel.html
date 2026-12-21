@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="zh" data-theme="dark" data-layout="mainTab">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Java / Maven Workbench</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell" id="appShell">
+      <!-- Top Header Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="brand">
+            <svg class="ic-brand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5 10h11v4a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5v-4z" />
+              <path d="M16 11h1.5a2.5 2.5 0 0 1 0 5H16" />
+              <path d="M4 21h13" />
+              <path d="M8.5 7c0-1.2 1-1.6 1-2.8" />
+              <path d="M12.5 7c0-1.2 1-1.6 1-2.8" />
+            </svg>
+            <span class="brand-title">Java 工作台</span>
+          </div>
+          <div class="env-badges" id="envBadges"></div>
+        </div>
+        <div class="topbar-right">
+          <div class="port-quick">
+            <input id="quickPortInput" class="port-input" type="number" min="1" max="65535" placeholder="端口" title="输入端口号检查占用" />
+            <button id="quickPortBtn" class="btn-ghost-sm" type="button" title="检查端口占用">查端口</button>
+          </div>
+          <button id="openEnvBtn" class="btn-ghost-sm" type="button" title="查看本机 JDK 与 Maven 环境">环境</button>
+        </div>
+      </header>
+
+      <!-- Sidebar Mode Compact Navigation -->
+      <nav class="sidebar-tabs" id="sidebarTabs">
+        <button class="stab active" data-stab="projects" type="button">项目 <span class="stab-count" id="stabProjCount">0</span></button>
+        <button class="stab" data-stab="services" type="button">服务 <span class="stab-count" id="stabSvcCount">0</span></button>
+        <button class="stab" data-stab="maven" type="button">Maven</button>
+        <button class="stab" data-stab="console" type="button">日志 <span class="stab-count" id="stabLogCount">0</span></button>
+      </nav>
+
+      <!-- Main Two-Column Body -->
+      <div class="workspace-body" id="workspaceBody">
+        <!-- Left Column: User-added Projects ONLY -->
+        <aside class="project-sidebar" id="projectSidebar">
+          <div class="sidebar-head">
+            <div class="sidebar-head-left">
+              <span class="sidebar-title">我的项目</span>
+              <span class="sidebar-count" id="projectCountMeta">0</span>
+            </div>
+            <button class="btn-add-proj" id="addProjectBtn" type="button" title="手动添加 Maven 项目目录">
+              <svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+              <span>添加</span>
+            </button>
+          </div>
+          <div class="project-list" id="projectList"></div>
+        </aside>
+
+        <div class="resizer-v" id="resizerV" role="separator" aria-orientation="vertical"></div>
+
+        <!-- Right Column: Selected Project Operations Area -->
+        <main class="main-pane" id="mainPane">
+          <!-- Empty State (no projects added or none selected) -->
+          <div class="empty-welcome" id="emptyWelcome">
+            <div class="welcome-card">
+              <svg class="welcome-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 10h11v4a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5v-4z" />
+                <path d="M16 11h1.5a2.5 2.5 0 0 1 0 5H16" />
+                <path d="M4 21h13" />
+                <path d="M8.5 7c0-1.2 1-1.6 1-2.8" />
+                <path d="M12.5 7c0-1.2 1-1.6 1-2.8" />
+              </svg>
+              <h2 class="welcome-title">添加一个 Maven 项目开始使用</h2>
+              <p class="welcome-desc">不会自动扫描你的工作区。手动添加项目目录后，在左侧切换项目，右侧即可完成打包、清理、启动服务与查看日志。</p>
+              <button class="btn-primary welcome-btn" id="welcomeAddBtn" type="button">
+                <svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+                <span>添加 Maven 项目</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Selected Project Workspace -->
+          <div class="project-workspace" id="projectWorkspace" style="display:none">
+            <section class="ops-pane" id="opsPane">
+              <!-- Project Header -->
+              <div class="proj-header" id="projHeader"></div>
+
+              <!-- Project Operation Tabs -->
+              <div class="ops-tabs" id="opsTabs">
+                <button class="opstab active" data-opstab="services" type="button">服务管理 <span class="tab-badge" id="projSvcCount">0</span></button>
+                <button class="opstab" data-opstab="maven" type="button">Maven 构建</button>
+                <button class="opstab" data-opstab="history" type="button">执行历史</button>
+                <span class="spacer"></span>
+                <span class="rss-summary" id="rssSummary"></span>
+              </div>
+
+              <!-- Project Tab Content -->
+              <div class="ops-scroll" id="opsScroll"></div>
+            </section>
+
+            <div class="resizer-h" id="resizerH" role="separator" aria-orientation="horizontal"></div>
+
+            <!-- Lower Live Console -->
+            <section class="console-pane" id="consolePane">
+              <div class="console-head">
+                <div class="console-tabs" id="consoleTabs"></div>
+                <button class="scope-pill" id="consoleScopeBtn" type="button" title="切换仅显示当前项目日志或全部项目日志">仅当前项目</button>
+              </div>
+              <div class="console-toolbar" id="consoleToolbar">
+                <div class="ct-left" id="consoleStatusInfo"></div>
+                <div class="ct-right">
+                  <input id="logFilterInput" class="log-filter" type="text" placeholder="过滤日志…" />
+                  <button id="logErrorsOnlyBtn" class="chip-btn" type="button" title="仅显示错误与异常行">仅错误</button>
+                  <button id="logWrapBtn" class="chip-btn" type="button" title="自动换行">换行</button>
+                  <button id="logAutoScrollBtn" class="chip-btn active" type="button" title="跟随最新输出">滚底</button>
+                  <button id="logCopyBtn" class="icon-btn-sm" type="button" title="复制日志">
+                    <svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  </button>
+                  <button id="logClearBtn" class="icon-btn-sm" type="button" title="清空当前日志">
+                    <svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+                  </button>
+                </div>
+              </div>
+              <div class="console-output" id="consoleOutput"></div>
+            </section>
+          </div>
+        </main>
+      </div>
+    </div>
+
+    <!-- Modal: Add Project Path -->
+    <div class="modal-mask" id="addProjModalMask">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h3>添加 Maven 项目目录</h3>
+          <button class="icon-btn" id="addProjClose" type="button">✕</button>
+        </div>
+        <div class="modal-body">
+          <label class="field">
+            <span>项目根目录或父目录路径</span>
+            <div class="inline-input-btn">
+              <input id="addProjPathInput" class="text-input mono" type="text" placeholder="例如 D:\projects\my-spring-app" />
+              <button class="btn-ghost" id="addProjBrowseBtn" type="button">选择文件夹…</button>
+            </div>
+          </label>
+          <p class="field-hint">支持直接填写或选择含 pom.xml 的目录；若填写父目录，会自动识别其中的 Maven 项目加入左侧列表。</p>
+        </div>
+        <div class="modal-foot">
+          <button class="btn-ghost" id="addProjCancel" type="button">取消</button>
+          <button class="btn-primary" id="addProjSubmit" type="button">添加项目</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Service Config Editor -->
+    <div class="modal-mask" id="serviceModalMask">
+      <div class="modal-card modal-lg">
+        <div class="modal-head">
+          <h3 id="serviceModalTitle">新建服务配置</h3>
+          <button class="icon-btn" id="serviceModalClose" type="button">✕</button>
+        </div>
+        <div class="modal-body" id="serviceModalBody"></div>
+        <div class="modal-foot">
+          <button class="btn-danger-ghost" id="serviceDeleteBtn" type="button" style="display:none">删除</button>
+          <span class="spacer"></span>
+          <button class="btn-ghost" id="serviceCancelBtn" type="button">取消</button>
+          <button class="btn-primary" id="serviceSaveBtn" type="button">保存配置</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Save Favorite -->
+    <div class="modal-mask" id="favModalMask">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h3>收藏 Maven 命令</h3>
+          <button class="icon-btn" id="favClose" type="button">✕</button>
+        </div>
+        <div class="modal-body">
+          <label class="field">
+            <span>快捷名称</span>
+            <input id="favLabelInput" class="text-input" type="text" placeholder="例如：打包 order 模块（跳过测试）" />
+          </label>
+          <label class="field">
+            <span>预览命令</span>
+            <input id="favPreviewInput" class="text-input mono" type="text" readonly />
+          </label>
+        </div>
+        <div class="modal-foot">
+          <button class="btn-ghost" id="favCancel" type="button">取消</button>
+          <button class="btn-primary" id="favSubmit" type="button">保存收藏</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Port Checker -->
+    <div class="modal-mask" id="portModalMask">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h3 id="portModalTitle">端口占用检测</h3>
+          <button class="icon-btn" id="portClose" type="button">✕</button>
+        </div>
+        <div class="modal-body" id="portModalBody"></div>
+        <div class="modal-foot">
+          <button class="btn-ghost" id="portRefreshBtn" type="button">重新检测</button>
+          <button class="btn-primary" id="portDoneBtn" type="button">关闭</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Environment (JDK & Maven) -->
+    <div class="modal-mask" id="envModalMask">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h3>JDK 与 Maven 环境</h3>
+          <button class="icon-btn" id="envClose" type="button">✕</button>
+        </div>
+        <div class="modal-body" id="envModalBody"></div>
+        <div class="modal-foot">
+          <button class="btn-ghost" id="envRefreshBtn" type="button">重新检测</button>
+          <button class="btn-primary" id="envDoneBtn" type="button">关闭</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast Container -->
+    <div class="toast-stack" id="toastStack"></div>
+
+    <script type="module" src="./app.ts"></script>
+  </body>
+</html>
