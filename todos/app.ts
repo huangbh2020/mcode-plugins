@@ -16,6 +16,7 @@ import {
   formatBytes,
   getCachedImageUrl,
   getImageBlob,
+  getReferencedImageIds,
   hasAnySchedule,
   isActiveToday,
   isActiveWithin7Days,
@@ -1113,13 +1114,18 @@ function applyPanelWidths(): void {
   shell.style.setProperty("--detail-width", `${detail}px`);
 }
 
+function setDetailDrawerOpen(open: boolean): void {
+  document.getElementById("detailCol")?.classList.toggle("mobile-open", open);
+  document.getElementById("detailBackdrop")?.classList.toggle("open", open);
+}
+
 function updateResponsiveLayout(): void {
   const w = window.innerWidth;
   const effective = w >= 1040 ? "wide" : w >= 700 ? "medium" : "sidebar";
   if (document.documentElement.dataset.layout !== effective) {
     document.documentElement.dataset.layout = effective;
     if (effective !== "sidebar") {
-      document.getElementById("detailCol")?.classList.remove("mobile-open");
+      setDetailDrawerOpen(false);
     }
     renderTaskList();
   }
@@ -1218,6 +1224,7 @@ function applyStaticLabels(): void {
   setText("readerCloseBtn", c.doneBtn);
   setText("readerEditLabel", c.readerEditLabel);
   setText("readerPreviewLabel", c.readerPreviewLabel);
+  setText("readerUploadImgLabel", c.uploadImg);
   setText("lbPrev", c.lbPrev);
   setText("lbNext", c.lbNext);
   setText("lbClose", c.lbClose);
@@ -1841,6 +1848,30 @@ function renderDetailSubTree(children: TodoNode[]): string {
     .join("");
 }
 
+function renderNotesImgStrip(images: TodoNode["images"], showHint: boolean): string {
+  if (images.length === 0) return "";
+  const c = L();
+  return `<div class="notes-img-strip">
+    ${images
+      .map((im) => {
+        const cached = getCachedImageUrl(im.id);
+        return `<div class="notes-img-thumb" data-open-lb-id="${escapeHtml(im.id)}" title="${escapeHtml(im.name)} · ${escapeHtml(formatBytes(im.sizeBytes))}">
+          <img data-blob-id="${escapeHtml(im.id)}" ${cached ? `src="${cached}"` : ""} alt="${escapeHtml(im.name)}" />
+          <button class="img-card-del" data-del-img="${escapeHtml(im.id)}" type="button" title="${escapeHtml(c.deleteBtn)}">✕</button>
+        </div>`;
+      })
+      .join("")}
+    ${showHint ? `<span class="notes-img-hint">${escapeHtml(c.dropFooterRight)}</span>` : ""}
+  </div>`;
+}
+
+function renderTaskNotesPreview(task: TodoNode): string {
+  const referenced = getReferencedImageIds(task.notes);
+  const unreferenced = task.images.filter((im) => !referenced.has(im.id));
+  const mdHtml = renderMarkdown(task.notes, unreferenced.length > 0 ? "" : L().notesEmpty);
+  return mdHtml + renderNotesImgStrip(unreferenced, false);
+}
+
 function renderDetail(opts?: { preserveFocus?: boolean }): void {
   const c = L();
   const col = document.getElementById("detailCol");
@@ -1953,63 +1984,44 @@ function renderDetail(opts?: { preserveFocus?: boolean }): void {
         </div>
       </div>
 
-      <!-- 1. Notes -->
+      <!-- 1. Notes (with integrated image upload, paste, drag-drop & preview) -->
       <div class="detail-section">
         <div class="section-head">
           <span class="section-label">${IC.doc}<span>${escapeHtml(c.longTextTitle)}</span></span>
           <div class="section-tools">
+            ${
+              state.notesMode === "preview"
+                ? `<button class="ghost-btn" id="uploadImgBtn" type="button" title="${escapeHtml(c.dropHint)}">${IC.image}<span>${escapeHtml(c.uploadImg)}</span></button>`
+                : ""
+            }
             <button class="ghost-btn ${state.notesMode === "preview" ? "active" : ""}" data-notes-mode="preview">${escapeHtml(c.previewTab)}</button>
             <button class="ghost-btn ${state.notesMode === "edit" ? "active" : ""}" data-notes-mode="edit">${escapeHtml(c.editTab)}</button>
           </div>
         </div>
-        <div class="notes-box">
+        <div class="notes-box" id="imgDropzone">
           ${
             state.notesMode === "edit"
               ? `<div class="md-toolbar">
                   <div class="md-toolbar-btns">
-                    <button data-md-insert="## ">H2</button>
-                    <button data-md-insert="**text**">B</button>
-                    <button data-md-insert="- ">•</button>
-                    <button data-md-insert="- [ ] ">☑</button>
-                    <button data-md-insert="> ">“</button>
-                    <button data-md-insert="\`\`\`\n\n\`\`\`">&lt;/&gt;</button>
+                    <button type="button" data-md-insert="## ">H2</button>
+                    <button type="button" data-md-insert="**text**">B</button>
+                    <button type="button" data-md-insert="- ">•</button>
+                    <button type="button" data-md-insert="- [ ] ">☑</button>
+                    <button type="button" data-md-insert="> ">“</button>
+                    <button type="button" data-md-insert="\`\`\`\n\n\`\`\`">&lt;/&gt;</button>
+                    <span class="md-toolbar-sep"></span>
+                    <button type="button" id="uploadImgBtn" title="${escapeHtml(c.dropHint)}">${IC.image}</button>
                   </div>
                   <span class="char-count" id="notesCharCount">${escapeHtml(c.charsCount(task.notes.length))}</span>
                 </div>
-                <textarea class="notes-textarea" id="detailNotesInput" placeholder="${escapeHtml(c.notesPlaceholder)}">${escapeHtml(task.notes)}</textarea>`
-              : `<div class="notes-preview" id="detailNotesPreview" title="${escapeHtml(c.dblClickEdit)}">${renderMarkdown(task.notes, c.notesEmpty)}</div>`
+                <textarea class="notes-textarea" id="detailNotesInput" placeholder="${escapeHtml(c.notesPlaceholder)}">${escapeHtml(task.notes)}</textarea>
+                <div id="notesEditImgFooter">${renderNotesImgStrip(task.images, true)}</div>`
+              : `<div class="notes-preview" id="detailNotesPreview" title="${escapeHtml(c.dblClickEdit)}">${renderTaskNotesPreview(task)}</div>`
           }
         </div>
       </div>
 
-      <!-- 2. Images -->
-      <div class="detail-section">
-        <div class="section-head">
-          <span class="section-label">${IC.image}<span>${escapeHtml(c.imagesTitle(task.images.length))}</span></span>
-          <span style="font-size:11px;color:var(--content-subtle)">${escapeHtml(c.dropFooterLeft)}</span>
-        </div>
-        <div class="img-gallery" id="imgDropzone">
-          ${task.images
-            .map((im, idx) => {
-              const cached = getCachedImageUrl(im.id);
-              return `
-              <div class="img-card" data-open-lb="${idx}">
-                <img data-blob-id="${escapeHtml(im.id)}" ${cached ? `src="${cached}"` : ""} alt="${escapeHtml(im.name)}" />
-                <div class="img-card-overlay">
-                  <button class="img-card-del" data-del-img="${escapeHtml(im.id)}" title="${escapeHtml(c.deleteBtn)}">✕</button>
-                  <span class="img-card-name">${escapeHtml(im.name)} · ${escapeHtml(formatBytes(im.sizeBytes))}</span>
-                </div>
-              </div>`;
-            })
-            .join("")}
-          <button class="img-add-tile" id="uploadImgBtn">
-            ${IC.plus}
-            <span>${escapeHtml(c.uploadImg)}</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- 4. Nested Subtasks -->
+      <!-- 2. Nested Subtasks -->
       <div class="detail-section">
         <div class="section-head">
           <span class="section-label">${IC.branch}<span>${escapeHtml(c.subtasksTitle)} ${subStat.total ? `(${subStat.done}/${subStat.total})` : ""}</span></span>
@@ -2321,22 +2333,88 @@ async function addImagesToSelectedTask(fileList: FileList | File[]): Promise<voi
   const files = Array.from(fileList).filter((f) => f.type.startsWith("image/"));
   if (files.length === 0) return;
 
+  const snippets: string[] = [];
   let added = 0;
   for (const file of files) {
     try {
       const meta = await processAndStoreImage(file);
       found.task.images.push(meta);
+      const safeAlt = (meta.name || "image").replace(/[\[\]\r\n]/g, "").trim() || "image";
+      snippets.push(`![${safeAlt}](img:${meta.id})`);
       added++;
     } catch (err) {
       window.mcode.log.error(`Failed to store image: ${String(err)}`);
     }
   }
-  if (added > 0) {
+  if (added === 0) return;
+
+  const insertBlock = snippets.join("\n");
+  const readerOpen = Boolean(document.getElementById("readerModalMask")?.classList.contains("open"));
+  const readerTa = readerOpen
+    ? (document.getElementById("readerTextarea") as HTMLTextAreaElement | null)
+    : null;
+  const detailTa =
+    !readerOpen && state.notesMode === "edit"
+      ? (document.getElementById("detailNotesInput") as HTMLTextAreaElement | null)
+      : null;
+
+  const insertIntoTextarea = (ta: HTMLTextAreaElement) => {
+    const start = ta.selectionStart ?? ta.value.length;
+    const end = ta.selectionEnd ?? ta.value.length;
+    const before = ta.value.slice(0, start);
+    const after = ta.value.slice(end);
+    const lead = before && !before.endsWith("\n") ? "\n" : "";
+    const trail = after && !after.startsWith("\n") ? "\n" : "";
+    const ins = `${lead}${insertBlock}${trail}`;
+    ta.value = before + ins + after;
+    const caret = before.length + ins.length;
+    ta.setSelectionRange(caret, caret);
+    found.task.notes = ta.value;
+    lastLocalNoteEditAt = Date.now();
+  };
+
+  if (readerTa) {
+    insertIntoTextarea(readerTa);
+    const prev = document.getElementById("readerPreview");
+    if (prev) prev.innerHTML = renderTaskNotesPreview(found.task);
     found.task.updatedAt = Date.now();
     await persistNow();
-    renderAll();
+    hydrateVisibleImages();
+    readerTa.focus();
     showToast(L().toastImgAdded(added));
+    return;
   }
+
+  if (detailTa) {
+    insertIntoTextarea(detailTa);
+    const cc = document.getElementById("notesCharCount");
+    if (cc) cc.textContent = L().charsCount(detailTa.value.length);
+    const footer = document.getElementById("notesEditImgFooter");
+    if (footer) footer.innerHTML = renderNotesImgStrip(found.task.images, true);
+    found.task.updatedAt = Date.now();
+    await persistNow();
+    renderNav();
+    renderTaskList();
+    hydrateVisibleImages();
+    detailTa.focus();
+    showToast(L().toastImgAdded(added));
+    return;
+  }
+
+  // Preview mode: append image markdown directly to notes so it displays inline.
+  const base = found.task.notes;
+  found.task.notes = base ? `${base.replace(/\s*$/, "")}\n${insertBlock}` : insertBlock;
+  found.task.updatedAt = Date.now();
+  await persistNow();
+  renderAll();
+  showToast(L().toastImgAdded(added));
+}
+
+async function openLightboxById(imgId: string): Promise<void> {
+  const found = state.selectedId ? findTaskWithPath(state.selectedId, state.tasks) : null;
+  if (!found) return;
+  const idx = found.task.images.findIndex((im) => im.id === imgId);
+  if (idx >= 0) await openLightbox(idx);
 }
 
 async function openLightbox(idx: number): Promise<void> {
@@ -2371,8 +2449,9 @@ function openReaderModal(): void {
   if (!titleEl || !ta || !prev || !mask) return;
   titleEl.textContent = found.task.title;
   ta.value = found.task.notes;
-  prev.innerHTML = renderMarkdown(found.task.notes, L().notesEmpty);
+  prev.innerHTML = renderTaskNotesPreview(found.task);
   mask.classList.add("open");
+  hydrateVisibleImages();
 }
 
 /* ── Mutations ── */
@@ -2510,7 +2589,7 @@ function requestDeleteTask(id: string): void {
     if (state.selectedId === id) {
       state.selectedId = parentId ?? state.tasks[0]?.id ?? null;
       if (document.documentElement.dataset.layout === "sidebar" && !parentId) {
-        document.getElementById("detailCol")?.classList.remove("mobile-open");
+        setDetailDrawerOpen(false);
       }
     }
     schedulePersist();
@@ -2546,7 +2625,7 @@ async function deleteTaskPermanently(id: string): Promise<void> {
   await persistNow();
   renderAll();
   if (document.documentElement.dataset.layout === "sidebar" && !parentId) {
-    document.getElementById("detailCol")?.classList.remove("mobile-open");
+    setDetailDrawerOpen(false);
   }
   showToast(L().toastDeleted);
 }
@@ -3418,14 +3497,14 @@ function bindEvents(): void {
       renderTaskList();
       renderDetail();
       if (document.documentElement.dataset.layout === "sidebar") {
-        document.getElementById("detailCol")?.classList.add("mobile-open");
+        setDetailDrawerOpen(true);
       }
       return;
     }
 
-    // Sidebar back button
-    if (target.closest("#detailBackBtn")) {
-      document.getElementById("detailCol")?.classList.remove("mobile-open");
+    // Sidebar drawer back button & backdrop click-outside close
+    if (target.closest("#detailBackBtn") || target.closest("#detailBackdrop")) {
+      setDetailDrawerOpen(false);
       return;
     }
 
@@ -3576,13 +3655,13 @@ function bindEvents(): void {
       return;
     }
 
-    // Image upload triggers
-    if (target.closest("#uploadImgBtn") || target.closest("#uploadImgBtnEmpty")) {
+    // Image upload triggers (inside Notes section & fullscreen reader)
+    if (target.closest("#uploadImgBtn") || target.closest("#readerUploadImgBtn")) {
       (document.getElementById("hiddenFileInput") as HTMLInputElement | null)?.click();
       return;
     }
 
-    // Delete single image
+    // Delete single image (also strip inline markdown reference)
     const delImgBtn = target.closest<HTMLElement>("[data-del-img]");
     if (delImgBtn && delImgBtn.dataset.delImg) {
       e.stopPropagation();
@@ -3590,6 +3669,11 @@ function bindEvents(): void {
       const found = state.selectedId ? findTaskWithPath(state.selectedId, state.tasks) : null;
       if (found) {
         found.task.images = found.task.images.filter((im) => im.id !== imgId);
+        const escapedId = imgId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const cleanedNotes = found.task.notes
+          .replace(new RegExp(`\\n?!\\[[^\\]]*\\]\\(img:${escapedId}\\)`, "g"), "")
+          .replace(/^\n+/, "");
+        found.task.notes = cleanedNotes;
         found.task.updatedAt = Date.now();
         revokeImageUrl(imgId);
         void deleteImageBlob(imgId);
@@ -3600,10 +3684,11 @@ function bindEvents(): void {
       return;
     }
 
-    // Open lightbox
-    const lbCard = target.closest<HTMLElement>("[data-open-lb]");
-    if (lbCard && lbCard.dataset.openLb) {
-      void openLightbox(Number(lbCard.dataset.openLb));
+    // Open lightbox from inline markdown image or thumbnail
+    const lbByIdEl = target.closest<HTMLElement>("[data-open-lb-id]");
+    if (lbByIdEl && lbByIdEl.dataset.openLbId) {
+      e.stopPropagation();
+      void openLightboxById(lbByIdEl.dataset.openLbId);
       return;
     }
     if (target.closest("#lbPrev")) {
@@ -3735,9 +3820,10 @@ function bindEvents(): void {
     }
   });
 
-  // Double-click notes preview to enter edit mode
+  // Double-click notes preview to enter edit mode (ignore clicks on images)
   document.addEventListener("dblclick", (e) => {
     const target = e.target as HTMLElement;
+    if (target.closest("[data-open-lb-id]") || target.closest("[data-del-img]")) return;
     if (target.closest("#detailNotesPreview")) {
       state.notesMode = "edit";
       renderDetail();
@@ -3785,7 +3871,10 @@ function bindEvents(): void {
         found.task.notes = el.value;
         found.task.updatedAt = Date.now();
         const prev = document.getElementById("readerPreview");
-        if (prev) prev.innerHTML = renderMarkdown(el.value, L().notesEmpty);
+        if (prev) {
+          prev.innerHTML = renderTaskNotesPreview(found.task);
+          hydrateVisibleImages();
+        }
         schedulePersist();
       }
     } else if (el.id === "calStartTimeInput") {
@@ -3860,6 +3949,16 @@ function bindEvents(): void {
         showToast(L().toastListCreated);
       }
     } else if (e.key === "Escape") {
+      const hadOverlayOpen =
+        Boolean(document.getElementById("selectPopover")?.classList.contains("open")) ||
+        Boolean(document.getElementById("datePopover")?.classList.contains("open")) ||
+        Boolean(document.getElementById("confirmMask")?.classList.contains("open")) ||
+        Boolean(document.getElementById("syncModalMask")?.classList.contains("open")) ||
+        Boolean(document.getElementById("lightboxMask")?.classList.contains("open")) ||
+        Boolean(document.getElementById("readerModalMask")?.classList.contains("open")) ||
+        state.addingTag ||
+        Boolean(state.inlineSubParentId) ||
+        state.addingList;
       if (state.inlineSubParentId) {
         state.inlineSubParentId = null;
         renderTaskList();
@@ -3885,6 +3984,9 @@ function bindEvents(): void {
       closeSyncModal();
       document.getElementById("lightboxMask")?.classList.remove("open");
       document.getElementById("readerModalMask")?.classList.remove("open");
+      if (!hadOverlayOpen && document.documentElement.dataset.layout === "sidebar") {
+        setDetailDrawerOpen(false);
+      }
     }
   });
 

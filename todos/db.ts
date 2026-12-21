@@ -727,9 +727,19 @@ export function escapeHtml(s: string): string {
     .replace(/"/g, "&quot;");
 }
 
+export function getReferencedImageIds(md: string): Set<string> {
+  const ids = new Set<string>();
+  const re = /!\[[^\]]*\]\(img:([A-Za-z0-9_-]{1,96})\)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(md || "")) !== null) {
+    ids.add(m[1]);
+  }
+  return ids;
+}
+
 export function renderMarkdown(md: string, emptyHint: string): string {
   if (!md || !md.trim()) {
-    return `<p class="md-empty">${escapeHtml(emptyHint)}</p>`;
+    return emptyHint ? `<p class="md-empty">${escapeHtml(emptyHint)}</p>` : "";
   }
   const blocks: string[] = [];
   let text = md.replace(/\r\n/g, "\n");
@@ -744,6 +754,10 @@ export function renderMarkdown(md: string, emptyHint: string): string {
   let inUl = false;
   const inline = (s: string) =>
     escapeHtml(s)
+      .replace(/!\[([^\]]*)\]\(img:([A-Za-z0-9_-]{1,96})\)/g, (_m, alt: string, id: string) => {
+        const safeId = escapeHtml(id);
+        return `<img class="notes-inline-img" data-blob-id="${safeId}" data-open-lb-id="${safeId}" alt="${alt}" title="${alt}" />`;
+      })
       .replace(/`([^`]+)`/g, "<code>$1</code>")
       .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
       .replace(/\*([^*]+)\*/g, "<em>$1</em>")
