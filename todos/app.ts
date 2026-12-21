@@ -392,6 +392,208 @@ interface AppState {
 
 const PANEL_WIDTH_STORAGE_KEY = "mcode-todos-panel-widths";
 const PANEL_WIDTH_KV_KEY = "todos.panelWidths";
+const UI_STATE_STORAGE_KEY = "mcode-todos-ui-state-v1";
+const TRACKED_EDIT_IDS = new Set([
+  "detailNotesInput",
+  "detailTitleInput",
+  "readerTextarea",
+  "qaTitle",
+  "searchInput",
+]);
+type TrackedEditId = "detailNotesInput" | "detailTitleInput" | "readerTextarea" | "qaTitle" | "searchInput";
+
+interface UiSessionSnapshot {
+  v: 1;
+  savedAt: number;
+  filterProjectId: string;
+  activeNav: string;
+  viewMode: "list" | "kanban";
+  searchOpen: boolean;
+  search: string;
+  doneCollapsed: boolean;
+  selectedId: string | null;
+  notesMode: "preview" | "edit";
+  expandedIds: string[];
+  qaTitle: string;
+  qa: AppState["qa"];
+  drawerOpen: boolean;
+  drawerFullPage: boolean;
+  returnStack: Array<{
+    taskId: string;
+    fullPage: boolean;
+    notesMode: "preview" | "edit";
+    scrollTop: number;
+  }>;
+  readerOpen: boolean;
+  readerMode: "split" | "preview";
+  scroll: {
+    taskScroll: number;
+    detailBody: number;
+    notesInput: number;
+    notesPreview: number;
+    readerInput: number;
+    readerPreview: number;
+  };
+  activeEdit: {
+    id: TrackedEditId;
+    selStart: number;
+    selEnd: number;
+  } | null;
+  unsavedTaskPatch: {
+    id: string;
+    title: string;
+    notes: string;
+    updatedAt: number;
+  } | null;
+}
+
+let uiRestoring = true;
+let uiSaveTimer: number | null = null;
+let lastActiveEdit: UiSessionSnapshot["activeEdit"] = null;
+let lastEditedTaskPatch: UiSessionSnapshot["unsavedTaskPatch"] = null;
+let lastScrollTops: UiSessionSnapshot["scroll"] = {
+  taskScroll: 0,
+  detailBody: 0,
+  notesInput: 0,
+  notesPreview: 0,
+  readerInput: 0,
+  readerPreview: 0,
+};
+
+function readCurrentScrollTops(): UiSessionSnapshot["scroll"] {
+  const num = (v: number | undefined, fallback: number) =>
+    typeof v === "number" && Number.isFinite(v) ? v : fallback;
+  const taskScrollEl = document.getElementById("taskScroll");
+  const detailBodyEl = document.getElementById("detailCol")?.querySelector<HTMLElement>(".detail-body");
+  const notesInputEl = document.getElementById("detailNotesInput");
+  const notesPreviewEl = document.getElementById("detailNotesPreview");
+  const readerInputEl = document.getElementById("readerTextarea");
+  const readerPreviewEl = document.getElementById("readerPreview");
+  return {
+    taskScroll: taskScrollEl ? num(taskScrollEl.scrollTop, lastScrollTops.taskScroll) : lastScrollTops.taskScroll,
+    detailBody: detailBodyEl ? num(detailBodyEl.scrollTop, lastScrollTops.detailBody) : lastScrollTops.detailBody,
+    notesInput: notesInputEl ? num(notesInputEl.scrollTop, lastScrollTops.notesInput) : lastScrollTops.notesInput,
+    notesPreview: notesPreviewEl
+      ? num(notesPreviewEl.scrollTop, lastScrollTops.notesPreview)
+      : lastScrollTops.notesPreview,
+    readerInput: readerInputEl ? num(readerInputEl.scrollTop, lastScrollTops.readerInput) : lastScrollTops.readerInput,
+    readerPreview: readerPreviewEl
+      ? num(readerPreviewEl.scrollTop, lastScrollTops.readerPreview)
+      : lastScrollTops.readerPreview,
+  };
+}
+
+function captureActiveEditFromElement(el: HTMLElement | null): void {
+  if (!el || !TRACKED_EDIT_IDS.has(el.id)) return;
+  const field = el as HTMLInputElement | HTMLTextAreaElement;
+  lastActiveEdit = {
+    id: el.id as TrackedEditId,
+    selStart: field.selectionStart ?? field.value.length,
+    selEnd: field.selectionEnd ?? field.value.length,
+  };
+}
+
+function saveUiSessionSnapshot(): void {
+  if (uiRestoring) return;
+  if (uiSaveTimer !== null) {
+    window.clearTimeout(uiSaveTimer);
+    uiSaveTimer = null;
+  }
+  const activeEl = document.activeElement as HTMLElement | null;
+  captureActiveEditFromElement(activeEl);
+  lastScrollTops = readCurrentScrollTops();
+  const detailCol = document.getElementById("detailCol");
+  const qaTitleEl = document.getElementById("qaTitle") as HTMLInputElement | null;
+  const readerMask = document.getElementById("readerModalMask");
+  const readerPreviewOnly = Boolean(document.getElementById("readerSplit")?.classList.contains("preview-only"));
+
+  const snap: UiSessionSnapshot = {
+    v: 1,
+    savedAt: Date.now(),
+    filterProjectId: state.filterProjectId,
+    activeNav: state.activeNav,
+    viewMode: state.viewMode,
+    searchOpen: state.searchOpen,
+    search: state.search,
+    doneCollapsed: state.doneCollapsed,
+    selectedId: state.selectedId,
+    notesMode: state.notesMode,
+    expandedIds: Array.from(state.expandedIds),
+    qaTitle: qaTitleEl?.value ?? "",
+    qa: { ...state.qa },
+    drawerOpen: Boolean(detailCol?.classList.contains("mobile-open")),
+    drawerFullPage: Boolean(detailCol?.classList.contains("mobile-full")),
+    returnStack: detailReturnStack.map((e) => ({
+      taskId: e.taskId,
+      fullPage: e.fullPage,
+      notesMode: e.notesMode,
+      scrollTop: e.scrollTop,
+    })),
+    readerOpen: Boolean(readerMask?.classList.contains("open")),
+    readerMode: readerPreviewOnly ? "preview" : "split",
+    scroll: lastScrollTops,
+    activeEdit: lastActiveEdit,
+    unsavedTaskPatch: lastEditedTaskPatch,
+  };
+  try {
+    window.localStorage.setItem(UI_STATE_STORAGE_KEY, JSON.stringify(snap));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function scheduleUiSessionSave(): void {
+  if (uiRestoring) return;
+  if (uiSaveTimer !== null) window.clearTimeout(uiSaveTimer);
+  uiSaveTimer = window.setTimeout(() => {
+    uiSaveTimer = null;
+    saveUiSessionSnapshot();
+  }, 150);
+}
+
+function readUiSessionSnapshot(): UiSessionSnapshot | null {
+  try {
+    const raw = window.localStorage.getItem(UI_STATE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<UiSessionSnapshot>;
+    if (!parsed || parsed.v !== 1) return null;
+    return parsed as UiSessionSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+function flushOnHideOrBlur(): void {
+  if (uiRestoring) return;
+  saveUiSessionSnapshot();
+  if (saveTimer !== null) {
+    window.clearTimeout(saveTimer);
+    saveTimer = null;
+    void saveSnapshot({
+      tasks: state.tasks,
+      lists: state.lists,
+      sortBy: state.sortBy,
+      panelWidths: state.panelWidths,
+      tombstones: state.tombstones,
+      lastSyncedAt: state.lastSyncedAt,
+    });
+  }
+  if (workerPushTimer !== null) {
+    window.clearTimeout(workerPushTimer);
+    workerPushTimer = null;
+    void pushWorkerState();
+  }
+}
+
+function setReaderMode(mode: "split" | "preview"): void {
+  document.querySelectorAll<HTMLElement>("[data-rmode]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.rmode === mode);
+  });
+  const previewOnly = mode === "preview";
+  const editPane = document.getElementById("readerEditPane");
+  if (editPane) editPane.style.display = previewOnly ? "none" : "flex";
+  document.getElementById("readerSplit")?.classList.toggle("preview-only", previewOnly);
+}
 const PANEL_BOUNDS = {
   navDefault: 196,
   navMin: 150,
@@ -1114,6 +1316,52 @@ function applyPanelWidths(): void {
   shell.style.setProperty("--detail-width", `${detail}px`);
 }
 
+interface DetailReturnEntry {
+  taskId: string;
+  fullPage: boolean;
+  notesMode: "preview" | "edit";
+  scrollTop: number;
+  underlayHtml: string;
+  underlayScrollTop: number;
+}
+
+const detailReturnStack: DetailReturnEntry[] = [];
+
+function clearDetailUnderlay(): void {
+  const underlay = document.getElementById("detailUnderlay");
+  if (!underlay) return;
+  underlay.classList.remove("open");
+  underlay.innerHTML = "";
+}
+
+function showDetailUnderlayFromHtml(html: string, scrollTop: number): void {
+  const underlay = document.getElementById("detailUnderlay");
+  if (!underlay) return;
+  underlay.innerHTML = html;
+  const body = underlay.querySelector<HTMLElement>(".detail-body");
+  if (body) body.scrollTop = scrollTop;
+  underlay.classList.add("open");
+}
+
+function captureCurrentDetailUnderlay(): { html: string; scrollTop: number } {
+  const col = document.getElementById("detailCol");
+  if (!col) return { html: "", scrollTop: 0 };
+  const liveBody = col.querySelector<HTMLElement>(".detail-body");
+  const scrollTop = liveBody?.scrollTop ?? 0;
+  const clone = col.cloneNode(true) as HTMLElement;
+  // Sync live textarea/input values and strip IDs to avoid duplicate DOM IDs.
+  const liveFields = col.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
+  const cloneFields = clone.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
+  liveFields.forEach((f, idx) => {
+    const cf = cloneFields[idx];
+    if (!cf) return;
+    if (cf.tagName === "TEXTAREA") cf.textContent = f.value;
+    else cf.setAttribute("value", f.value);
+  });
+  clone.querySelectorAll("[id]").forEach((el) => el.removeAttribute("id"));
+  return { html: clone.innerHTML, scrollTop };
+}
+
 function setDetailDrawerOpen(open: boolean, fullPage = false): void {
   const col = document.getElementById("detailCol");
   col?.classList.toggle("mobile-open", open);
@@ -1121,6 +1369,36 @@ function setDetailDrawerOpen(open: boolean, fullPage = false): void {
     col?.classList.toggle("mobile-full", fullPage);
   }
   document.getElementById("detailBackdrop")?.classList.toggle("open", open && !fullPage);
+  scheduleUiSessionSave();
+}
+
+function resetDetailDrawerStack(): void {
+  detailReturnStack.length = 0;
+  clearDetailUnderlay();
+}
+
+function closeOrPopDetailDrawer(): void {
+  while (detailReturnStack.length > 0) {
+    const prev = detailReturnStack.pop()!;
+    if (!findTaskWithPath(prev.taskId, state.tasks)) continue;
+    state.selectedId = prev.taskId;
+    state.notesMode = prev.notesMode;
+    state.addingTag = false;
+    renderTaskList();
+    renderDetail();
+    const body = document.getElementById("detailCol")?.querySelector<HTMLElement>(".detail-body");
+    if (body) body.scrollTop = prev.scrollTop;
+    const parentEntry = detailReturnStack[detailReturnStack.length - 1];
+    if (parentEntry && !prev.fullPage) {
+      showDetailUnderlayFromHtml(parentEntry.underlayHtml, parentEntry.underlayScrollTop);
+    } else {
+      clearDetailUnderlay();
+    }
+    setDetailDrawerOpen(true, prev.fullPage);
+    return;
+  }
+  clearDetailUnderlay();
+  setDetailDrawerOpen(false);
 }
 
 function updateResponsiveLayout(): void {
@@ -1129,6 +1407,7 @@ function updateResponsiveLayout(): void {
   if (document.documentElement.dataset.layout !== effective) {
     document.documentElement.dataset.layout = effective;
     if (effective !== "sidebar") {
+      resetDetailDrawerStack();
       setDetailDrawerOpen(false);
     }
     renderTaskList();
@@ -2456,6 +2735,7 @@ function openReaderModal(): void {
   prev.innerHTML = renderTaskNotesPreview(found.task);
   mask.classList.add("open");
   hydrateVisibleImages();
+  scheduleUiSessionSave();
 }
 
 /* ── Mutations ── */
@@ -2592,8 +2872,16 @@ function requestDeleteTask(id: string): void {
     markTaskTombstones(removed);
     if (state.selectedId === id) {
       state.selectedId = parentId ?? state.tasks[0]?.id ?? null;
-      if (document.documentElement.dataset.layout === "sidebar" && !parentId) {
-        setDetailDrawerOpen(false);
+      if (document.documentElement.dataset.layout === "sidebar") {
+        if (!parentId) {
+          resetDetailDrawerStack();
+          setDetailDrawerOpen(false);
+        } else if (detailReturnStack.length > 0) {
+          schedulePersist();
+          closeOrPopDetailDrawer();
+          showToast(L().toastDeleted, { node: removed, parentId, index: idx });
+          return;
+        }
       }
     }
     schedulePersist();
@@ -2627,9 +2915,18 @@ async function deleteTaskPermanently(id: string): Promise<void> {
     await deleteImageBlob(imgId);
   }
   await persistNow();
-  renderAll();
-  if (document.documentElement.dataset.layout === "sidebar" && !parentId) {
-    setDetailDrawerOpen(false);
+  if (document.documentElement.dataset.layout === "sidebar") {
+    if (!parentId) {
+      renderAll();
+      resetDetailDrawerStack();
+      setDetailDrawerOpen(false);
+    } else if (detailReturnStack.length > 0) {
+      closeOrPopDetailDrawer();
+    } else {
+      renderAll();
+    }
+  } else {
+    renderAll();
   }
   showToast(L().toastDeleted);
 }
@@ -3076,6 +3373,7 @@ function renderAll(opts?: { preserveFocus?: boolean }): void {
   renderTaskList();
   renderDetail(opts);
   updateQuickAddBadges();
+  scheduleUiSessionSave();
 }
 
 /* ── Event Wiring ── */
@@ -3496,21 +3794,58 @@ function bindEvents(): void {
     // Select task
     const selEl = target.closest<HTMLElement>("[data-select]");
     if (selEl && selEl.dataset.select) {
-      state.selectedId = selEl.dataset.select;
+      const nextId = selEl.dataset.select;
+      const isSidebar = document.documentElement.dataset.layout === "sidebar";
+      const detailCol = document.getElementById("detailCol");
+      const fromInsideDetail = Boolean(detailCol && detailCol.contains(selEl));
+      const detailOpen = Boolean(detailCol?.classList.contains("mobile-open"));
+      const detailWasFull = Boolean(detailCol?.classList.contains("mobile-full"));
+
+      // Returning directly to the previous task (e.g., via breadcrumb) pops cleanly.
+      const topReturn = detailReturnStack[detailReturnStack.length - 1];
+      if (isSidebar && fromInsideDetail && topReturn && topReturn.taskId === nextId) {
+        closeOrPopDetailDrawer();
+        return;
+      }
+
+      if (isSidebar) {
+        if (fromInsideDetail && detailOpen && state.selectedId && state.selectedId !== nextId) {
+          const snap = captureCurrentDetailUnderlay();
+          detailReturnStack.push({
+            taskId: state.selectedId,
+            fullPage: detailWasFull,
+            notesMode: state.notesMode,
+            scrollTop: snap.scrollTop,
+            underlayHtml: snap.html,
+            underlayScrollTop: snap.scrollTop,
+          });
+        } else if (!fromInsideDetail) {
+          resetDetailDrawerStack();
+        }
+      }
+
+      state.selectedId = nextId;
       state.addingTag = false;
       renderTaskList();
       renderDetail();
-      if (document.documentElement.dataset.layout === "sidebar") {
-        const selected = findTaskWithPath(selEl.dataset.select, state.tasks)?.task;
+
+      if (isSidebar) {
+        const selected = findTaskWithPath(nextId, state.tasks)?.task;
         const hasSubtasks = Boolean(selected && selected.children.length > 0);
+        const parentEntry = detailReturnStack[detailReturnStack.length - 1];
+        if (!hasSubtasks && parentEntry) {
+          showDetailUnderlayFromHtml(parentEntry.underlayHtml, parentEntry.underlayScrollTop);
+        } else {
+          clearDetailUnderlay();
+        }
         setDetailDrawerOpen(true, hasSubtasks);
       }
       return;
     }
 
-    // Sidebar drawer back button & backdrop click-outside close
+    // Sidebar drawer back button & backdrop click-outside close (pops back to parent detail if stacked)
     if (target.closest("#detailBackBtn") || target.closest("#detailBackdrop")) {
-      setDetailDrawerOpen(false);
+      closeOrPopDetailDrawer();
       return;
     }
 
@@ -3651,13 +3986,8 @@ function bindEvents(): void {
     }
     const rMode = target.closest<HTMLElement>("[data-rmode]");
     if (rMode && rMode.dataset.rmode) {
-      document.querySelectorAll<HTMLElement>("[data-rmode]").forEach((b) => {
-        b.classList.toggle("active", b === rMode);
-      });
-      const previewOnly = rMode.dataset.rmode === "preview";
-      const editPane = document.getElementById("readerEditPane");
-      if (editPane) editPane.style.display = previewOnly ? "none" : "flex";
-      document.getElementById("readerSplit")?.classList.toggle("preview-only", previewOnly);
+      setReaderMode(rMode.dataset.rmode === "preview" ? "preview" : "split");
+      scheduleUiSessionSave();
       return;
     }
 
@@ -3846,42 +4176,58 @@ function bindEvents(): void {
     const el = e.target as HTMLInputElement | HTMLTextAreaElement;
     if (el.id === "searchInput") {
       state.search = el.value;
+      captureActiveEditFromElement(el);
       renderTaskList();
+      scheduleUiSessionSave();
     } else if (el.id === "qaTitle") {
+      captureActiveEditFromElement(el);
       syncQuickAddExpanded();
+      scheduleUiSessionSave();
     } else if (el.id === "detailTitleInput" && state.selectedId) {
       const found = findTaskWithPath(state.selectedId, state.tasks);
       if (found) {
-        lastLocalTitleEditAt = Date.now();
+        const now = Date.now();
+        lastLocalTitleEditAt = now;
         found.task.title = el.value;
-        found.task.updatedAt = Date.now();
+        found.task.updatedAt = now;
+        lastEditedTaskPatch = { id: found.task.id, title: found.task.title, notes: found.task.notes, updatedAt: now };
+        captureActiveEditFromElement(el);
         el.style.height = "auto";
         el.style.height = `${el.scrollHeight}px`;
         schedulePersist();
         renderTaskList();
+        scheduleUiSessionSave();
       }
     } else if (el.id === "detailNotesInput" && state.selectedId) {
       const found = findTaskWithPath(state.selectedId, state.tasks);
       if (found) {
-        lastLocalNoteEditAt = Date.now();
+        const now = Date.now();
+        lastLocalNoteEditAt = now;
         found.task.notes = el.value;
-        found.task.updatedAt = Date.now();
+        found.task.updatedAt = now;
+        lastEditedTaskPatch = { id: found.task.id, title: found.task.title, notes: found.task.notes, updatedAt: now };
+        captureActiveEditFromElement(el);
         const cc = document.getElementById("notesCharCount");
         if (cc) cc.textContent = L().charsCount(el.value.length);
         schedulePersist();
+        scheduleUiSessionSave();
       }
     } else if (el.id === "readerTextarea" && state.selectedId) {
       const found = findTaskWithPath(state.selectedId, state.tasks);
       if (found) {
-        lastLocalNoteEditAt = Date.now();
+        const now = Date.now();
+        lastLocalNoteEditAt = now;
         found.task.notes = el.value;
-        found.task.updatedAt = Date.now();
+        found.task.updatedAt = now;
+        lastEditedTaskPatch = { id: found.task.id, title: found.task.title, notes: found.task.notes, updatedAt: now };
+        captureActiveEditFromElement(el);
         const prev = document.getElementById("readerPreview");
         if (prev) {
           prev.innerHTML = renderTaskNotesPreview(found.task);
           hydrateVisibleImages();
         }
         schedulePersist();
+        scheduleUiSessionSave();
       }
     } else if (el.id === "calStartTimeInput") {
       applySchedulePatch({ startTime: el.value });
@@ -3991,7 +4337,7 @@ function bindEvents(): void {
       document.getElementById("lightboxMask")?.classList.remove("open");
       document.getElementById("readerModalMask")?.classList.remove("open");
       if (!hadOverlayOpen && document.documentElement.dataset.layout === "sidebar") {
-        setDetailDrawerOpen(false);
+        closeOrPopDetailDrawer();
       }
     }
   });
@@ -4303,6 +4649,53 @@ function bindEvents(): void {
   window.addEventListener("pointerup", endPaneResize);
   window.addEventListener("pointercancel", endPaneResize);
 
+  // Track active input focus/selection & scroll positions for seamless cross-remount restore
+  document.addEventListener("focusin", (e) => {
+    const el = e.target as HTMLElement | null;
+    if (el && TRACKED_EDIT_IDS.has(el.id)) {
+      captureActiveEditFromElement(el);
+      scheduleUiSessionSave();
+    }
+  });
+  document.addEventListener("keyup", (e) => {
+    const el = e.target as HTMLElement | null;
+    if (el && TRACKED_EDIT_IDS.has(el.id)) captureActiveEditFromElement(el);
+  });
+  document.addEventListener("mouseup", (e) => {
+    const el = e.target as HTMLElement | null;
+    if (el && TRACKED_EDIT_IDS.has(el.id)) {
+      captureActiveEditFromElement(el);
+    } else if (el && !el.closest("[data-md-insert]")) {
+      lastActiveEdit = null;
+    }
+  });
+  document.addEventListener(
+    "scroll",
+    (e) => {
+      const el = e.target as HTMLElement | null;
+      if (!el) return;
+      if (
+        el.id === "taskScroll" ||
+        el.id === "detailNotesInput" ||
+        el.id === "detailNotesPreview" ||
+        el.id === "readerTextarea" ||
+        el.id === "readerPreview" ||
+        el.classList?.contains("detail-body")
+      ) {
+        lastScrollTops = readCurrentScrollTops();
+        scheduleUiSessionSave();
+      }
+    },
+    true,
+  );
+
+  window.addEventListener("blur", flushOnHideOrBlur);
+  window.addEventListener("pagehide", flushOnHideOrBlur);
+  window.addEventListener("beforeunload", flushOnHideOrBlur);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushOnHideOrBlur();
+  });
+
   window.addEventListener("resize", updateResponsiveLayout);
   window.addEventListener("focus", () => {
     if (!state.syncCfg.syncAuto || !isSyncConfigured()) return;
@@ -4406,6 +4799,20 @@ async function boot(): Promise<void> {
   // Reconcile with the worker store (AI edits made while the panel was closed).
   await syncWorkerStateOnBoot();
 
+  // Restore UI session snapshot (survives host webview unmount/remount on focus loss or layout switch).
+  const uiSnap = readUiSessionSnapshot();
+  if (uiSnap?.unsavedTaskPatch) {
+    const patch = uiSnap.unsavedTaskPatch;
+    const target = findTaskWithPath(patch.id, state.tasks)?.task;
+    if (target && patch.updatedAt > (target.updatedAt || 0)) {
+      target.title = patch.title;
+      target.notes = patch.notes;
+      target.updatedAt = patch.updatedAt;
+      lastEditedTaskPatch = patch;
+      void persistNow(true, true);
+    }
+  }
+
   if (!snap?.panelWidths) {
     try {
       const kvWidths = await window.mcode.storage.get<PanelWidths>(PANEL_WIDTH_KV_KEY);
@@ -4418,7 +4825,39 @@ async function boot(): Promise<void> {
   }
   applyPanelWidths();
 
-  if (state.tasks.length > 0 && document.documentElement.dataset.layout !== "sidebar") {
+  let restoredSelected = false;
+  if (uiSnap) {
+    if (
+      uiSnap.filterProjectId === "__all__" ||
+      state.projects.some((p) => p.id === uiSnap.filterProjectId)
+    ) {
+      state.filterProjectId = uiSnap.filterProjectId;
+    }
+    if (typeof uiSnap.activeNav === "string" && uiSnap.activeNav) {
+      const validList = !uiSnap.activeNav.startsWith("list:") || state.lists.some((l) => l.id === uiSnap.activeNav.slice(5));
+      if (validList) state.activeNav = uiSnap.activeNav;
+    }
+    if (uiSnap.viewMode === "list" || uiSnap.viewMode === "kanban") {
+      state.viewMode = uiSnap.viewMode;
+    }
+    if (typeof uiSnap.searchOpen === "boolean") state.searchOpen = uiSnap.searchOpen;
+    if (typeof uiSnap.search === "string") state.search = uiSnap.search;
+    if (typeof uiSnap.doneCollapsed === "boolean") state.doneCollapsed = uiSnap.doneCollapsed;
+    if (uiSnap.notesMode === "preview" || uiSnap.notesMode === "edit") state.notesMode = uiSnap.notesMode;
+    if (Array.isArray(uiSnap.expandedIds)) {
+      state.expandedIds = new Set(uiSnap.expandedIds.filter((id) => typeof id === "string"));
+    }
+    if (uiSnap.qa && typeof uiSnap.qa === "object") {
+      state.qa = { ...state.qa, ...uiSnap.qa };
+      if (!state.lists.some((l) => l.id === state.qa.listId)) state.qa.listId = "inbox";
+    }
+    if (uiSnap.selectedId && findTaskWithPath(uiSnap.selectedId, state.tasks)) {
+      state.selectedId = uiSnap.selectedId;
+      restoredSelected = true;
+    }
+  }
+
+  if (!restoredSelected && state.tasks.length > 0 && document.documentElement.dataset.layout !== "sidebar") {
     state.selectedId = state.tasks[0].id;
   }
 
@@ -4445,6 +4884,86 @@ async function boot(): Promise<void> {
   });
 
   renderAll();
+  if (uiSnap) {
+    const searchInputEl = document.getElementById("searchInput") as HTMLInputElement | null;
+    if (searchInputEl) searchInputEl.value = state.search;
+    setSearchOpen(state.searchOpen, false);
+    const qaTitleEl = document.getElementById("qaTitle") as HTMLInputElement | null;
+    if (qaTitleEl && typeof uiSnap.qaTitle === "string") {
+      qaTitleEl.value = uiSnap.qaTitle;
+    }
+    syncQuickAddExpanded();
+
+    if (document.documentElement.dataset.layout === "sidebar" && uiSnap.drawerOpen && state.selectedId) {
+      if (Array.isArray(uiSnap.returnStack)) {
+        const savedNotesMode = state.notesMode;
+        const savedSelectedId = state.selectedId;
+        detailReturnStack.length = 0;
+        for (const entry of uiSnap.returnStack) {
+          if (!findTaskWithPath(entry.taskId, state.tasks)) continue;
+          state.selectedId = entry.taskId;
+          state.notesMode = entry.notesMode === "edit" ? "edit" : "preview";
+          renderDetail();
+          const snapUnderlay = captureCurrentDetailUnderlay();
+          detailReturnStack.push({
+            taskId: entry.taskId,
+            fullPage: Boolean(entry.fullPage),
+            notesMode: state.notesMode,
+            scrollTop: entry.scrollTop || 0,
+            underlayHtml: snapUnderlay.html,
+            underlayScrollTop: entry.scrollTop || 0,
+          });
+        }
+        state.selectedId = savedSelectedId;
+        state.notesMode = savedNotesMode;
+        renderDetail();
+        const topParent = detailReturnStack[detailReturnStack.length - 1];
+        if (!uiSnap.drawerFullPage && topParent) {
+          showDetailUnderlayFromHtml(topParent.underlayHtml, topParent.underlayScrollTop);
+        }
+      }
+      setDetailDrawerOpen(true, Boolean(uiSnap.drawerFullPage));
+    }
+
+    if (uiSnap.readerOpen && state.selectedId) {
+      openReaderModal();
+      setReaderMode(uiSnap.readerMode === "preview" ? "preview" : "split");
+    }
+
+    if (uiSnap.scroll) {
+      lastScrollTops = { ...uiSnap.scroll };
+      const setScroll = (el: HTMLElement | null, val: number) => {
+        if (el && Number.isFinite(val) && val > 0) el.scrollTop = val;
+      };
+      setScroll(document.getElementById("taskScroll"), uiSnap.scroll.taskScroll);
+      setScroll(
+        document.getElementById("detailCol")?.querySelector<HTMLElement>(".detail-body") ?? null,
+        uiSnap.scroll.detailBody,
+      );
+      setScroll(document.getElementById("detailNotesInput"), uiSnap.scroll.notesInput);
+      setScroll(document.getElementById("detailNotesPreview"), uiSnap.scroll.notesPreview);
+      setScroll(document.getElementById("readerTextarea"), uiSnap.scroll.readerInput);
+      setScroll(document.getElementById("readerPreview"), uiSnap.scroll.readerPreview);
+    }
+
+    if (uiSnap.activeEdit && TRACKED_EDIT_IDS.has(uiSnap.activeEdit.id)) {
+      const el = document.getElementById(uiSnap.activeEdit.id) as HTMLInputElement | HTMLTextAreaElement | null;
+      if (el) {
+        lastActiveEdit = { ...uiSnap.activeEdit };
+        const s = Math.min(uiSnap.activeEdit.selStart, el.value.length);
+        const e = Math.min(uiSnap.activeEdit.selEnd, el.value.length);
+        try {
+          el.setSelectionRange(s, e);
+        } catch {
+          // ignore unsupported input types
+        }
+        if (document.hasFocus()) {
+          el.focus({ preventScroll: true });
+        }
+      }
+    }
+  }
+  uiRestoring = false;
   updateSyncStatusButton();
   if (state.syncCfg.syncAuto && isSyncConfigured()) {
     lastFocusSyncAt = Date.now();
