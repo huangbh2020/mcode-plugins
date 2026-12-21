@@ -525,7 +525,12 @@ function formatScheduleLabel(s: Pick<ScheduleFields, "startDate" | "startTime" |
 /* ── Persistence ── */
 
 let saveTimer: number | null = null;
-function schedulePersist(): void {
+let localMutationSeq = 0;
+
+function schedulePersist(opts?: { pushWorker?: boolean; triggerSync?: boolean }): void {
+  const pushWorker = opts?.pushWorker !== false;
+  const triggerSync = opts?.triggerSync !== false;
+  if (pushWorker) localMutationSeq++;
   if (saveTimer !== null) window.clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => {
     saveTimer = null;
@@ -538,11 +543,12 @@ function schedulePersist(): void {
       lastSyncedAt: state.lastSyncedAt,
     });
   }, 180);
-  scheduleWorkerPush();
-  scheduleAutoSync();
+  if (pushWorker) scheduleWorkerPush();
+  if (triggerSync) scheduleAutoSync();
 }
 
-async function persistNow(triggerSync = true): Promise<void> {
+async function persistNow(triggerSync = true, pushWorker = true): Promise<void> {
+  if (pushWorker) localMutationSeq++;
   if (saveTimer !== null) {
     window.clearTimeout(saveTimer);
     saveTimer = null;
@@ -555,7 +561,7 @@ async function persistNow(triggerSync = true): Promise<void> {
     tombstones: state.tombstones,
     lastSyncedAt: state.lastSyncedAt,
   });
-  scheduleWorkerPush();
+  if (pushWorker) scheduleWorkerPush();
   if (triggerSync) scheduleAutoSync();
 }
 
@@ -569,8 +575,19 @@ async function persistNow(triggerSync = true): Promise<void> {
  */
 let workerRev = 0;
 let workerPushTimer: number | null = null;
-/** Set right before persisting an AI-originated change so we do not echo it back. */
-let skipNextWorkerPush = false;
+let workerPushInFlight: Promise<boolean> | null = null;
+let workerPushPending = false;
+/** Timestamp of the most recent local keystroke in a notes textarea. */
+let lastLocalNoteEditAt = 0;
+/** Timestamp of the most recent local keystroke in the detail title textarea. */
+let lastLocalTitleEditAt = 0;
+/** Tracks active IME composition inside detail/reader text fields. */
+let isImeComposing = false;
+/** Set when a background renderDetail was deferred to protect active focus/IME. */
+let pendingDetailRerender = false;
+/** Task id & notes mode currently mounted in `#detailCol`. */
+let detailRenderedTaskId: string | null = null;
+let detailRenderedNotesMode: "preview" | "edit" | null = null;
 
 interface WorkerTaskOp {
   op: "create" | "update" | "delete";
@@ -602,11 +619,83 @@ function toRemotePayload(): RemoteTodosPayload {
   };
 }
 
-function scheduleWorkerPush(): void {
-  if (skipNextWorkerPush) {
-    skipNextWorkerPush = false;
-    return;
+function sameStringArray(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function sameImages(a: TodoNode["images"], b: TodoNode["images"]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].id !== b[i].id || a[i].name !== b[i].name || a[i].sizeBytes !== b[i].sizeBytes) {
+      return false;
+    }
   }
+  return true;
+}
+
+function sameTaskTree(a: TodoNode[], b: TodoNode[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.id !== y.id ||
+      x.title !== y.title ||
+      x.listId !== y.listId ||
+      x.projectId !== y.projectId ||
+      x.priority !== y.priority ||
+      x.done !== y.done ||
+      x.startDate !== y.startDate ||
+      x.startTime !== y.startTime ||
+      x.dueDate !== y.dueDate ||
+      x.dueTime !== y.dueTime ||
+      x.repeat !== y.repeat ||
+      x.notes !== y.notes ||
+      x.updatedAt !== y.updatedAt ||
+      x.completedAt !== y.completedAt ||
+      !sameStringArray(x.tags, y.tags) ||
+      !sameImages(x.images, y.images) ||
+      !sameTaskTree(x.children, y.children)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function hasPayloadDataChanged(a: RemoteTodosPayload, b: RemoteTodosPayload): boolean {
+  if (a.sortBy !== b.sortBy) return true;
+  if (a.lists.length !== b.lists.length) return true;
+  for (let i = 0; i < a.lists.length; i++) {
+    if (
+      a.lists[i].id !== b.lists[i].id ||
+      a.lists[i].name !== b.lists[i].name ||
+      a.lists[i].color !== b.lists[i].color
+    ) {
+      return true;
+    }
+  }
+  const aTombKeys = Object.keys(a.tombstones);
+  const bTombKeys = Object.keys(b.tombstones);
+  if (aTombKeys.length !== bTombKeys.length) return true;
+  for (const k of aTombKeys) {
+    if (a.tombstones[k] !== b.tombstones[k]) return true;
+  }
+  return !sameTaskTree(a.tasks, b.tasks);
+}
+
+function isEditingDetailField(): boolean {
+  if (isImeComposing) return true;
+  const active = document.activeElement as HTMLElement | null;
+  if (!active) return false;
+  if (active.tagName !== "INPUT" && active.tagName !== "TEXTAREA") return false;
+  const detailCol = document.getElementById("detailCol");
+  return Boolean(detailCol && detailCol.contains(active));
+}
+
+function scheduleWorkerPush(): void {
   if (workerPushTimer !== null) window.clearTimeout(workerPushTimer);
   workerPushTimer = window.setTimeout(() => {
     workerPushTimer = null;
@@ -615,17 +704,34 @@ function scheduleWorkerPush(): void {
 }
 
 async function pushWorkerState(): Promise<boolean> {
-  try {
-    const res = await window.mcode.plugin.request<{ ok: boolean; rev: number; merged?: boolean }>(
-      "tasks.replace",
-      { payload: toRemotePayload(), baseRev: workerRev },
-    );
-    if (typeof res?.rev === "number") workerRev = res.rev;
-    return true;
-  } catch (err) {
-    window.mcode.log.error(`tasks.replace failed: ${String(err)}`);
-    return false;
+  if (workerPushInFlight) {
+    // Wait for the current push to finish so we always send the latest `workerRev`,
+    // preventing overlapping pushes from triggering false `source: "merge"` events.
+    workerPushPending = true;
+    return workerPushInFlight;
   }
+  workerPushPending = false;
+  const run = (async () => {
+    try {
+      const res = await window.mcode.plugin.request<{ ok: boolean; rev: number; merged?: boolean }>(
+        "tasks.replace",
+        { payload: toRemotePayload(), baseRev: workerRev },
+      );
+      if (typeof res?.rev === "number" && res.rev > workerRev) workerRev = res.rev;
+      return true;
+    } catch (err) {
+      window.mcode.log.error(`tasks.replace failed: ${String(err)}`);
+      return false;
+    } finally {
+      workerPushInFlight = null;
+      if (workerPushPending) {
+        workerPushPending = false;
+        scheduleWorkerPush();
+      }
+    }
+  })();
+  workerPushInFlight = run;
+  return run;
 }
 
 /**
@@ -682,6 +788,16 @@ function applyWorkerChange(change: WorkerTaskChange): void {
   workerRev = change.rev;
 
   if (change.payload && Array.isArray(change.payload.tasks)) {
+    const activeEl = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
+    const prevSelectedId = state.selectedId;
+    const prevSelected = prevSelectedId ? findTaskWithPath(prevSelectedId, state.tasks)?.task : null;
+    const activeNotesVal =
+      activeEl && (activeEl.id === "detailNotesInput" || activeEl.id === "readerTextarea")
+        ? activeEl.value
+        : null;
+    const activeTitleVal =
+      activeEl && activeEl.id === "detailTitleInput" ? activeEl.value : null;
+
     state.tasks = normalizeTaskTree(change.payload.tasks);
     if (Array.isArray(change.payload.lists) && change.payload.lists.length > 0) {
       state.lists = change.payload.lists;
@@ -692,14 +808,37 @@ function applyWorkerChange(change: WorkerTaskChange): void {
     if (change.payload.tombstones && typeof change.payload.tombstones === "object") {
       state.tombstones = change.payload.tombstones;
     }
+
+    // Preserve live edits typed while the worker merge was in flight.
+    let needsRePush = false;
+    if (prevSelectedId && prevSelected) {
+      const mergedSelected = findTaskWithPath(prevSelectedId, state.tasks)?.task;
+      if (mergedSelected) {
+        if (activeNotesVal !== null && mergedSelected.notes !== activeNotesVal) {
+          mergedSelected.notes = activeNotesVal;
+          mergedSelected.updatedAt = Math.max(mergedSelected.updatedAt, prevSelected.updatedAt, Date.now());
+          needsRePush = true;
+        }
+        if (activeTitleVal !== null && mergedSelected.title !== activeTitleVal) {
+          mergedSelected.title = activeTitleVal;
+          mergedSelected.updatedAt = Math.max(mergedSelected.updatedAt, prevSelected.updatedAt, Date.now());
+          needsRePush = true;
+        }
+      }
+    }
+
     ensureSelectedTaskExists();
-    skipNextWorkerPush = true;
-    schedulePersist();
-    renderAll();
+    schedulePersist({ pushWorker: needsRePush });
+    renderAll({ preserveFocus: true });
     return;
   }
 
+  const activeEl = document.activeElement as HTMLTextAreaElement | null;
+  const activeTaskId = state.selectedId;
   const notices: string[] = [];
+  let touchedSelectedTask = false;
+  let updatedSelectedNotes: string | null = null;
+  let keptLocalEdit = false;
   for (const op of change.ops ?? []) {
     if (op.op === "create" && op.task) {
       const node = normalizeTaskTree([op.task])[0];
@@ -708,10 +847,12 @@ function applyWorkerChange(change: WorkerTaskChange): void {
       const parent = !existing && op.parentId ? findTaskWithPath(op.parentId, state.tasks) : null;
       if (existing) {
         Object.assign(existing.task, node);
+        if (existing.task.id === activeTaskId) touchedSelectedTask = true;
       } else if (parent) {
         parent.task.children.push(node);
         parent.task.updatedAt = Date.now();
         state.expandedIds.add(parent.task.id);
+        if (parent.task.id === activeTaskId) touchedSelectedTask = true;
       } else {
         state.tasks.unshift(node);
       }
@@ -725,6 +866,29 @@ function applyWorkerChange(change: WorkerTaskChange): void {
       const targetParentId = op.parentId === undefined ? currentParentId : op.parentId;
       // The AI never rewrites children through `update`; keep the live subtree.
       const nextNode: TodoNode = { ...found.task, ...incoming, children: found.task.children };
+      if (found.task.id === activeTaskId) {
+        touchedSelectedTask = true;
+        const notesBeingTyped =
+          activeEl &&
+          (activeEl.id === "detailNotesInput" || activeEl.id === "readerTextarea") &&
+          (isImeComposing || Date.now() - lastLocalNoteEditAt < 2500);
+        if (notesBeingTyped && nextNode.notes !== activeEl.value) {
+          nextNode.notes = activeEl.value;
+          nextNode.updatedAt = Math.max(nextNode.updatedAt, found.task.updatedAt, Date.now());
+          keptLocalEdit = true;
+        } else if (nextNode.notes !== found.task.notes) {
+          updatedSelectedNotes = nextNode.notes;
+        }
+        const titleBeingTyped =
+          activeEl &&
+          activeEl.id === "detailTitleInput" &&
+          (isImeComposing || Date.now() - lastLocalTitleEditAt < 2500);
+        if (titleBeingTyped && nextNode.title !== activeEl.value) {
+          nextNode.title = activeEl.value;
+          nextNode.updatedAt = Math.max(nextNode.updatedAt, found.task.updatedAt, Date.now());
+          keptLocalEdit = true;
+        }
+      }
       if (targetParentId !== currentParentId) {
         const idx = found.parentList.findIndex((x) => x.id === found.task.id);
         const targetParent = targetParentId ? findTaskWithPath(targetParentId, state.tasks) : null;
@@ -748,6 +912,7 @@ function applyWorkerChange(change: WorkerTaskChange): void {
         if (!found) continue;
         const idx = found.parentList.findIndex((x) => x.id === id);
         if (idx < 0) continue;
+        if (id === activeTaskId) touchedSelectedTask = true;
         const [removed] = found.parentList.splice(idx, 1);
         markTaskTombstones(removed);
         removedCount++;
@@ -757,9 +922,32 @@ function applyWorkerChange(change: WorkerTaskChange): void {
   }
   if (notices.length === 0) return;
   ensureSelectedTaskExists();
-  skipNextWorkerPush = true;
-  schedulePersist();
-  renderAll();
+  schedulePersist({ pushWorker: keptLocalEdit });
+  if (
+    updatedSelectedNotes !== null &&
+    activeEl &&
+    activeEl.id === "detailNotesInput" &&
+    state.selectedId === activeTaskId &&
+    !isImeComposing
+  ) {
+    const start = activeEl.selectionStart;
+    const end = activeEl.selectionEnd;
+    const scrollTop = activeEl.scrollTop;
+    activeEl.value = updatedSelectedNotes;
+    const clampedStart = Math.min(start, updatedSelectedNotes.length);
+    const clampedEnd = Math.min(end, updatedSelectedNotes.length);
+    activeEl.setSelectionRange(clampedStart, clampedEnd);
+    activeEl.scrollTop = scrollTop;
+    const cc = document.getElementById("notesCharCount");
+    if (cc) cc.textContent = L().charsCount(updatedSelectedNotes.length);
+  }
+  if (touchedSelectedTask || state.selectedId !== activeTaskId) {
+    renderAll({ preserveFocus: true });
+  } else {
+    renderNav();
+    renderTaskList();
+    updateQuickAddBadges();
+  }
   showToast(notices.join(" · "));
 }
 
@@ -1653,15 +1841,34 @@ function renderDetailSubTree(children: TodoNode[]): string {
     .join("");
 }
 
-function renderDetail(): void {
+function renderDetail(opts?: { preserveFocus?: boolean }): void {
   const c = L();
   const col = document.getElementById("detailCol");
   if (!col) return;
   const found = state.selectedId ? findTaskWithPath(state.selectedId, state.tasks) : null;
   if (!found) {
+    detailRenderedTaskId = null;
+    detailRenderedNotesMode = null;
+    pendingDetailRerender = false;
     col.innerHTML = `<div class="empty-state" style="margin-top:64px">${escapeHtml(c.emptyDetail)}<br/><span>${escapeHtml(c.emptyDetailHint)}</span></div>`;
     return;
   }
+
+  // Keep the live DOM intact while the user is editing a field in the same task
+  // (protects cursor focus, selection, undo stack, scroll position, and IME composition).
+  if (
+    opts?.preserveFocus &&
+    detailRenderedTaskId === state.selectedId &&
+    detailRenderedNotesMode === state.notesMode &&
+    isEditingDetailField()
+  ) {
+    pendingDetailRerender = true;
+    return;
+  }
+
+  detailRenderedTaskId = state.selectedId;
+  detailRenderedNotesMode = state.notesMode;
+  pendingDetailRerender = false;
 
   const { task, path } = found;
   const today = todayYMD();
@@ -2464,19 +2671,8 @@ async function runCloudSync(silent = false): Promise<boolean> {
         "sync.pull",
       );
       const remote = pullRes?.payload ?? null;
-      const localMaxUpdated = Math.max(
-        0,
-        ...flattenTasks(state.tasks).map((t) => t.updatedAt || 0),
-        ...Object.values(state.tombstones),
-      );
-      const localPayload: RemoteTodosPayload = {
-        schemaVersion: 1,
-        updatedAt: localMaxUpdated,
-        tasks: state.tasks,
-        lists: state.lists,
-        sortBy: state.sortBy,
-        tombstones: state.tombstones,
-      };
+      const seqAtMerge = localMutationSeq;
+      const localPayload = toRemotePayload();
 
       const merged = mergeRemotePayloads(localPayload, remote);
       const mergedImgIds = Array.from(new Set(collectAllImageIds(merged.tasks)));
@@ -2519,16 +2715,31 @@ async function runCloudSync(silent = false): Promise<boolean> {
 
       await window.mcode.plugin.request("sync.push", { payload: merged });
 
-      state.tasks = merged.tasks;
-      state.lists = merged.lists;
-      state.sortBy = merged.sortBy;
-      state.tombstones = merged.tombstones;
+      // If the user kept typing during the async WebDAV round-trip, re-merge
+      // against live local state so zero keystrokes are overwritten.
+      const editedDuringSync = localMutationSeq !== seqAtMerge;
+      const livePayload = editedDuringSync ? toRemotePayload() : localPayload;
+      const finalMerged = editedDuringSync ? mergeRemotePayloads(livePayload, merged) : merged;
+      const dataChanged = hasPayloadDataChanged(livePayload, finalMerged);
+
       state.lastSyncedAt = Date.now();
       state.syncPhase = "synced";
       state.syncError = "";
 
-      await persistNow(false);
-      renderAll();
+      if (dataChanged) {
+        state.tasks = finalMerged.tasks;
+        state.lists = finalMerged.lists;
+        state.sortBy = finalMerged.sortBy;
+        state.tombstones = finalMerged.tombstones;
+        await persistNow(false, true);
+        renderAll({ preserveFocus: true });
+      } else {
+        // Nothing changed locally vs merged: persist only lastSyncedAt without
+        // disturbing the worker push sequence or tearing down focused inputs.
+        await persistNow(false, false);
+      }
+      if (editedDuringSync) scheduleAutoSync();
+
       updateSyncStatusButton();
       if (document.getElementById("syncModalMask")?.classList.contains("open")) renderSyncModal();
       if (!silent) showToast(zh ? "已完成双向同步" : "Cloud sync completed");
@@ -2776,11 +2987,11 @@ function renderSyncModal(): void {
 
 /* ── Master Render ── */
 
-function renderAll(): void {
+function renderAll(opts?: { preserveFocus?: boolean }): void {
   applyStaticLabels();
   renderNav();
   renderTaskList();
-  renderDetail();
+  renderDetail(opts);
   updateQuickAddBadges();
 }
 
@@ -3318,7 +3529,11 @@ function bindEvents(): void {
       state.notesMode = nmBtn.dataset.notesMode;
       renderDetail();
       if (state.notesMode === "edit") {
-        (document.getElementById("detailNotesInput") as HTMLTextAreaElement | null)?.focus();
+        const ta = document.getElementById("detailNotesInput") as HTMLTextAreaElement | null;
+        if (ta) {
+          ta.focus();
+          ta.setSelectionRange(ta.value.length, ta.value.length);
+        }
       }
       return;
     }
@@ -3465,13 +3680,72 @@ function bindEvents(): void {
     }
   });
 
+  // Keep focus inside #detailNotesInput when clicking Markdown toolbar buttons
+  document.addEventListener("mousedown", (e) => {
+    const target = e.target as HTMLElement;
+    if (target.closest("[data-md-insert]")) {
+      e.preventDefault();
+    }
+  });
+
+  // Protect active IME composition and flush deferred detail re-renders on blur
+  const flushPendingDetailRerender = () => {
+    if (!pendingDetailRerender) return;
+    window.setTimeout(() => {
+      if (!pendingDetailRerender || isEditingDetailField()) return;
+      if (
+        document.getElementById("selectPopover")?.classList.contains("open") ||
+        document.getElementById("datePopover")?.classList.contains("open")
+      ) {
+        return;
+      }
+      renderDetail();
+    }, 0);
+  };
+  document.addEventListener("compositionstart", (e) => {
+    const el = e.target as HTMLElement | null;
+    if (
+      el &&
+      (el.id === "detailNotesInput" ||
+        el.id === "detailTitleInput" ||
+        el.id === "readerTextarea" ||
+        document.getElementById("detailCol")?.contains(el))
+    ) {
+      isImeComposing = true;
+    }
+  });
+  document.addEventListener("compositionend", (e) => {
+    const el = e.target as HTMLElement | null;
+    if (
+      el &&
+      (el.id === "detailNotesInput" ||
+        el.id === "detailTitleInput" ||
+        el.id === "readerTextarea" ||
+        document.getElementById("detailCol")?.contains(el))
+    ) {
+      isImeComposing = false;
+      flushPendingDetailRerender();
+    }
+  });
+  document.addEventListener("focusout", (e) => {
+    const el = e.target as HTMLElement | null;
+    if (el && (el.id === "detailNotesInput" || el.id === "detailTitleInput" || el.id === "readerTextarea" || document.getElementById("detailCol")?.contains(el))) {
+      if (isImeComposing) isImeComposing = false;
+      flushPendingDetailRerender();
+    }
+  });
+
   // Double-click notes preview to enter edit mode
   document.addEventListener("dblclick", (e) => {
     const target = e.target as HTMLElement;
     if (target.closest("#detailNotesPreview")) {
       state.notesMode = "edit";
       renderDetail();
-      (document.getElementById("detailNotesInput") as HTMLTextAreaElement | null)?.focus();
+      const ta = document.getElementById("detailNotesInput") as HTMLTextAreaElement | null;
+      if (ta) {
+        ta.focus();
+        ta.setSelectionRange(ta.value.length, ta.value.length);
+      }
     }
   });
 
@@ -3486,6 +3760,7 @@ function bindEvents(): void {
     } else if (el.id === "detailTitleInput" && state.selectedId) {
       const found = findTaskWithPath(state.selectedId, state.tasks);
       if (found) {
+        lastLocalTitleEditAt = Date.now();
         found.task.title = el.value;
         found.task.updatedAt = Date.now();
         el.style.height = "auto";
@@ -3496,6 +3771,7 @@ function bindEvents(): void {
     } else if (el.id === "detailNotesInput" && state.selectedId) {
       const found = findTaskWithPath(state.selectedId, state.tasks);
       if (found) {
+        lastLocalNoteEditAt = Date.now();
         found.task.notes = el.value;
         found.task.updatedAt = Date.now();
         const cc = document.getElementById("notesCharCount");
@@ -3505,6 +3781,7 @@ function bindEvents(): void {
     } else if (el.id === "readerTextarea" && state.selectedId) {
       const found = findTaskWithPath(state.selectedId, state.tasks);
       if (found) {
+        lastLocalNoteEditAt = Date.now();
         found.task.notes = el.value;
         found.task.updatedAt = Date.now();
         const prev = document.getElementById("readerPreview");
@@ -4050,7 +4327,7 @@ async function boot(): Promise<void> {
   window.mcode.on("project.changed", (p: { projects?: ProjectRef[] }) => {
     if (Array.isArray(p?.projects)) {
       state.projects = p.projects;
-      renderAll();
+      renderAll({ preserveFocus: true });
     }
   });
   window.mcode.on("worker.event", (p: { event?: string; payload?: unknown }) => {
