@@ -139,6 +139,10 @@ const state = {
   /** File pane navigation history (back / forward), each step remembering selection and scroll offset. */
   navBack: [] as NavStep[],
   navFwd: [] as NavStep[],
+  /** Per-server file pane state so switching servers or host tabs preserves cwd, history, filter, selection and scroll. */
+  fileStates: {} as Record<string, { cwd: string; sel: string | null; fileQuery: string; navBack: NavStep[]; navFwd: NavStep[]; top: number }>,
+  /** Guard preventing premature snapshot writes while init() is restoring saved UI state. */
+  uiRestoring: true,
   /** True while the path bar shows its text input. */
   pathEditing: false,
   transfers: new Map<string, TransferInfo>(),
@@ -367,18 +371,45 @@ function pulseConnect() {
     window.setTimeout(() => el.classList.remove("pulse"), 1600);
   }
 }
+function captureCurrentServerFileState() {
+  if (!state.activeProfileId) return;
+  state.fileStates[state.activeProfileId] = {
+    cwd: state.cwd,
+    sel: state.sel,
+    fileQuery: state.fileQuery,
+    navBack: state.navBack.slice(-40),
+    navFwd: state.navFwd.slice(-40),
+    top: $("#fileList")?.scrollTop || 0,
+  };
+}
 async function selectServer(id: string) {
   const p = profileById(id); if (!p) return;
   if (state.activeProfileId === id) return;
-  state.activeProfileId = id; state.sel = null; state.fileQuery = ""; ($<HTMLInputElement>("#fileSearch"))!.value = "";
-  state.cwd = ""; state.entries = []; state.fileLoading = false; state.navBack = []; state.navFwd = [];
+  captureCurrentServerFileState();
+  state.activeProfileId = id;
+  const savedFs = state.fileStates[id];
+  state.sel = savedFs?.sel ?? null;
+  state.fileQuery = savedFs?.fileQuery ?? "";
+  const fsInp = $<HTMLInputElement>("#fileSearch");
+  if (fsInp) fsInp.value = state.fileQuery;
+  state.cwd = ""; state.entries = []; state.fileLoading = false;
+  state.navBack = savedFs?.navBack ? savedFs.navBack.slice() : [];
+  state.navFwd = savedFs?.navFwd ? savedFs.navFwd.slice() : [];
   lsSet(KEY_ACTIVE, { id });
   renderServers(); renderHeader(); renderTabs(); renderFiles(); renderStatus();
   setDock(state.dock);
-  const tab = state.tabs.find((t) => t.profileId === id && t.status === "open") || state.tabs.find((t) => t.profileId === id);
-  if (tab) setActiveTab(tab.id, false);
+  const curTab = activeTab();
+  if (!curTab || curTab.profileId !== id) {
+    const tab = state.tabs.find((t) => t.profileId === id && t.status === "open") || state.tabs.find((t) => t.profileId === id);
+    if (tab) setActiveTab(tab.id, false);
+  }
   refreshOverlay();
-  if (isConnected(id)) { const paths = lsGet<Record<string, string>>("paths") || {}; void loadFiles(paths[id] || p.lastPath || ".", true); }
+  if (isConnected(id)) {
+    const paths = lsGet<Record<string, string>>("paths") || {};
+    const targetPath = savedFs?.cwd || paths[id] || p.lastPath || ".";
+    void loadFiles(targetPath, true, { sel: savedFs?.sel ?? null, scroll: "keep", top: savedFs?.top || 0 });
+  }
+  scheduleUiSave();
 }
 async function disconnectProfile(id: string) {
   const p = profileById(id); if (!p) return;
@@ -560,6 +591,8 @@ async function loadFiles(path: string, silent = false, opts: { sel?: string | nu
     const mode: ScrollMode = opts.scroll || (same ? "keep" : "top");
     if (mode === "sel" && state.sel) scrollSelIntoView();
     else list.scrollTop = mode === "keep" ? (opts.top !== undefined ? opts.top : keepTop) : 0;
+    captureCurrentServerFileState();
+    scheduleUiSave();
   } catch (err) {
     if (reqId !== filesReq || state.activeProfileId !== p.id) return;
     state.fileLoading = false; renderFiles();
@@ -1251,7 +1284,7 @@ async function deleteProfileFlow(p: Profile) {
     showToast(`已删除 ${p.name}`, "ok");
   } catch (err) { showToast(`删除失败：${errText(err)}`, "err"); }
 }
-async function refreshState() {
+async function refreshState(skipRender = false) {
   try {
     const s = await req<{ bootId: string; profiles: Profile[]; sessions: SessionInfo[]; shells: ShellInfo[]; transfers: TransferInfo[] }>("ssh.getState", {});
     const bootChanged = state.bootId && state.bootId !== s.bootId;
@@ -1261,7 +1294,9 @@ async function refreshState() {
     state.shells = new Map(s.shells.map((x) => [x.streamId, x]));
     if (bootChanged) for (const t of state.tabs) if (t.streamId && !state.shells.get(t.streamId)?.alive) { t.streamId = null; t.status = "exited"; t.lastExit = "会话已结束"; }
     for (const t of s.transfers || []) if (!state.transfers.has(t.transferId)) state.transfers.set(t.transferId, t);
-    renderServers(); renderHeader(); renderTabs(); renderFiles(); renderStatus(); renderXfer();
+    if (!skipRender) {
+      renderServers(); renderHeader(); renderTabs(); renderFiles(); renderStatus(); renderXfer();
+    }
   } catch (err) { log("warn", `getState failed: ${errText(err)}`); }
 }
 
@@ -1577,7 +1612,59 @@ function onTransferFinished(ev: string, p: TransferInfo) {
   upsertTransfer({ ...p, state: st, finishedAt: p.finishedAt || Date.now() });
 }
 
-/* ── Layout ── */
+/* ── UI Session Snapshot & Layout (survives host tab switches & sidebar ↔ mainTab remounts) ── */
+const KEY_UI_STATE = "uiState.v1";
+interface SshUiSnapshot {
+  v: 1;
+  bootId: string;
+  savedAt: number;
+  activeProfileId: string;
+  hfilter: "all" | "user" | "ai";
+  histQuery: string;
+  fileStates: Record<string, { cwd: string; sel: string | null; fileQuery: string; navBack: NavStep[]; navFwd: NavStep[]; top: number }>;
+  termSearchOpen: boolean;
+  termSearchQuery: string;
+  scroll: { srvList: number; dockHist: number; dockXfer: number };
+}
+let uiSaveTimer = 0;
+function saveUiSnapshot() {
+  if (state.uiRestoring) return;
+  if (uiSaveTimer) { window.clearTimeout(uiSaveTimer); uiSaveTimer = 0; }
+  captureCurrentServerFileState();
+  const snap: SshUiSnapshot = {
+    v: 1,
+    bootId: state.bootId,
+    savedAt: Date.now(),
+    activeProfileId: state.activeProfileId,
+    hfilter: state.hfilter,
+    histQuery: state.histQuery,
+    fileStates: state.fileStates,
+    termSearchOpen: $("#termSearch")?.classList.contains("open") || false,
+    termSearchQuery: $<HTMLInputElement>("#termSearchInput")?.value || "",
+    scroll: {
+      srvList: $("#srvList")?.scrollTop || 0,
+      dockHist: $("#dockHist")?.scrollTop || 0,
+      dockXfer: $("#dockXfer")?.scrollTop || 0,
+    },
+  };
+  lsSet(KEY_UI_STATE, snap);
+}
+function scheduleUiSave() {
+  if (state.uiRestoring) return;
+  if (uiSaveTimer) window.clearTimeout(uiSaveTimer);
+  uiSaveTimer = window.setTimeout(() => { uiSaveTimer = 0; saveUiSnapshot(); }, 150);
+}
+function readUiSnapshot(): SshUiSnapshot | null {
+  const raw = lsGet<Partial<SshUiSnapshot>>(KEY_UI_STATE);
+  if (!raw || raw.v !== 1) return null;
+  return raw as SshUiSnapshot;
+}
+function flushUiState() {
+  if (state.uiRestoring) return;
+  persistTabs();
+  saveUiSnapshot();
+  void persistLayout();
+}
 let layoutSaveTimer = 0;
 function persistLayoutDebounced() { window.clearTimeout(layoutSaveTimer); layoutSaveTimer = window.setTimeout(() => void persistLayout(), 400); }
 async function persistLayout() {
@@ -1750,10 +1837,10 @@ function bindStatic() {
       const fa = t.closest<HTMLElement>("[data-fact]");
       // The second click of a double-click that lands on a row button must not re-trigger the dialog it just opened.
       if (fa) { if ((e as MouseEvent).detail >= 2) return; void fileAction(fa.dataset.fact!, entry); return; }
-      state.sel = fr.dataset.name || null; updateFileSelection();
+      state.sel = fr.dataset.name || null; updateFileSelection(); scheduleUiSave();
       return;
     }
-    const hf = t.closest<HTMLElement>("[data-hfilter]"); if (hf) { state.hfilter = hf.dataset.hfilter as typeof state.hfilter; renderHist(); return; }
+    const hf = t.closest<HTMLElement>("[data-hfilter]"); if (hf) { state.hfilter = hf.dataset.hfilter as typeof state.hfilter; renderHist(); scheduleUiSave(); return; }
     if (t.closest("#histClear")) { void (async () => { if (await askConfirm("清空审计历史", "所有命令记录（含 AI 调用）将被删除。", { danger: true, okLabel: "清空" })) { await req("history.clear").catch(() => undefined); await loadHistory(); } })(); return; }
     const ha = t.closest<HTMLElement>("[data-hact]"); if (ha) { const rows = state.hist.filter((h) => (state.hfilter === "all" || h.source === state.hfilter) && (!state.histQuery.trim() || h.cmd.toLowerCase().includes(state.histQuery.trim().toLowerCase()))); const h = rows[Number(ha.dataset.hi)]; if (h) void onHistoryAction(ha.dataset.hact!, h); return; }
     const xa = t.closest<HTMLElement>("[data-xact]"); if (xa) { const row = xa.closest<HTMLElement>("[data-xid]"); if (row) void onXferAction(xa.dataset.xact!, row.dataset.xid!); return; }
@@ -1848,23 +1935,26 @@ function bindStatic() {
     if (k === "F2") { e.preventDefault(); openProfileModal(p); return; }
     if (k === "Delete") { e.preventDefault(); void deleteProfileFlow(p); return; }
   });
-  $("#fileSearch")!.addEventListener("input", (e) => { state.fileQuery = (e.target as HTMLInputElement).value; renderFiles(); });
-  $("#btnFileSearchClear")!.addEventListener("click", () => { state.fileQuery = ""; ($<HTMLInputElement>("#fileSearch"))!.value = ""; renderFiles(); });
-  $("#dockHist")!.addEventListener("input", (e) => { const inp = e.target as HTMLInputElement; if (inp.id !== "histSearch") return; state.histQuery = inp.value; const pos = inp.selectionStart; renderHist(); const next = $<HTMLInputElement>("#histSearch"); if (next) { next.focus(); next.setSelectionRange(pos, pos); } });
-  $("#btnHidden")!.addEventListener("click", toggleHidden);
-  $("#btnUp")!.addEventListener("click", goUp);
-  $("#btnHome")!.addEventListener("click", goHome);
-  $("#btnBack")!.addEventListener("click", () => void goBack());
-  $("#btnForward")!.addEventListener("click", () => void goForward());
-  $("#btnRefresh")!.addEventListener("click", () => void refreshFiles());
-  $("#fileSort")!.addEventListener("click", () => { if (isConnected(state.activeProfileId)) openMenu(sortItems(), $<HTMLButtonElement>("#fileSort")!); });
-  $("#btnNewDir")!.addEventListener("click", () => void createNew("dir"));
-  $("#btnNewFile")!.addEventListener("click", () => void createNew("file"));
-  $("#btnUpload")!.addEventListener("click", () => void pickAndUpload(false));
+  $("#fileSearch")?.addEventListener("input", (e) => { state.fileQuery = (e.target as HTMLInputElement).value; renderFiles(); scheduleUiSave(); });
+  $("#btnFileSearchClear")?.addEventListener("click", () => { state.fileQuery = ""; const inp = $<HTMLInputElement>("#fileSearch"); if (inp) inp.value = ""; renderFiles(); scheduleUiSave(); });
+  $("#dockHist")?.addEventListener("input", (e) => { const inp = e.target as HTMLInputElement; if (inp.id !== "histSearch") return; state.histQuery = inp.value; const pos = inp.selectionStart; renderHist(); const next = $<HTMLInputElement>("#histSearch"); if (next) { next.focus(); next.setSelectionRange(pos, pos); } scheduleUiSave(); });
+  ["#srvList", "#fileList", "#dockHist", "#dockXfer"].forEach((sel) => {
+    $(sel)?.addEventListener("scroll", () => scheduleUiSave(), { passive: true });
+  });
+  $("#btnHidden")?.addEventListener("click", toggleHidden);
+  $("#btnUp")?.addEventListener("click", goUp);
+  $("#btnHome")?.addEventListener("click", goHome);
+  $("#btnBack")?.addEventListener("click", () => void goBack());
+  $("#btnForward")?.addEventListener("click", () => void goForward());
+  $("#btnRefresh")?.addEventListener("click", () => void refreshFiles());
+  $("#fileSort")?.addEventListener("click", () => { if (isConnected(state.activeProfileId)) openMenu(sortItems(), $<HTMLButtonElement>("#fileSort")!); });
+  $("#btnNewDir")?.addEventListener("click", () => void createNew("dir"));
+  $("#btnNewFile")?.addEventListener("click", () => void createNew("file"));
+  $("#btnUpload")?.addEventListener("click", () => void pickAndUpload(false));
   $("#btnUploadDir")?.addEventListener("click", () => void pickAndUpload(true));
-  $("#btnCdHere")!.addEventListener("click", () => void cdInTerminal(state.cwd));
-  $("#btnNewServer")!.addEventListener("click", () => openProfileModal());
-  $("#btnEmptyNew")!.addEventListener("click", () => openProfileModal());
+  $("#btnCdHere")?.addEventListener("click", () => void cdInTerminal(state.cwd));
+  $("#btnNewServer")?.addEventListener("click", () => openProfileModal());
+  $("#btnEmptyNew")?.addEventListener("click", () => openProfileModal());
   $("#btnEmptyImport")!.addEventListener("click", () => showToast("~/.ssh/config 导入将在 v1.1 提供", "warn"));
   $("#btnFilesToggle")!.addEventListener("click", toggleFilesPane);
   $("#btnNewTerm")!.addEventListener("click", () => void openNewTab());
@@ -1895,8 +1985,8 @@ function bindStatic() {
   $$('#profileModal input[name="pfKeySrc"]').forEach((r) => r.addEventListener("change", syncKeySourceCards));
   $$('#profileModal input[name="pfSave"]').forEach((r) => r.addEventListener("change", syncSaveCards));
   $("#conflictModal")!.addEventListener("change", (e) => { if ((e.target as HTMLElement).closest("#cfOptions")) $$("#cfOptions .radio-card").forEach((rc) => rc.classList.toggle("active", (rc.querySelector("input") as HTMLInputElement).checked)); });
-  $("#btnTermSearchClose")!.addEventListener("click", closeSearch);
-  $("#termSearchInput")!.addEventListener("input", () => searchNext(1));
+  $("#btnTermSearchClose")?.addEventListener("click", () => { closeSearch(); scheduleUiSave(); });
+  $("#termSearchInput")?.addEventListener("input", () => { searchNext(1); scheduleUiSave(); });
   /* drag & drop upload */
   const col = $("#fileCol")!;
   let dragDepth = 0;
@@ -1905,7 +1995,10 @@ function bindStatic() {
   col.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; col.classList.remove("drop-open"); } });
   col.addEventListener("drop", (e) => { e.preventDefault(); dragDepth = 0; col.classList.remove("drop-open"); const dt = (e as DragEvent).dataTransfer; if (!dt) return; void collectDropItems(dt).then((items) => enqueueUploads(items)); });
   window.addEventListener("resize", () => { computeLayout(); requestAnimationFrame(fitActive); });
-  window.addEventListener("pagehide", () => { persistTabs(); void persistLayout(); });
+  window.addEventListener("pagehide", flushUiState);
+  window.addEventListener("beforeunload", flushUiState);
+  window.addEventListener("blur", flushUiState);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushUiState(); });
 }
 async function onServerClick(id: string) {
   closeModal("pickerModal");
@@ -1996,20 +2089,57 @@ async function init() {
       }
     } catch (err) { log("warn", `host init: ${String(err)}`); }
   }
-  await refreshState();
-  void loadHistory(); // the history dock used to stay empty until the first new command arrived
+  await refreshState(true);
   await restoreLayout();
+  const uiSnap = readUiSnapshot();
+  if (uiSnap) {
+    if (uiSnap.hfilter === "all" || uiSnap.hfilter === "user" || uiSnap.hfilter === "ai") state.hfilter = uiSnap.hfilter;
+    if (typeof uiSnap.histQuery === "string") state.histQuery = uiSnap.histQuery;
+    if (uiSnap.fileStates && typeof uiSnap.fileStates === "object") {
+      // File navigation history & cwd belong to the same worker lifetime; on cold boot keep only the path fallback.
+      const sameBoot = Boolean(uiSnap.bootId && uiSnap.bootId === state.bootId);
+      for (const [pid, fs] of Object.entries(uiSnap.fileStates)) {
+        if (!fs || typeof fs !== "object") continue;
+        state.fileStates[pid] = {
+          cwd: typeof fs.cwd === "string" ? fs.cwd : "",
+          sel: sameBoot && typeof fs.sel === "string" ? fs.sel : null,
+          fileQuery: sameBoot && typeof fs.fileQuery === "string" ? fs.fileQuery : "",
+          navBack: sameBoot && Array.isArray(fs.navBack) ? fs.navBack.slice(-40) : [],
+          navFwd: sameBoot && Array.isArray(fs.navFwd) ? fs.navFwd.slice(-40) : [],
+          top: sameBoot && typeof fs.top === "number" ? fs.top : 0,
+        };
+      }
+    }
+  }
   await restoreTabs();
   const last = lsGet<{ id: string }>(KEY_ACTIVE);
-  const target = profileById(last?.id || "") || state.profiles[0] || null;
+  const target = profileById(uiSnap?.activeProfileId || last?.id || "") || state.profiles[0] || null;
   computeLayout();
   if (target) {
     await selectServer(target.id);
-    if (isConnected(target.id)) { const paths = lsGet<Record<string, string>>("paths") || {}; void loadFiles(paths[target.id] || target.lastPath || ".", true); }
-  } else { renderServers(); renderHeader(); renderTabs(); renderFiles(); renderStatus(); refreshOverlay(); }
+  } else {
+    renderServers(); renderHeader(); renderTabs(); renderFiles(); renderStatus(); renderXfer(); refreshOverlay();
+  }
+  renderXfer();
+  void loadHistory().then(() => {
+    if (uiSnap?.scroll?.dockHist) {
+      const dh = $("#dockHist"); if (dh) dh.scrollTop = uiSnap.scroll.dockHist;
+    }
+  });
+  if (uiSnap && uiSnap.bootId && uiSnap.bootId === state.bootId) {
+    if (uiSnap.termSearchOpen && activeTab()) {
+      $("#termSearch")?.classList.add("open");
+      const tsInp = $<HTMLInputElement>("#termSearchInput");
+      if (tsInp) tsInp.value = uiSnap.termSearchQuery || "";
+    }
+    requestAnimationFrame(() => {
+      if (uiSnap.scroll?.srvList) { const el = $("#srvList"); if (el) el.scrollTop = uiSnap.scroll.srvList; }
+      if (uiSnap.scroll?.dockXfer) { const el = $("#dockXfer"); if (el) el.scrollTop = uiSnap.scroll.dockXfer; }
+    });
+  }
+  state.uiRestoring = false;
   new ResizeObserver(() => computeLayout()).observe($("#appShell")!);
   window.setInterval(() => renderStatus(), 1000);
-  window.setInterval(() => { if (state.tabs.length && hasMcode()) void req("ping").catch(() => undefined); }, 60000);
-  window.addEventListener("beforeunload", () => { persistTabs(); void persistLayout(); });
+  window.setInterval(() => { if (hasMcode() && (state.sessions.size > 0 || state.tabs.length > 0)) void req("ping").catch(() => undefined); }, 30000);
 }
 void init();

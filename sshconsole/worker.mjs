@@ -35,14 +35,10 @@ const AUTH_TYPES = new Set(["password", "key", "agent", "kbd"]);
 const AI_POLICIES = new Set(["disabled", "readonly", "ask"]);
 const DEFAULT_PORT = 22;
 /**
- * Panel presence. While SSH sessions exist the worker asks the panel for a heartbeat every PRESENCE_TICK_MS. A panel
- * that stops answering for PANEL_AWAY_MS is gone (closed, or its frame died) and every session it owned is closed, so
- * closing the panel always logs out. A remount (sidebar ↔ main tab, dev hot-reload) answers again within a second or
- * two and keeps its terminals. The heartbeat is worker-initiated on purpose: timers inside a hidden <webview> are
- * throttled down to one wake-up per minute by Chromium, IPC message handling is not.
+ * Session lifecycle: switching to another host tab may unmount or throttle the plugin webview for
+ * minutes at a time, so live SSH sessions and PTY shells stay alive for the worker's lifetime
+ * (until the user explicitly disconnects or the host disposes/recycles the worker).
  */
-const PRESENCE_TICK_MS = 3000;
-const PANEL_AWAY_MS = Math.max(PRESENCE_TICK_MS * 2, Number(process.env.SSHC_PANEL_AWAY_MS) || 15000);
 
 const FACTS_CMD =
   "echo __MCODE_FACTS__; ( . /etc/os-release 2>/dev/null && echo \"os=$PRETTY_NAME\" ); " +
@@ -66,13 +62,7 @@ const transfers = new Map();
 const pendingHostKeys = new Map();
 /** Keyboard-interactive prompts awaiting a UI answer, keyed by profileId. */
 const pendingKbd = new Map();
-/** True from the first panel RPC until the panel has been silent for PANEL_AWAY_MS. */
-let panelAttached = false;
 let lastPanelAt = 0;
-let lastPresenceTick = 0;
-let presenceTimer = null;
-/** profileIds whose session is to be closed as soon as it is idle (the panel went away, or a fresh panel attached). */
-const staleSessions = new Set();
 let profilesCache = null;
 let knownHostsCache = null;
 let historyShardsCache = null;
@@ -341,7 +331,6 @@ function markDead(profileId, reason) {
   if (!s) return;
   s.dead = true;
   sessions.delete(profileId);
-  staleSessions.delete(profileId);
   failTransfersOf(profileId, "连接已断开");
   for (const sh of shells.values()) if (sh.profileId === profileId) sh.alive = false;
   log("warn", `SSH session ${s.profile?.name || profileId} closed (${reason || "unknown"})`);
@@ -353,9 +342,7 @@ async function closeSession(profileId, reason = "user") {
   if (!s) return;
   sessions.delete(profileId);
   s.dead = true;
-  staleSessions.delete(profileId);
-  // Uploads / downloads are pumped by the panel; without a connection (or a panel) they would hang "active" forever.
-  failTransfersOf(profileId, reason === "panel-closed" || reason === "fresh-panel" ? "连接已断开（面板已关闭）" : "连接已断开");
+  failTransfersOf(profileId, "连接已断开");
   try {
     s.client.end();
   } catch {
@@ -383,73 +370,8 @@ async function closeAllSessions() {
   for (const id of Array.from(sessions.keys())) await closeSession(id, "dispose");
 }
 
-/* ── Panel presence: SSH sessions live and die with the panel that opened them ── */
-function sessionBusy(profileId) {
-  for (const e of execs.values()) if (e.profileId === profileId) return true;
-  return false;
-}
-
-/** Close every stale session that is idle; one still running a command is left alone until that command returns. */
-function reapStaleSessions(reason) {
-  for (const id of Array.from(staleSessions)) {
-    if (!sessions.has(id)) { staleSessions.delete(id); continue; }
-    if (sessionBusy(id)) continue;
-    staleSessions.delete(id);
-    void closeSession(id, reason);
-  }
-}
-
-function markAllSessionsStale() {
-  for (const id of sessions.keys()) staleSessions.add(id);
-  ensurePresenceTicker();
-}
-
-function purgeFinishedTransfers() {
-  for (const [id, t] of transfers) if (t.state !== "active" && t.state !== "conflict" && t.state !== "pending") transfers.delete(id);
-}
-
-function presenceTick() {
-  const now = Date.now();
-  // If this tick itself is very late, the whole machine was asleep: nothing is known about the panel, start over.
-  const late = now - lastPresenceTick;
-  lastPresenceTick = now;
-  if (late > PRESENCE_TICK_MS + 5000) {
-    if (panelAttached) lastPanelAt = now;
-    return;
-  }
-  if (!sessions.size && !staleSessions.size) { clearInterval(presenceTimer); presenceTimer = null; return; }
-  reapStaleSessions("panel-closed"); // sessions that were busy when the panel left / reappeared and are idle now
-  if (!panelAttached) return;
-  emit("ssh.hb", { t: now });
-  if (now - lastPanelAt >= PANEL_AWAY_MS) {
-    panelAttached = false;
-    log("info", `panel gone for ${Math.round((now - lastPanelAt) / 1000)}s: closing its SSH sessions`);
-    markAllSessionsStale();
-    reapStaleSessions("panel-closed");
-  }
-}
-
-function ensurePresenceTicker() {
-  if (presenceTimer) return;
-  lastPresenceTick = Date.now();
-  presenceTimer = setInterval(presenceTick, PRESENCE_TICK_MS);
-  presenceTimer.unref?.();
-}
-
-/** Called for every request and event that comes from a panel: that is exactly what "a panel is attached" means. */
 function markPanelActivity() {
-  const now = Date.now();
-  if (!panelAttached) {
-    // A panel instance appeared. Whatever is still connected belongs to an earlier panel or to AI tool calls and is
-    // not inherited: opening the panel always starts disconnected. Idle sessions go now, busy ones when they finish,
-    // and finished transfers from the previous panel are not shown again.
-    markAllSessionsStale();
-    reapStaleSessions("fresh-panel");
-    purgeFinishedTransfers();
-    panelAttached = true;
-    ensurePresenceTicker();
-  }
-  lastPanelAt = now;
+  lastPanelAt = Date.now();
 }
 
 /* ── Credentials & connection ── */
@@ -619,7 +541,6 @@ async function connectProfile(profile, opts = {}) {
   client.on("end", () => markDead(profile.id, "end"));
   client.on("close", () => markDead(profile.id, "close"));
   sessions.set(profile.id, session);
-  ensurePresenceTicker();
   profile.lastConnectedAt = Date.now();
   void saveProfiles();
   emitSessionChanged();
@@ -1495,11 +1416,7 @@ function validateSafeCommand(cmd) {
 export async function activate(bridge) {
   activeBridge = bridge;
   bridge.log.info(`SSH Console worker started (boot ${WORKER_BOOT_ID})`);
-  if (presenceTimer) clearInterval(presenceTimer);
-  presenceTimer = null;
-  panelAttached = false;
   lastPanelAt = 0;
-  staleSessions.clear();
 
   const pickOverrides = (p = {}) => {
     const o = {};
@@ -2085,11 +2002,7 @@ export async function activate(bridge) {
     transfers.clear();
     await closeAllSessions();
     shells.clear();
-    if (presenceTimer) clearInterval(presenceTimer);
-    presenceTimer = null;
-    panelAttached = false;
     lastPanelAt = 0;
-    staleSessions.clear();
     bridge.log.info("SSH Console worker disposed");
     activeBridge = null;
   });

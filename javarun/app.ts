@@ -138,6 +138,44 @@ const mcode = (window as unknown as {
 }).mcode;
 
 const LAST_PROJ_KEY = "javarun.lastSelectedProjectDir";
+const UI_STATE_KEY = "mcode.javarun.uiState.v1";
+
+interface JavaRunUiSnapshot {
+  v: 1;
+  bootId: string;
+  savedAt: number;
+  selectedProjectDir: string;
+  selectedModuleRel: string;
+  selectedProfiles: string[];
+  customGoalsDraft: string;
+  flags: {
+    skipTests: boolean;
+    alsoMake: boolean;
+    updateSnapshots: boolean;
+    offline: boolean;
+    parallel: boolean;
+  };
+  opsTab: "services" | "maven" | "history";
+  sidebarTab: "projects" | "maven" | "services" | "console";
+  consoleScopeAll: boolean;
+  activeSessionId: string;
+  logFilter: string;
+  logErrorsOnly: boolean;
+  logWrap: boolean;
+  logAutoScroll: boolean;
+  quickPortVal: string;
+  sidebarW: string;
+  consoleH: string;
+  scroll: {
+    projectList: number;
+    opsScroll: number;
+    consoleOutput: number;
+  };
+}
+
+let uiRestoring = true;
+let uiSaveTimer: number | null = null;
+let workerBootId = "";
 
 /* ── Global State ── */
 const state = {
@@ -371,6 +409,67 @@ function readLastSelected(): string {
     return localStorage.getItem(LAST_PROJ_KEY) || "";
   } catch {
     return "";
+  }
+}
+
+function saveUiSnapshot(): void {
+  if (uiRestoring) return;
+  if (uiSaveTimer !== null) {
+    window.clearTimeout(uiSaveTimer);
+    uiSaveTimer = null;
+  }
+  const s = document.documentElement.style;
+  const snap: JavaRunUiSnapshot = {
+    v: 1,
+    bootId: workerBootId,
+    savedAt: Date.now(),
+    selectedProjectDir: state.selectedProjectDir,
+    selectedModuleRel: state.selectedModuleRel,
+    selectedProfiles: [...state.selectedProfiles],
+    customGoalsDraft: state.customGoalsDraft,
+    flags: { ...state.flags },
+    opsTab: state.opsTab,
+    sidebarTab: state.sidebarTab,
+    consoleScopeAll: state.consoleScopeAll,
+    activeSessionId: state.activeSessionId,
+    logFilter: state.logFilter,
+    logErrorsOnly: state.logErrorsOnly,
+    logWrap: state.logWrap,
+    logAutoScroll: state.logAutoScroll,
+    quickPortVal: (document.getElementById("quickPortInput") as HTMLInputElement | null)?.value || "",
+    sidebarW: s.getPropertyValue("--sidebar-w") || "",
+    consoleH: s.getPropertyValue("--console-h") || "",
+    scroll: {
+      projectList: document.getElementById("projectList")?.scrollTop || 0,
+      opsScroll: document.getElementById("opsScroll")?.scrollTop || 0,
+      consoleOutput: document.getElementById("consoleOutput")?.scrollTop || 0,
+    },
+  };
+  try {
+    localStorage.setItem(UI_STATE_KEY, JSON.stringify(snap));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function scheduleUiSave(): void {
+  if (uiRestoring) return;
+  if (uiSaveTimer !== null) window.clearTimeout(uiSaveTimer);
+  uiSaveTimer = window.setTimeout(() => {
+    uiSaveTimer = null;
+    saveUiSnapshot();
+  }, 150);
+}
+
+function readUiSnapshot(): JavaRunUiSnapshot | null {
+  try {
+    const raw = localStorage.getItem(UI_STATE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<JavaRunUiSnapshot>;
+    if (!parsed || parsed.v !== 1) return null;
+    return parsed as JavaRunUiSnapshot;
+  } catch {
+    return null;
   }
 }
 
@@ -619,6 +718,7 @@ function renderOpsBody(p: MavenProject): void {
     const input = document.getElementById("customGoalsInput") as HTMLInputElement | null;
     input?.addEventListener("input", () => {
       state.customGoalsDraft = input.value;
+      scheduleUiSave();
     });
     input?.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
@@ -867,6 +967,7 @@ function selectProject(rootDir: string): void {
     }
   }
   renderAll();
+  scheduleUiSave();
 }
 
 async function selectSession(sessionId: string): Promise<void> {
@@ -882,6 +983,7 @@ async function selectSession(sessionId: string): Promise<void> {
     applyThemeAndLayout();
     updateSidebarTabActive();
   }
+  scheduleUiSave();
 }
 
 function upsertSession(s: ProcSession): void {
@@ -1231,6 +1333,7 @@ function setupResizers(): void {
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+      saveUiSnapshot();
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
@@ -1247,6 +1350,7 @@ function setupResizers(): void {
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+      saveUiSnapshot();
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
@@ -1328,6 +1432,7 @@ function bindEvents(): void {
       state.selectedModuleRel = target.dataset.pickMod;
       const p = activeProject();
       if (p) renderOpsBody(p);
+      scheduleUiSave();
       return;
     }
     if (target.dataset.runGoal) {
@@ -1343,6 +1448,7 @@ function bindEvents(): void {
       state.flags[k] = !state.flags[k];
       const p = activeProject();
       if (p) renderOpsBody(p);
+      scheduleUiSave();
       return;
     }
     if (target.dataset.toggleProfile) {
@@ -1352,6 +1458,7 @@ function bindEvents(): void {
       else state.selectedProfiles.push(prof);
       const p = activeProject();
       if (p) renderOpsBody(p);
+      scheduleUiSave();
       return;
     }
     if (target.dataset.openSession) {
@@ -1578,6 +1685,7 @@ function bindEvents(): void {
       updateOpsTabActive();
       const p = activeProject();
       if (p) renderOpsBody(p);
+      scheduleUiSave();
     });
   });
 
@@ -1594,6 +1702,7 @@ function bindEvents(): void {
         const p = activeProject();
         if (p) renderOpsBody(p);
       }
+      scheduleUiSave();
     });
   });
 
@@ -1603,20 +1712,24 @@ function bindEvents(): void {
     renderEnvBadges();
     renderConsoleTabs();
     renderConsoleOutputFull();
+    scheduleUiSave();
   });
   $("logFilterInput").addEventListener("input", () => {
     state.logFilter = ($("logFilterInput") as HTMLInputElement).value;
     renderConsoleOutputFull();
+    scheduleUiSave();
   });
   $("logErrorsOnlyBtn").addEventListener("click", () => {
     state.logErrorsOnly = !state.logErrorsOnly;
     $("logErrorsOnlyBtn").classList.toggle("active", state.logErrorsOnly);
     renderConsoleOutputFull();
+    scheduleUiSave();
   });
   $("logWrapBtn").addEventListener("click", () => {
     state.logWrap = !state.logWrap;
     $("logWrapBtn").classList.toggle("active", state.logWrap);
     $("consoleOutput").classList.toggle("wrap", state.logWrap);
+    scheduleUiSave();
   });
   $("logAutoScrollBtn").addEventListener("click", () => {
     state.logAutoScroll = !state.logAutoScroll;
@@ -1625,6 +1738,17 @@ function bindEvents(): void {
       const out = $("consoleOutput");
       out.scrollTop = out.scrollHeight;
     }
+    scheduleUiSave();
+  });
+  $("quickPortInput").addEventListener("input", () => scheduleUiSave());
+  ["projectList", "opsScroll", "consoleOutput"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("scroll", () => scheduleUiSave(), { passive: true });
+  });
+  window.addEventListener("pagehide", saveUiSnapshot);
+  window.addEventListener("beforeunload", saveUiSnapshot);
+  window.addEventListener("blur", saveUiSnapshot);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") saveUiSnapshot();
   });
   $("logCopyBtn").addEventListener("click", async () => {
     const lines = state.sessionLogs.get(state.activeSessionId) || [];
@@ -1691,6 +1815,7 @@ async function boot(): Promise<void> {
 
   try {
     const data = await mcode.plugin.request("app.bootstrap");
+    workerBootId = typeof data.bootId === "string" ? data.bootId : "";
     state.settings = data.settings || {};
     state.projects = data.projects || [];
     state.services = data.services || [];
@@ -1701,15 +1826,93 @@ async function boot(): Promise<void> {
     state.jdks = data.jdks || [];
     state.mavenInfo = data.mavenInfo || state.mavenInfo;
     state.flags.skipTests = state.settings.defaultSkipTests !== false;
+
+    // Restore UI snapshot (survives host tab switches & sidebar ↔ mainTab remounts)
+    const uiSnap = readUiSnapshot();
+    if (uiSnap) {
+      const rootStyle = document.documentElement.style;
+      if (uiSnap.sidebarW) rootStyle.setProperty("--sidebar-w", uiSnap.sidebarW);
+      if (uiSnap.consoleH) rootStyle.setProperty("--console-h", uiSnap.consoleH);
+      if (uiSnap.selectedProjectDir && state.projects.some((p) => sameDir(p.rootDir, uiSnap.selectedProjectDir))) {
+        state.selectedProjectDir = uiSnap.selectedProjectDir;
+      }
+      if (typeof uiSnap.selectedModuleRel === "string" && uiSnap.selectedModuleRel) {
+        state.selectedModuleRel = uiSnap.selectedModuleRel;
+      }
+      if (Array.isArray(uiSnap.selectedProfiles)) {
+        state.selectedProfiles = uiSnap.selectedProfiles.filter((x) => typeof x === "string");
+      }
+      if (typeof uiSnap.customGoalsDraft === "string") state.customGoalsDraft = uiSnap.customGoalsDraft;
+      if (uiSnap.flags && typeof uiSnap.flags === "object") {
+        state.flags = { ...state.flags, ...uiSnap.flags };
+      }
+      if (uiSnap.opsTab === "services" || uiSnap.opsTab === "maven" || uiSnap.opsTab === "history") {
+        state.opsTab = uiSnap.opsTab;
+      }
+      if (
+        uiSnap.sidebarTab === "projects" ||
+        uiSnap.sidebarTab === "maven" ||
+        uiSnap.sidebarTab === "services" ||
+        uiSnap.sidebarTab === "console"
+      ) {
+        state.sidebarTab = uiSnap.sidebarTab;
+      }
+      if (typeof uiSnap.consoleScopeAll === "boolean") state.consoleScopeAll = uiSnap.consoleScopeAll;
+      if (typeof uiSnap.logFilter === "string") state.logFilter = uiSnap.logFilter;
+      if (typeof uiSnap.logErrorsOnly === "boolean") state.logErrorsOnly = uiSnap.logErrorsOnly;
+      if (typeof uiSnap.logWrap === "boolean") state.logWrap = uiSnap.logWrap;
+      if (typeof uiSnap.logAutoScroll === "boolean") state.logAutoScroll = uiSnap.logAutoScroll;
+      if (uiSnap.activeSessionId && state.sessions.some((s) => s.id === uiSnap.activeSessionId)) {
+        state.activeSessionId = uiSnap.activeSessionId;
+      }
+      const qp = document.getElementById("quickPortInput") as HTMLInputElement | null;
+      if (qp && typeof uiSnap.quickPortVal === "string") qp.value = uiSnap.quickPortVal;
+    }
+
     ensureSelectionValid();
-    renderAll();
+    updateOpsTabActive();
+    updateSidebarTabActive();
+    const lf = document.getElementById("logFilterInput") as HTMLInputElement | null;
+    if (lf) lf.value = state.logFilter;
+    $("logErrorsOnlyBtn").classList.toggle("active", state.logErrorsOnly);
+    $("logWrapBtn").classList.toggle("active", state.logWrap);
+    $("consoleOutput").classList.toggle("wrap", state.logWrap);
+    $("logAutoScrollBtn").classList.toggle("active", state.logAutoScroll);
+
     const visible = visibleConsoleSessions();
-    if (visible[0]) {
-      await selectSession(visible[0].id);
+    const targetSessionId =
+      state.activeSessionId && state.sessions.some((s) => s.id === state.activeSessionId)
+        ? state.activeSessionId
+        : visible[0]?.id || "";
+    if (targetSessionId) {
+      state.activeSessionId = targetSessionId;
+      if (!state.sessionLogs.has(targetSessionId)) {
+        const res = await mcode.plugin.request("session.logs", { sessionId: targetSessionId, tail: 1500 }).catch(() => null);
+        if (res) state.sessionLogs.set(targetSessionId, res.lines || []);
+      }
+    }
+    renderAll();
+
+    if (uiSnap?.scroll) {
+      requestAnimationFrame(() => {
+        const pl = document.getElementById("projectList");
+        if (pl && uiSnap.scroll.projectList > 0) pl.scrollTop = uiSnap.scroll.projectList;
+        const os = document.getElementById("opsScroll");
+        if (os && uiSnap.scroll.opsScroll > 0) os.scrollTop = uiSnap.scroll.opsScroll;
+        const co = document.getElementById("consoleOutput");
+        if (co && !state.logAutoScroll && uiSnap.scroll.consoleOutput > 0) co.scrollTop = uiSnap.scroll.consoleOutput;
+      });
     }
   } catch (err: any) {
     toast(`初始化失败：${err?.message || err}`, "err");
+  } finally {
+    uiRestoring = false;
   }
+
+  // Keep worker alive while panel is open so live Maven/Spring Boot sessions & logs stay attached
+  window.setInterval(() => {
+    void mcode.plugin.request("ui.heartbeat", {}).catch(() => {});
+  }, 30_000);
 }
 
 boot();

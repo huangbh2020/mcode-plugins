@@ -225,7 +225,10 @@ const ok = (cond, label, extra) => { if (cond) { passed++; console.log("  ✓", 
     await waitForTerm(/LIVE-MARK-77/, 10000, "marker typed into live shell");
     ok(true, "marker typed into the live (post-reconnect) shell");
 
-    console.log("\n[ui] 9. remount (sidebar ↔ mainTab webview rebuild) keeps terminal via worker snapshot");
+    console.log("\n[ui] 9. remount (host tab switch / sidebar ↔ mainTab webview rebuild) keeps terminal & UI state");
+    ok(await js(`document.querySelector('#btnForward') !== null`), "forward navigation button #btnForward exists in DOM");
+    await js(`(() => { const s = document.querySelector('#fileSearch'); s.value = 'readme'; s.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await sleep(300);
     const before = await termText();
     win.destroy(); await sleep(300);
     await open();
@@ -234,6 +237,7 @@ const ok = (cond, label, extra) => { if (cond) { passed++; console.log("  ✓", 
     ok(true, "terminal content restored from worker ring buffer after remount");
     ok(/已连接/.test(await js(`document.querySelector('#sbState').textContent`)), "session still connected after remount");
     ok((await js(`document.querySelectorAll('#srvList .nav-item').length`)) === 1, "profile list restored from host KV");
+    ok((await js(`document.querySelector('#fileSearch').value`)) === "readme", "file pane filter preserved across remount");
     const before2 = await termText();
     await typeIntoTerm("echo AFTER-REMOUNT"); await pressEnter();
     await waitForTerm(/AFTER-REMOUNT/, 10000, "post-remount typing");

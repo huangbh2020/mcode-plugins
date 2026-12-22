@@ -380,70 +380,34 @@ try {
   await call("ssh.deleteProfile", { profileId: pid });
   ok((await call("ssh.getState")).profiles.length === 0, "deleteProfile");
 
-  /* ── panel presence: SSH sessions live and die with the panel that opened them ──
-     Any panel RPC counts as "panel activity", so while the mock panel is supposed to be gone the worker is observed
-     through its own `ssh.sessionChanged` emits instead of through ssh.getState. */
-  console.log("\n[harness] panel presence");
-  const until = async (pred, ms = 20000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await pred()) return true; await sleep(100); } return false; };
+  /* ── session persistence across tab switches ── */
+  console.log("\n[harness] session persistence across tab switches");
   const lastState = () => { const e = [...emitted].reverse().find((x) => x.ev === "ssh.sessionChanged"); return e ? e.payload : { sessions: [], shells: [] }; };
   const liveCount = () => lastState().sessions.length;
-  // Waits for an event emitted from now on: the run has already emitted plenty of 'sessions: []' events earlier.
-  const nextEvent = (ev, pred, ms = 8000) => new Promise((resolve) => { const mark = emitted.length; const t0 = Date.now(); const tick = () => { const hit = emitted.slice(mark).find((e) => e.ev === ev && pred(e.payload)); if (hit) return resolve(hit.payload); if (Date.now() - t0 > ms) return resolve(null); setTimeout(tick, 50); }; tick(); });
   const p3 = await call("ssh.saveProfile", { profile: { name: "在线机", host: "127.0.0.1", port: PORT, username: USER, env: "test", auth: { type: "password" }, saveSecrets: true, aiPolicy: "ask" } });
-  settings.connectionSecrets = JSON.stringify({ [p3.id]: { password: PASS } }); // AI tools connect with saved credentials only
+  settings.connectionSecrets = JSON.stringify({ [p3.id]: { password: PASS } });
   ackPanel = true;
   await call("ssh.connect", { profileId: p3.id, password: PASS });
   const sh3 = await call("term.open", { profileId: p3.id, rows: 24, cols: 100 });
-  await call("ping"); // one more RPC so lastState() reflects the open shell
+  await call("ping");
   ok(liveCount() === 1 && lastState().shells.some((x) => x.streamId === sh3.streamId && x.alive), "session + shell open with a panel attached");
-  ok(await until(() => emitted.some((e) => e.ev === "ssh.hb"), 8000), "worker asks the panel for a heartbeat while a session exists");
 
-  ackPanel = false; await sleep(700); ackPanel = true; await call("ping");
-  const keptP = nextEvent("ssh.sessionChanged", (p) => p.sessions.length === 0, PANEL_AWAY_MS + 4000);
-  ok(!(await keptP) && liveCount() === 1, "panel silent for < PANEL_AWAY_MS then back (remount): session kept");
-
+  // Switching to another host tab unmounts the webview (panel silent for longer than old PANEL_AWAY_MS):
+  // live SSH session and shell must remain intact so returning to SSH Console keeps the exact state.
   ackPanel = false;
-  const closedP2 = nextEvent("ssh.sessionChanged", (p) => p.sessions.length === 0, PANEL_AWAY_MS + 12000);
-  const shellClosedP = waitEvent("term.closed", (p) => p.streamId === sh3.streamId, PANEL_AWAY_MS + 12000).catch(() => null);
-  ok(Boolean(await closedP2), "panel silent for ≥ PANEL_AWAY_MS: its session is closed");
-  ok(Boolean(await shellClosedP), "…and the shell channel with it (term.closed)");
-  await sleep(PANEL_AWAY_MS + 3600);
-  const hbCount = emitted.filter((e) => e.ev === "ssh.hb").length;
-  await sleep(4500); // longer than one heartbeat tick
-  ok(emitted.filter((e) => e.ev === "ssh.hb").length === hbCount, "heartbeat stops once nothing is left to watch");
-
-  /* AI-only usage: with no panel attached, tool calls open a session that is NOT reaped */
-  ackPanel = false;
-  r = await tcall("exec_safe", { profileId: p3.id, cmd: "pwd" });
-  ok(!r.isError && liveCount() === 1, "AI tool call with no panel opens a session", r.content.slice(0, 80));
-  await sleep(PANEL_AWAY_MS + 3600);
-  ok(liveCount() === 1, "AI-only session is kept while no panel is involved");
-  ackPanel = true; await call("ping");
-  ok(liveCount() === 0, "a freshly opened panel never inherits that session (starts disconnected)");
-  /* a session busy with a command survives the fresh attach until the command returns.
-     Detaching takes PANEL_AWAY_MS of heartbeat silence, so the command must outlive that: sleep 12. */
-  ackPanel = false;
-  const slow = tcall("exec", { profileId: p3.id, cmd: "sleep 12" });
-  await until(() => liveCount() === 1, 5000);
-  await sleep(PANEL_AWAY_MS + 3600); // the worker flips to detached (session marked stale, skipped while busy)
-  ackPanel = true; await call("ping");
-  ok(liveCount() === 1, "fresh panel attach keeps a session whose command is still running");
-  r = await slow;
-  ok(!r.isError, "…and that command completes normally", r.content.slice(0, 80));
-  const reapedP = nextEvent("ssh.sessionChanged", (p) => p.sessions.length === 0, 12000);
-  ok(Boolean(await reapedP), "…then the stale session is closed once it is idle");
-
-  /* a transfer in flight fails (instead of hanging) when the panel goes away */
+  await sleep(Math.min(PANEL_AWAY_MS + 1500, 3500));
   ackPanel = true;
-  await call("ssh.connect", { profileId: p3.id, password: PASS });
+  const stAfterAway = await call("ssh.getState");
+  ok(stAfterAway.sessions.some((s) => s.profileId === p3.id), "panel silent while user switched to another tab: SSH session stays alive");
+  ok(stAfterAway.shells.some((x) => x.streamId === sh3.streamId && x.alive), "…and its PTY shell stays alive");
+
+  // Explicit disconnect closes the session and fails any in-flight transfer cleanly
   const upX = await call("xfer.start", { profileId: p3.id, remotePath: "/home/tester/orphan.bin", localName: "orphan.bin", size: 10, onConflict: "overwrite" });
-  const failedX = waitEvent("xfer.failed", (p) => p.transferId === upX.transferId, PANEL_AWAY_MS + 12000).catch(() => null);
-  ackPanel = false;
+  const failedX = waitEvent("xfer.failed", (p) => p.transferId === upX.transferId, 5000).catch(() => null);
+  await call("ssh.disconnect", { profileId: p3.id });
   const failed = await failedX;
-  ok(failed && failed.state === "error", "panel gone: in-flight transfer is failed (not left active)", failed && failed.state);
-  ok(failed && /面板/.test(failed.error), "…with a reason that names the closed panel", failed && failed.error);
-  ackPanel = true; await call("ping");
-  ok(!(await call("xfer.list")).some((t) => t.transferId === upX.transferId), "a fresh panel does not inherit old transfer records");
+  ok(failed && failed.state === "error", "explicit disconnect fails in-flight transfer cleanly", failed && failed.state);
+  ok((await call("ssh.getState")).sessions.length === 0, "explicit disconnect closes the SSH session");
   await call("ssh.deleteProfile", { profileId: p3.id });
 } catch (err) {
   failed++;

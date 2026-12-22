@@ -22,6 +22,7 @@ import {
 import { registerJavaAi } from "./java-ai.mjs";
 
 const execFileAsync = promisify(execFile);
+const WORKER_BOOT_ID = `boot_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
 const WIN_PICK_FOLDER_SCRIPT = [
   "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
@@ -347,9 +348,12 @@ export async function activate(bridge) {
   if (typeof memTimer.unref === "function") memTimer.unref();
 
   /* ── Panel RPC Handlers ── */
+  bridge.panels.handle("ui.heartbeat", async () => ({ ok: true, bootId: WORKER_BOOT_ID }));
+
   bridge.panels.handle("app.bootstrap", async () => {
     await loadSettings();
     return {
+      bootId: WORKER_BOOT_ID,
       settings: cachedSettings,
       projects,
       services: persisted.services,

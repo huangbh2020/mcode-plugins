@@ -1,7 +1,7 @@
 {
   "$schema": "../schemas/mcode-plugin.v1.schema.json",
   "id": "sshconsole",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "displayName": {
     "zh": "服务器工作台",
     "en": "SSH Console"

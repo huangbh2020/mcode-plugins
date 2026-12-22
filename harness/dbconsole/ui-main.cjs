@@ -550,12 +550,13 @@ const test = (tag, title, fn) => scenarios.push({ tag, title, fn });
       await sleep(300);
       const l1 = (await liveIds()).sort();
       ok(l1.join() === "conn_a,conn_b", "precondition: one panel session + one AI session", l1);
+      await clickTab(`[...document.querySelectorAll('#qtabsStrip .qtab')][0]`);
       await handlers.get("db.releaseUiSessions")({});
       const l2 = (await liveIds()).sort();
       ok(l2.join() === "conn_b", "db.releaseUiSessions released the panel-owned session and left the AI session", l2);
       await sleep(400);
-      const st = await js(`({ state: document.body.dataset.state, onB: !!document.querySelector('#connList [data-conn-id="conn_b"] .conn-state.on') })`);
-      ok(st.state !== "connected" && st.onB, "panel reflects the released UI session while the AI session stays live in the list", st);
+      const st = await js(`({ state: document.body.dataset.state, onA: !!document.querySelector('#connList [data-conn-id="conn_a"] .conn-state.on'), onB: !!document.querySelector('#connList [data-conn-id="conn_b"] .conn-state.on') })`);
+      ok(st.state !== "connected" && !st.onA && st.onB, "panel reflects the released UI session while the AI session stays live in the list", st);
     });
 
     test("feat", "F16 heartbeat：面板存活期间向 worker 报活", async () => {
@@ -581,6 +582,7 @@ const test = (tag, title, fn) => scenarios.push({ tag, title, fn });
 
     test("feat", "F18 旧版本草稿（无绑定信息）：点击数据源即被当前标签接纳", async () => {
       await rebootWithConns(() => {});
+      await js(`localStorage.removeItem("mcode.dbconsole.session.v1")`);
       kv.set("tabs.draft", { activeTabId: "legacy1", tabs: [{ id: "legacy1", title: "查询 1", sql: "SELECT 9 AS nine", mode: "query", tableName: null, dirty: true }] });
       await closePanel(); await open(); await sleep(1200);
       const st = await js(`({ state: document.body.dataset.state, sql: document.querySelector('#sqlInput').value, unbound: !!document.querySelector('.qtab.active .q-bind.none'), hero: getComputedStyle(document.querySelector('#emptyHero')).display !== 'none' })`);

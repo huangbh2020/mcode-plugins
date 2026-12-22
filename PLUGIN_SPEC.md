@@ -352,12 +352,39 @@ export function activate(bridge) {
 
 ---
 
-## 6. 开发调试与发布清单
+## 6. 跨标签页 / 布局重建保活与防踩坑实践
+
+Mcode 宿主对每个插件面板保持单实例：在**切换其他主区标签页**或**侧边栏 ↔ 主区互切**时，宿主可能卸载并销毁当前 `<webview>`（**且不保证触发 `beforeunload` / `pagehide`**），切回时再重新挂载新 `<webview>`，而 `trusted-worker` 后台进程在宿主空闲回收前持续存活。所有带状态的插件应遵循以下统一约定：
+
+1. **禁止用短超时心跳或「同布局重挂载」来强制踢断会话**
+   - 切到对话 / 代码编辑器 / 其他插件标签页停留数分钟属于高频正常行为，期间 `<webview>` 已卸载或后台定时器被节流。
+   - **反例（踩坑）**：在 `worker.mjs` 里设 15s / 120s 无心跳即自动踢断连接，或在前端启动时仅把「`placement` 改变且 `< 4s`」当作重挂载、否则调 `releaseUiSessions` + 清空快照——这会导致用户每次切走其他 tab 再切回时连接全部断开、页面被重置。
+   - **正例**：`worker.mjs` 暴露本次进程生命周期的 `WORKER_BOOT_ID`，存活连接与后台进程跟随 worker 生命周期保持（仅由用户显式「断开」或宿主退出 / 长时闲置 `onDispose` 释放）；前端每 30s 发一次轻量 `ui.heartbeat` / `ping` 防止面板打开期间 worker 被空闲回收。冷启动或 worker 重启时 `bootId` 变化，自然回到未连接态，绝不静默重连。
+
+2. **全量 UI 状态镜像到共享 `localStorage` 分区（含 `uiRestoring` 守卫）**
+   - 主区与侧栏 `<webview>` 共享同一 `persist:pluginapps-<key>` 分区的 `localStorage`，可存放大体积瞬态 UI 快照（如查询结果网格、每标签筛选/排序/分页、文件栏当前目录与前进/后退栈、选中的项目/模块/Profile/Flags、日志过滤与自动滚动开关、搜索关键词、侧栏/抽屉展开态与子页签、分隔条宽度及各容器滚动条位置）。
+   - **关键细节**：
+     - 因为宿主销毁 `<webview>` 不一定触发 `unload`，**不能只靠 `beforeunload` 保存**：每次交互与滚动应走 `150ms` 防抖落盘，高频键入（SQL、任务标题/备注）额外同步镜像轻量 live key，并在 `visibilitychange (hidden)` / `blur` / `pagehide` / `beforeunload` 时立即 flush。
+     - 启动恢复期间务必置 `uiRestoring = true`，避免恢复中途触发的渲染/事件回写不完整快照覆盖原有状态。
+     - 滚动位置应在 `renderAll()` 后同时用 `requestAnimationFrame` 再应用一次，防止异步布局/图片撑开把滚动条顶回 `0`。
+
+3. **首帧无闪烁启动顺序**
+   - 先并行拉取持久化数据与 worker 活会话（如 `syncActiveSessionsFromWorker(true)` / `refreshState(true)` / `app.bootstrap`），在拿到真实会话并合并 UI 快照**之后**再执行首次完整渲染。
+   - 避免先用空会话渲染导致闪现「未连接 / 空状态页」或被离线分支误关侧边详情抽屉。
+
+4. **严禁未校验 DOM 存在就用 `!` 强断言绑定初始化事件**
+   - **反例（踩坑）**：`panel.html` 漏写按钮 `#btnForward`，`app.ts` 的 `bindStatic()` 写了 `$("#btnForward")!.addEventListener(...)`，启动首行即抛出 `TypeError` 导致整个 `init()` 中断——历史数据加载不出来、后续所有按钮（含「新建」）全部失灵。
+   - **正例**：事件绑定一律使用可选链 `$("#btnFoo")?.addEventListener(...)`；发布前用脚本比对 `app.ts` 中所有 `#id` 选择器与 `panel.html` 的 `id="..."` 定义。
+
+---
+
+## 7. 开发调试与发布清单
 
 1. **本地开发调试**：在 Mcode「应用扩展」窗口点击 **「开发文件夹…」** 选择 `<plugin-id>/` 目录挂载，保存代码后支持 300ms 防抖热重载。
 2. **发布前检查**：
    - `mcode-plugin.json` 无多余/未知字段，符合 [`schemas/mcode-plugin.v1.schema.json`](schemas/mcode-plugin.v1.schema.json)。
    - `capabilities` 与代码实际调用一一对应，遵循最小权限原则。
    - 仅使用原生浏览器/ESM 资源，无外链 CDN、无未打包的 `node_modules` 导入。
-   - 同时自测浅色 / 深色模式，以及（若启用 `allowMainTab`）侧栏窄版与主区宽版视图。
+   - 检查 `panel.html` 与 `app.ts` 的 DOM ID 一一对应，且初始化阶段 0 运行时异常。
+   - 同时自测浅色 / 深色模式、侧栏窄版 / 主区宽版视图，以及**切换其他宿主标签页再切回后的连接与页面状态保持**。
    - 提交新插件目录至本仓库并推送远程后，用户在 Mcode「应用扩展」中刷新仓库即可看到并一键启用。

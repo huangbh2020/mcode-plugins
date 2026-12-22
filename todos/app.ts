@@ -393,6 +393,8 @@ interface AppState {
 const PANEL_WIDTH_STORAGE_KEY = "mcode-todos-panel-widths";
 const PANEL_WIDTH_KV_KEY = "todos.panelWidths";
 const UI_STATE_STORAGE_KEY = "mcode-todos-ui-state-v1";
+const LIVE_PATCH_STORAGE_KEY = "mcode-todos-live-patch-v1";
+const LAST_FOCUS_SYNC_KEY = "mcode-todos-last-focus-sync";
 const TRACKED_EDIT_IDS = new Set([
   "detailNotesInput",
   "detailTitleInput",
@@ -427,7 +429,9 @@ interface UiSessionSnapshot {
   readerOpen: boolean;
   readerMode: "split" | "preview";
   scroll: {
+    navScroll?: number;
     taskScroll: number;
+    kanbanScrollLeft?: number;
     detailBody: number;
     notesInput: number;
     notesPreview: number;
@@ -452,7 +456,9 @@ let uiSaveTimer: number | null = null;
 let lastActiveEdit: UiSessionSnapshot["activeEdit"] = null;
 let lastEditedTaskPatch: UiSessionSnapshot["unsavedTaskPatch"] = null;
 let lastScrollTops: UiSessionSnapshot["scroll"] = {
+  navScroll: 0,
   taskScroll: 0,
+  kanbanScrollLeft: 0,
   detailBody: 0,
   notesInput: 0,
   notesPreview: 0,
@@ -463,14 +469,20 @@ let lastScrollTops: UiSessionSnapshot["scroll"] = {
 function readCurrentScrollTops(): UiSessionSnapshot["scroll"] {
   const num = (v: number | undefined, fallback: number) =>
     typeof v === "number" && Number.isFinite(v) ? v : fallback;
+  const navColEl = document.getElementById("navCol");
   const taskScrollEl = document.getElementById("taskScroll");
+  const kanbanEl = document.querySelector<HTMLElement>(".kanban-board");
   const detailBodyEl = document.getElementById("detailCol")?.querySelector<HTMLElement>(".detail-body");
   const notesInputEl = document.getElementById("detailNotesInput");
   const notesPreviewEl = document.getElementById("detailNotesPreview");
   const readerInputEl = document.getElementById("readerTextarea");
   const readerPreviewEl = document.getElementById("readerPreview");
   return {
+    navScroll: navColEl ? num(navColEl.scrollTop, lastScrollTops.navScroll ?? 0) : (lastScrollTops.navScroll ?? 0),
     taskScroll: taskScrollEl ? num(taskScrollEl.scrollTop, lastScrollTops.taskScroll) : lastScrollTops.taskScroll,
+    kanbanScrollLeft: kanbanEl
+      ? num(kanbanEl.scrollLeft, lastScrollTops.kanbanScrollLeft ?? 0)
+      : (lastScrollTops.kanbanScrollLeft ?? 0),
     detailBody: detailBodyEl ? num(detailBodyEl.scrollTop, lastScrollTops.detailBody) : lastScrollTops.detailBody,
     notesInput: notesInputEl ? num(notesInputEl.scrollTop, lastScrollTops.notesInput) : lastScrollTops.notesInput,
     notesPreview: notesPreviewEl
@@ -481,6 +493,28 @@ function readCurrentScrollTops(): UiSessionSnapshot["scroll"] {
       ? num(readerPreviewEl.scrollTop, lastScrollTops.readerPreview)
       : lastScrollTops.readerPreview,
   };
+}
+
+function persistLiveTaskPatch(patch: UiSessionSnapshot["unsavedTaskPatch"]): void {
+  lastEditedTaskPatch = patch;
+  try {
+    if (patch) window.localStorage.setItem(LIVE_PATCH_STORAGE_KEY, JSON.stringify(patch));
+    else window.localStorage.removeItem(LIVE_PATCH_STORAGE_KEY);
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function readLiveTaskPatch(): UiSessionSnapshot["unsavedTaskPatch"] {
+  try {
+    const raw = window.localStorage.getItem(LIVE_PATCH_STORAGE_KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw) as Partial<NonNullable<UiSessionSnapshot["unsavedTaskPatch"]>>;
+    if (!p || typeof p.id !== "string" || typeof p.updatedAt !== "number") return null;
+    return { id: p.id, title: String(p.title ?? ""), notes: String(p.notes ?? ""), updatedAt: p.updatedAt };
+  } catch {
+    return null;
+  }
 }
 
 function captureActiveEditFromElement(el: HTMLElement | null): void {
@@ -4190,7 +4224,7 @@ function bindEvents(): void {
         lastLocalTitleEditAt = now;
         found.task.title = el.value;
         found.task.updatedAt = now;
-        lastEditedTaskPatch = { id: found.task.id, title: found.task.title, notes: found.task.notes, updatedAt: now };
+        persistLiveTaskPatch({ id: found.task.id, title: found.task.title, notes: found.task.notes, updatedAt: now });
         captureActiveEditFromElement(el);
         el.style.height = "auto";
         el.style.height = `${el.scrollHeight}px`;
@@ -4205,7 +4239,7 @@ function bindEvents(): void {
         lastLocalNoteEditAt = now;
         found.task.notes = el.value;
         found.task.updatedAt = now;
-        lastEditedTaskPatch = { id: found.task.id, title: found.task.title, notes: found.task.notes, updatedAt: now };
+        persistLiveTaskPatch({ id: found.task.id, title: found.task.title, notes: found.task.notes, updatedAt: now });
         captureActiveEditFromElement(el);
         const cc = document.getElementById("notesCharCount");
         if (cc) cc.textContent = L().charsCount(el.value.length);
@@ -4219,7 +4253,7 @@ function bindEvents(): void {
         lastLocalNoteEditAt = now;
         found.task.notes = el.value;
         found.task.updatedAt = now;
-        lastEditedTaskPatch = { id: found.task.id, title: found.task.title, notes: found.task.notes, updatedAt: now };
+        persistLiveTaskPatch({ id: found.task.id, title: found.task.title, notes: found.task.notes, updatedAt: now });
         captureActiveEditFromElement(el);
         const prev = document.getElementById("readerPreview");
         if (prev) {
@@ -4659,12 +4693,16 @@ function bindEvents(): void {
   });
   document.addEventListener("keyup", (e) => {
     const el = e.target as HTMLElement | null;
-    if (el && TRACKED_EDIT_IDS.has(el.id)) captureActiveEditFromElement(el);
+    if (el && TRACKED_EDIT_IDS.has(el.id)) {
+      captureActiveEditFromElement(el);
+      scheduleUiSessionSave();
+    }
   });
   document.addEventListener("mouseup", (e) => {
     const el = e.target as HTMLElement | null;
     if (el && TRACKED_EDIT_IDS.has(el.id)) {
       captureActiveEditFromElement(el);
+      scheduleUiSessionSave();
     } else if (el && !el.closest("[data-md-insert]")) {
       lastActiveEdit = null;
     }
@@ -4675,12 +4713,14 @@ function bindEvents(): void {
       const el = e.target as HTMLElement | null;
       if (!el) return;
       if (
+        el.id === "navCol" ||
         el.id === "taskScroll" ||
         el.id === "detailNotesInput" ||
         el.id === "detailNotesPreview" ||
         el.id === "readerTextarea" ||
         el.id === "readerPreview" ||
-        el.classList?.contains("detail-body")
+        el.classList?.contains("detail-body") ||
+        el.classList?.contains("kanban-board")
       ) {
         lastScrollTops = readCurrentScrollTops();
         scheduleUiSessionSave();
@@ -4701,6 +4741,7 @@ function bindEvents(): void {
     if (!state.syncCfg.syncAuto || !isSyncConfigured()) return;
     if (Date.now() - lastFocusSyncAt < 20_000) return;
     lastFocusSyncAt = Date.now();
+    try { window.localStorage.setItem(LAST_FOCUS_SYNC_KEY, String(lastFocusSyncAt)); } catch {}
     void runCloudSync(true);
   });
 
@@ -4799,16 +4840,20 @@ async function boot(): Promise<void> {
   // Reconcile with the worker store (AI edits made while the panel was closed).
   await syncWorkerStateOnBoot();
 
-  // Restore UI session snapshot (survives host webview unmount/remount on focus loss or layout switch).
+  // Restore UI session snapshot (survives host webview unmount/remount on tab switch or layout switch).
   const uiSnap = readUiSessionSnapshot();
-  if (uiSnap?.unsavedTaskPatch) {
-    const patch = uiSnap.unsavedTaskPatch;
-    const target = findTaskWithPath(patch.id, state.tasks)?.task;
-    if (target && patch.updatedAt > (target.updatedAt || 0)) {
-      target.title = patch.title;
-      target.notes = patch.notes;
-      target.updatedAt = patch.updatedAt;
-      lastEditedTaskPatch = patch;
+  const livePatch = readLiveTaskPatch();
+  const latestPatch =
+    livePatch && (!uiSnap?.unsavedTaskPatch || livePatch.updatedAt >= uiSnap.unsavedTaskPatch.updatedAt)
+      ? livePatch
+      : uiSnap?.unsavedTaskPatch || null;
+  if (latestPatch) {
+    const target = findTaskWithPath(latestPatch.id, state.tasks)?.task;
+    if (target && latestPatch.updatedAt > (target.updatedAt || 0)) {
+      target.title = latestPatch.title;
+      target.notes = latestPatch.notes;
+      target.updatedAt = latestPatch.updatedAt;
+      lastEditedTaskPatch = latestPatch;
       void persistNow(true, true);
     }
   }
@@ -4931,19 +4976,28 @@ async function boot(): Promise<void> {
     }
 
     if (uiSnap.scroll) {
-      lastScrollTops = { ...uiSnap.scroll };
-      const setScroll = (el: HTMLElement | null, val: number) => {
-        if (el && Number.isFinite(val) && val > 0) el.scrollTop = val;
+      lastScrollTops = { ...lastScrollTops, ...uiSnap.scroll };
+      const applyScrolls = () => {
+        const setScroll = (el: HTMLElement | null, val: number | undefined) => {
+          if (el && typeof val === "number" && Number.isFinite(val) && val > 0) el.scrollTop = val;
+        };
+        setScroll(document.getElementById("navCol"), uiSnap.scroll.navScroll);
+        setScroll(document.getElementById("taskScroll"), uiSnap.scroll.taskScroll);
+        const kb = document.querySelector<HTMLElement>(".kanban-board");
+        if (kb && typeof uiSnap.scroll.kanbanScrollLeft === "number" && uiSnap.scroll.kanbanScrollLeft > 0) {
+          kb.scrollLeft = uiSnap.scroll.kanbanScrollLeft;
+        }
+        setScroll(
+          document.getElementById("detailCol")?.querySelector<HTMLElement>(".detail-body") ?? null,
+          uiSnap.scroll.detailBody,
+        );
+        setScroll(document.getElementById("detailNotesInput"), uiSnap.scroll.notesInput);
+        setScroll(document.getElementById("detailNotesPreview"), uiSnap.scroll.notesPreview);
+        setScroll(document.getElementById("readerTextarea"), uiSnap.scroll.readerInput);
+        setScroll(document.getElementById("readerPreview"), uiSnap.scroll.readerPreview);
       };
-      setScroll(document.getElementById("taskScroll"), uiSnap.scroll.taskScroll);
-      setScroll(
-        document.getElementById("detailCol")?.querySelector<HTMLElement>(".detail-body") ?? null,
-        uiSnap.scroll.detailBody,
-      );
-      setScroll(document.getElementById("detailNotesInput"), uiSnap.scroll.notesInput);
-      setScroll(document.getElementById("detailNotesPreview"), uiSnap.scroll.notesPreview);
-      setScroll(document.getElementById("readerTextarea"), uiSnap.scroll.readerInput);
-      setScroll(document.getElementById("readerPreview"), uiSnap.scroll.readerPreview);
+      applyScrolls();
+      requestAnimationFrame(applyScrolls);
     }
 
     if (uiSnap.activeEdit && TRACKED_EDIT_IDS.has(uiSnap.activeEdit.id)) {
@@ -4966,8 +5020,15 @@ async function boot(): Promise<void> {
   uiRestoring = false;
   updateSyncStatusButton();
   if (state.syncCfg.syncAuto && isSyncConfigured()) {
-    lastFocusSyncAt = Date.now();
-    void runCloudSync(true);
+    try {
+      const prevSyncAt = Number(window.localStorage.getItem(LAST_FOCUS_SYNC_KEY) || "0");
+      if (Number.isFinite(prevSyncAt)) lastFocusSyncAt = Math.max(lastFocusSyncAt, prevSyncAt);
+    } catch {}
+    if (Date.now() - lastFocusSyncAt >= 20_000) {
+      lastFocusSyncAt = Date.now();
+      try { window.localStorage.setItem(LAST_FOCUS_SYNC_KEY, String(lastFocusSyncAt)); } catch {}
+      void runCloudSync(true);
+    }
   }
 }
 
