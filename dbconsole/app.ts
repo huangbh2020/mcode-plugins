@@ -1,6 +1,6 @@
 /// <reference path="../schemas/plugin-types.d.ts" />
 /**
- * Mcode DB Console v1.0 — Frontend Workbench (zero npm dependencies)
+ * Mcode DB Console v1.5 — Frontend Workbench (zero npm dependencies)
  * Runs inside Mcode's isolated sandboxed webview; all real DB I/O flows through worker.mjs.
  */
 
@@ -21,6 +21,8 @@ interface ConnConfig {
   readonly?: boolean;
   savePassword?: boolean;
   lastDb?: string;
+  /** Last successful connect from this panel (ms); drives "most recently used" ordering. */
+  lastUsedAt?: number;
 }
 
 interface ColumnMeta {
@@ -76,6 +78,7 @@ interface HistoryItem {
   db: string;
   meta: string;
   sql: string;
+  connId?: string;
 }
 
 interface MessageItem {
@@ -84,12 +87,16 @@ interface MessageItem {
   detail: string;
   sql?: string;
   time: string;
+  /** Connection the message is about ("名称 / 库"), so a mixed log stays attributable. */
+  conn?: string;
 }
 
 interface QueryResultState {
   executedSql: string;
   columns: string[];
   columnTypes: Record<string, string>;
+  columnComments?: Record<string, string>;
+  columnSources?: Record<string, { table?: string; column?: string }>;
   rows: Record<string, unknown>[];
   rowCount: number;
   affectedRows: number | null;
@@ -107,6 +114,17 @@ interface QueryTab {
   tableName: string | null;
   dirty: boolean;
   snippetId?: string;
+  /**
+   * Database this tab executes against (v1.5). Every run, grid edit and export of this tab resolves to
+   * exactly this pair, never to "whatever connection happens to be selected". `connId === ""` means
+   * unbound: the user has to pick a database before anything can run.
+   */
+  connId: string;
+  db: string;
+  /** Bumped on every SQL text change; decides which persisted copy is the newest after a remount. */
+  sqlRev?: number;
+  /** Query in flight on this tab. One at a time per connection; different connections run in parallel. */
+  running?: { queryId: string } | null;
   filterCol?: string;
   filterOp?: string;
   filterVal?: string;
@@ -132,6 +150,7 @@ const KEY_CONNS = "connections.meta";
 const KEY_SNIPS = "snippets.v1";
 const KEY_HIST = "history.v1";
 const KEY_TABS = "tabs.draft";
+const KEY_TABLIVE = "tabs.live";
 const KEY_LAYOUT = "ui.layout";
 const KEY_SESSION = "session.v1";
 const LEGACY_STORAGE_KEYS: Record<string, string> = {
@@ -232,8 +251,14 @@ const state = {
   tableDetailCache: new Map<string, TableDetail>(),
   tabs: [] as QueryTab[],
   activeTabId: "" as string,
+  /** Counter behind "查询 N" titles. */
+  tabSeq: 0,
+  /** Monotonic token: only the latest object-tree load may apply its result. */
+  ctxSeq: 0,
   /** Identifies the current worker process lifetime; gates session-snapshot restores across remounts. */
   workerBootId: "" as string,
+  /** Per-connection facts from the worker's live sessions: current db and the list of databases. */
+  sessionInfo: {} as Record<string, { currentDb: string; databases: { name: string; count: number | null }[] }>,
   rpanel: "result" as "result" | "msg" | "hist",
   sessionSaveTimer: null as number | null,
   snippets: [] as SnippetItem[],
@@ -245,9 +270,13 @@ const state = {
     confirmDangerousSql: true,
     queryTimeoutSec: 30,
   },
-  unlockedUntil: 0, // timestamp ms for temporary prod write unlock
+  /** Temporary write unlock per connection (ms timestamp); unlocking one database never unlocks another. */
+  unlockedUntil: {} as Record<string, number>,
   unlockTimer: null as number | null,
-  runningQueryId: null as string | null,
+  /** A run that was requested on a tab whose database is not connected; executed right after the user clicks 连接. */
+  pendingRun: null as { tabId: string; sql: string; opts: ExecOpts } | null,
+  /** Ping to the worker while this frame is alive (keeps sessions alive, lets the worker release them once closed). */
+  aliveTimer: null as number | null,
   activeFolder: "全部",
   selectedSnipId: "",
   editingSnipId: null as string | null,
@@ -260,8 +289,18 @@ const state = {
   rowModalMode: "edit" as "edit" | "insert",
   rowModalOriginal: null as Record<string, unknown> | null,
   rowModalTable: null as TableMeta | null,
-  pendingConfirm: null as { sql: string; verb: string; ai?: boolean; onAfter?: () => Promise<void>; onConfirm?: () => Promise<void> } | null,
+  pendingConfirm: null as {
+    sql: string;
+    verb: string;
+    ai?: boolean;
+    /** Tab that owns the confirmed statement, so it runs on its database even if the user switched tabs. */
+    tabId?: string;
+    onAfter?: () => Promise<void>;
+    onConfirm?: () => Promise<void>;
+  } | null,
   pendingPwdConn: null as ConnConfig | null,
+  /** Whether the password being prompted is for "connect" or for "connect and bind to the active tab". */
+  pendingPwdBind: false,
   layoutLocked: false,
   saveDraftTimer: null as number | null,
 };
@@ -380,31 +419,51 @@ const IC_OK = `<svg class="ic-sm t-ic-ok" viewBox="0 0 24 24" fill="none" stroke
 const IC_WARN = `<svg class="ic-sm t-ic-warn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 22 20H2z"/><path d="M12 10v4M12 17.2v.3"/></svg>`;
 const IC_ERR = `<svg class="ic-sm t-ic-err" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 8v4.5M12 16v.3"/></svg>`;
 
-function showToast(html: string, kind: "ok" | "warn" | "err" = "ok") {
+function showToast(
+  html: string,
+  kind: "ok" | "warn" | "err" = "ok",
+  action?: { label: string; onClick: () => void; durationMs?: number },
+) {
   const t = $("#toast");
   const ic = kind === "err" ? IC_ERR : kind === "warn" ? IC_WARN : IC_OK;
-  t.innerHTML = `${ic}<span>${html}</span>`;
+  t.innerHTML = `${ic}<span>${html}</span>${action ? `<button class="toast-act" type="button">${esc(action.label)}</button>` : ""}`;
+  if (action) {
+    const btn = t.querySelector<HTMLButtonElement>(".toast-act");
+    btn?.addEventListener("click", () => {
+      t.classList.remove("show");
+      if (toastTimer) { window.clearTimeout(toastTimer); toastTimer = null; }
+      action.onClick();
+    });
+  }
   t.classList.add("show");
   if (toastTimer) window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => t.classList.remove("show"), 2800);
+  toastTimer = window.setTimeout(() => t.classList.remove("show"), action?.durationMs ?? 2800);
 }
 
-function pushMessage(level: "ok" | "warn" | "err", title: string, detail: string, sql?: string) {
-  state.messages.unshift({ level, title, detail, sql, time: nowTime() });
+function pushMessage(
+  level: "ok" | "warn" | "err",
+  title: string,
+  detail: string,
+  sql?: string,
+  connLabel?: string,
+) {
+  state.messages.unshift({ level, title, detail, sql, time: nowTime(), conn: connLabel });
   if (state.messages.length > 60) state.messages.length = 60;
   renderMessages();
 }
 
-function pushHistory(status: "ok" | "err", sql: string, meta: string) {
-  const conn = getActiveConn();
+/** `binding` pins the entry to the database it ran on; defaults to the active context. */
+function pushHistory(status: "ok" | "err", sql: string, meta: string, binding?: TabBinding) {
+  const conn = binding ? tabConn({ connId: binding.connId } as QueryTab) : getActiveConn();
   state.history.unshift({
     id: uid("h"),
     status,
     time: nowTime().slice(0, 5),
-    connName: conn?.name || "",
-    db: state.currentDb,
+    connName: binding?.connName || conn?.name || "",
+    db: binding ? binding.db : state.currentDb,
     meta,
     sql,
+    connId: binding?.connId || conn?.id || "",
   });
   if (state.history.length > MAX_HISTORY_ITEMS) state.history.length = MAX_HISTORY_ITEMS;
   storageSet(KEY_HIST, state.history);
@@ -428,6 +487,81 @@ async function copyText(text: string, label = "内容") {
   }
 }
 
+/* ── Tab ↔ database binding (v1.5) ── */
+/** Where a statement runs: the tab's own connection + database, captured before anything is awaited. */
+interface TabBinding {
+  connId: string;
+  db: string;
+  connName: string;
+}
+
+interface ExecOpts {
+  /** Tab that owns the run. Defaults to the active tab; results always land there, even if the user switches away. */
+  tab?: QueryTab;
+  tableName?: string | null;
+  isTableMode?: boolean;
+  skipConfirm?: boolean;
+  onAfter?: () => Promise<void>;
+}
+
+function tabConn(tab?: QueryTab | null): ConnConfig | undefined {
+  return tab && tab.connId ? state.connections.find((c) => c.id === tab.connId) : undefined;
+}
+
+function tabIsLive(tab?: QueryTab | null): boolean {
+  return Boolean(tab?.connId) && state.connStates[tab!.connId] === "on" && Boolean(tabConn(tab));
+}
+
+function bindingOf(tab: QueryTab): TabBinding | null {
+  const conn = tabConn(tab);
+  return conn ? { connId: conn.id, db: tabDb(tab), connName: conn.name } : null;
+}
+
+/** Database a tab resolves to: its own choice, else the live session's current one, else the saved default. */
+function tabDb(tab?: QueryTab | null): string {
+  if (!tab) return "";
+  if (tab.db) return tab.db;
+  const conn = tabConn(tab);
+  return state.sessionInfo[tab.connId]?.currentDb || conn?.lastDb || conn?.database || "";
+}
+
+/** The tab currently running a query on `connId` — a DB connection executes one statement at a time. */
+function busyTabOn(connId: string, exceptTabId?: string): QueryTab | undefined {
+  return state.tabs.find((t) => t.connId === connId && t.running && t.id !== exceptTabId);
+}
+
+/**
+ * Single writer for editor text. Besides updating the tab it stamps a revision, so after the host
+ * rebuilds the webview the newest of {snapshot, draft, live keystrokes} wins instead of a stale
+ * debounced draft overwriting fresher text.
+ */
+function setTabSql(tab: QueryTab | undefined, sql: string) {
+  if (!tab) return;
+  tab.sql = sql;
+  tab.sqlRev = (tab.sqlRev || 0) + 1;
+  tab.dirty = true;
+  if (tab.id === state.activeTabId) persistLiveSql(tab);
+}
+
+function persistLiveSql(tab: QueryTab) {
+  try {
+    window.localStorage.setItem(
+      LOCAL_STORAGE_PREFIX + KEY_TABLIVE,
+      JSON.stringify({ id: tab.id, sql: tab.sql.slice(0, 8000), rev: tab.sqlRev || 0 }),
+    );
+  } catch {}
+}
+
+function readLiveSql(): { id: string; sql: string; rev: number } | null {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_STORAGE_PREFIX + KEY_TABLIVE);
+    const v = raw ? JSON.parse(raw) : null;
+    return v && typeof v.id === "string" && typeof v.sql === "string" ? { id: v.id, sql: v.sql, rev: Number(v.rev) || 0 } : null;
+  } catch {
+    return null;
+  }
+}
+
 /* ── Dialect helpers ── */
 function getActiveConn(): ConnConfig | undefined {
   return state.connections.find((c) => c.id === state.activeConnId);
@@ -438,16 +572,24 @@ function qIdent(type: DbType, name: string): string {
   return '"' + name.replace(/"/g, '""') + '"';
 }
 
-function sqlLiteral(val: unknown): string {
+function sqlLiteral(val: unknown, type?: DbType): string {
   if (val === null || val === undefined) return "NULL";
   if (typeof val === "number") return Number.isFinite(val) ? String(val) : "NULL";
-  return "'" + String(val).replace(/'/g, "''") + "'";
+  const s = String(val);
+  // MySQL (default sql_mode) treats backslash as an escape inside string literals: an unescaped trailing
+  // `\` breaks the statement and a `\'` can even terminate the literal early, so double backslashes first.
+  const escapedBackslashes = (type || getActiveConn()?.type) === "mysql" ? s.replace(/\\/g, "\\\\") : s;
+  return "'" + escapedBackslashes.replace(/'/g, "''") + "'";
 }
 
-function isEffectiveReadonly(): boolean {
-  const conn = getActiveConn();
-  if (!conn?.readonly) return false;
-  return Date.now() >= state.unlockedUntil;
+function unlockedUntilFor(connId: string): number {
+  return state.unlockedUntil[connId] || 0;
+}
+
+function isEffectiveReadonly(conn?: ConnConfig | null): boolean {
+  const c = conn || getActiveConn();
+  if (!c?.readonly) return false;
+  return Date.now() >= unlockedUntilFor(c.id);
 }
 
 function updateReadonlyBadge() {
@@ -464,7 +606,7 @@ function updateReadonlyBadge() {
     txt.textContent = `${ENV_LABELS[conn.env]} · 可写`;
     return;
   }
-  const remainMs = state.unlockedUntil - Date.now();
+  const remainMs = unlockedUntilFor(conn.id) - Date.now();
   if (remainMs > 0) {
     const s = Math.ceil(remainMs / 1000);
     const m = Math.floor(s / 60);
@@ -480,14 +622,18 @@ function updateReadonlyBadge() {
 function startUnlockCountdown() {
   if (state.unlockTimer) window.clearInterval(state.unlockTimer);
   state.unlockTimer = window.setInterval(() => {
-    if (Date.now() >= state.unlockedUntil) {
+    const now = Date.now();
+    for (const [connId, until] of Object.entries(state.unlockedUntil)) {
+      if (now < until) continue;
+      delete state.unlockedUntil[connId];
+      const conn = state.connections.find((c) => c.id === connId);
+      if (conn?.type === "sqlite" && conn.readonly && state.connStates[connId] === "on") {
+        connectTo(conn, state.tempPasswords[connId], true, false).catch(() => {});
+      }
+    }
+    if (Object.keys(state.unlockedUntil).length === 0) {
       window.clearInterval(state.unlockTimer!);
       state.unlockTimer = null;
-      state.unlockedUntil = 0;
-      const conn = getActiveConn();
-      if (conn?.type === "sqlite" && conn.readonly) {
-        connectTo(conn, state.tempPasswords[conn.id], true, false).catch(() => {});
-      }
       showToast("临时解锁已到期，已恢复只读保护", "warn");
       scheduleSessionSave();
     }
@@ -656,26 +802,722 @@ function detectEditableTable(sql: string, columns: string[]): { tableName: strin
   return { tableName: meta.name, pkCol: pkExact };
 }
 
+const WRITE_HEAD_RE = /^(UPDATE|DELETE|INSERT|REPLACE|MERGE|DROP|TRUNCATE|ALTER|CREATE|GRANT|REVOKE|RENAME|CALL|LOAD|COPY|VACUUM|COMMENT)\b/i;
+/** DML anywhere in a statement (data-modifying CTEs: `WITH … AS (…) DELETE FROM …`). */
+const WRITE_BODY_RE = /\b(INSERT|UPDATE|DELETE|REPLACE|MERGE)\b/i;
+
 function isWriteStatement(sql: string): boolean {
   const stripped = sql.replace(/^(?:\s*--[^\n]*\n|\s*\/\*[\s\S]*?\*\/|\s)+/, "");
-  return /^(UPDATE|DELETE|INSERT|REPLACE|DROP|TRUNCATE|ALTER|CREATE|GRANT|REVOKE|RENAME)\b/i.test(stripped);
+  if (WRITE_HEAD_RE.test(stripped)) return true;
+  // `WITH … DELETE/UPDATE/INSERT` is a write too; the old head-only check let it through read-only protection.
+  return /^WITH\b/i.test(stripped) && WRITE_BODY_RE.test(stripSqlLiteralsAndComments(stripped));
+}
+
+interface SqlToken {
+  type: "word" | "string" | "ident" | "comment" | "number" | "param" | "op" | "punct" | "ws";
+  value: string;
+  upper: string;
+  hasNewline?: boolean;
+}
+
+const FORMAT_UPPER_KW = new Set([
+  ...SQL_KW_SET,
+  "OUTER", "NATURAL", "STRAIGHT_JOIN", "INTERSECT", "EXCEPT", "RECURSIVE",
+  "REPLACE", "IGNORE", "CONFLICT", "DUPLICATE", "DO", "NOTHING", "FETCH",
+  "FIRST", "NEXT", "ONLY", "FOR", "LOCK", "SHARE", "MODE", "QUALIFY",
+  "WINDOW", "PARTITION", "USING", "OVER", "ROW", "ROWS", "IF", "TEMPORARY",
+  "TEMP", "CONSTRAINT", "FOREIGN", "REFERENCES", "AUTO_INCREMENT", "SERIAL",
+  "BIGSERIAL", "UNSIGNED", "ZEROFILL", "COMMENT", "ENGINE", "CHARACTER",
+  "COLLATE", "PRIMARY", "UNIQUE", "CHECK", "DEFAULT", "NULL", "TRUE", "FALSE",
+  "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "CASCADE", "RESTRICT",
+  "INDEX", "KEY", "FULLTEXT", "SPATIAL", "RETURNING", "MERGE", "SHOW",
+  "DESCRIBE", "EXPLAIN", "PRAGMA", "ANALYZE", "VACUUM", "GRANT", "REVOKE",
+  "BEGIN", "COMMIT", "ROLLBACK", "START", "TRANSACTION", "PROCEDURE", "FUNCTION",
+  "TRIGGER", "DATABASE", "SCHEMA", "USE", "RENAME", "TO", "MODIFY", "CHANGE",
+  "CROSS", "FULL", "INNER", "LEFT", "RIGHT", "JOIN", "UNION", "ALL", "DISTINCT",
+  "EXISTS", "ILIKE", "LIKE", "BETWEEN", "ESCAPE", "IS", "IN", "NOT", "AND", "OR",
+  "ASC", "DESC", "NULLS", "LAST", "CASE", "WHEN", "THEN", "ELSE", "END", "AS",
+  "WITH", "SELECT", "FROM", "WHERE", "GROUP", "BY", "ORDER", "HAVING", "LIMIT",
+  "OFFSET", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE", "CREATE",
+  "ALTER", "DROP", "TRUNCATE", "TABLE", "VIEW", "ADD", "COLUMN", "ON", "CAST",
+]);
+
+const FORMAT_NO_SPACE_BEFORE_PAREN = new Set([
+  ...SQL_FN_SET,
+  "CAST", "IF", "COUNT", "SUM", "AVG", "MIN", "MAX", "COALESCE", "IFNULL",
+  "NULLIF", "CONCAT", "SUBSTRING", "SUBSTR", "LENGTH", "CHAR_LENGTH", "LOWER",
+  "UPPER", "TRIM", "LTRIM", "RTRIM", "ROUND", "FLOOR", "CEIL", "ABS", "MOD",
+  "NOW", "DATE", "TIME", "YEAR", "MONTH", "DAY", "DATE_FORMAT", "DATE_SUB",
+  "DATE_ADD", "DATE_TRUNC", "EXTRACT", "TO_CHAR", "TO_DATE", "TO_TIMESTAMP",
+  "JSON_EXTRACT", "JSON_OBJECT", "JSON_ARRAY", "GROUP_CONCAT", "STRING_AGG",
+  "ARRAY_AGG", "ROW_NUMBER", "RANK", "DENSE_RANK", "LAG", "LEAD", "FIRST_VALUE",
+  "LAST_VALUE", "REPLACE", "REGEXP_REPLACE", "INSTR", "LOCATE", "LEFT", "RIGHT",
+  "VARCHAR", "CHAR", "NVARCHAR", "NCHAR", "VARBINARY", "BINARY", "DECIMAL",
+  "NUMERIC", "DEC", "FIXED", "FLOAT", "DOUBLE", "INT", "INTEGER", "TINYINT",
+  "SMALLINT", "MEDIUMINT", "BIGINT", "BIT", "ENUM", "SET", "DATETIME",
+  "TIMESTAMP", "TIME", "YEAR", "TEXT", "BLOB", "OVER",
+]);
+
+const FORMAT_SPACE_BEFORE_PAREN = new Set([
+  "IN", "NOT", "AND", "OR", "ON", "WHERE", "HAVING", "AS", "EXISTS", "VALUES",
+  "SELECT", "FROM", "JOIN", "UNION", "INTERSECT", "EXCEPT", "TABLE", "USING",
+  "CASE", "WHEN", "THEN", "ELSE", "CHECK", "FILTER", "WITH", "ALL", "ANY",
+  "SOME", "RETURN", "RETURNS", "INTO", "SET", "BY",
+]);
+
+function tokenizeSql(src: string): SqlToken[] {
+  const tokens: SqlToken[] = [];
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    const ch = src[i];
+    const next = src[i + 1];
+
+    // Whitespace
+    if (/\s/.test(ch)) {
+      let j = i;
+      let hasNewline = false;
+      while (j < n && /\s/.test(src[j])) {
+        if (src[j] === "\n") hasNewline = true;
+        j++;
+      }
+      tokens.push({ type: "ws", value: src.slice(i, j), upper: "", hasNewline });
+      i = j;
+      continue;
+    }
+
+    // Line comment --
+    if (ch === "-" && next === "-") {
+      let j = i + 2;
+      while (j < n && src[j] !== "\n") j++;
+      tokens.push({ type: "comment", value: src.slice(i, j).trimEnd(), upper: "" });
+      i = j;
+      continue;
+    }
+
+    // Block comment /* ... */
+    if (ch === "/" && next === "*") {
+      const end = src.indexOf("*/", i + 2);
+      const j = end === -1 ? n : end + 2;
+      tokens.push({ type: "comment", value: src.slice(i, j), upper: "" });
+      i = j;
+      continue;
+    }
+
+    // Single-quoted string
+    if (ch === "'") {
+      let j = i + 1;
+      while (j < n) {
+        if (src[j] === "\\" && j + 1 < n) j += 2;
+        else if (src[j] === "'" && src[j + 1] === "'") j += 2;
+        else if (src[j] === "'") { j++; break; }
+        else j++;
+      }
+      tokens.push({ type: "string", value: src.slice(i, j), upper: "" });
+      i = j;
+      continue;
+    }
+
+    // Double-quoted or backtick identifier
+    if (ch === '"' || ch === "`") {
+      const q = ch;
+      let j = i + 1;
+      while (j < n) {
+        if (src[j] === q && src[j + 1] === q) j += 2;
+        else if (src[j] === q) { j++; break; }
+        else j++;
+      }
+      tokens.push({ type: "ident", value: src.slice(i, j), upper: "" });
+      i = j;
+      continue;
+    }
+
+    // Dollar-quoted string ($tag$...$tag$)
+    if (ch === "$") {
+      const dm = src.slice(i).match(/^\$([A-Za-z_][A-Za-z0-9_]*)?\$/);
+      if (dm) {
+        const tag = dm[0];
+        const end = src.indexOf(tag, i + tag.length);
+        const j = end === -1 ? n : end + tag.length;
+        tokens.push({ type: "string", value: src.slice(i, j), upper: "" });
+        i = j;
+        continue;
+      }
+    }
+
+    // Template param {{name}} or :name
+    if (ch === "{" && next === "{") {
+      const end = src.indexOf("}}", i + 2);
+      if (end !== -1) {
+        const val = src.slice(i, end + 2);
+        tokens.push({ type: "param", value: val, upper: "" });
+        i = end + 2;
+        continue;
+      }
+    }
+    if (ch === ":" && next === ":") {
+      tokens.push({ type: "op", value: "::", upper: "::" });
+      i += 2;
+      continue;
+    }
+    if (ch === ":" && /[A-Za-z_]/.test(next || "")) {
+      let j = i + 2;
+      while (j < n && /[A-Za-z0-9_]/.test(src[j])) j++;
+      tokens.push({ type: "param", value: src.slice(i, j), upper: "" });
+      i = j;
+      continue;
+    }
+
+    // Multi-char operators
+    const three = src.slice(i, i + 3);
+    if (three === "->>" || three === "#>>") {
+      tokens.push({ type: "op", value: three, upper: three });
+      i += 3;
+      continue;
+    }
+    const two = src.slice(i, i + 2);
+    if (["!=", "<>", "<=", ">=", "->", "#>", "||", ":=", "&&"].includes(two)) {
+      tokens.push({ type: "op", value: two, upper: two });
+      i += 2;
+      continue;
+    }
+
+    // Punctuation
+    if (ch === "(" || ch === ")" || ch === "," || ch === ";" || ch === ".") {
+      tokens.push({ type: "punct", value: ch, upper: ch });
+      i++;
+      continue;
+    }
+
+    // Numbers
+    if (/[0-9]/.test(ch)) {
+      let j = i + 1;
+      while (j < n && /[0-9._eE]/.test(src[j])) {
+        if ((src[j] === "e" || src[j] === "E") && (src[j + 1] === "+" || src[j + 1] === "-")) j += 2;
+        else j++;
+      }
+      tokens.push({ type: "number", value: src.slice(i, j), upper: "" });
+      i = j;
+      continue;
+    }
+
+    // Words / identifiers (including @var / #temp / unicode chars)
+    if (/[A-Za-z_@$\u4e00-\u9fa5]/.test(ch)) {
+      let j = i + 1;
+      while (j < n && /[A-Za-z0-9_@$\u4e00-\u9fa5]/.test(src[j])) j++;
+      const val = src.slice(i, j);
+      tokens.push({ type: "word", value: val, upper: val.toUpperCase() });
+      i = j;
+      continue;
+    }
+
+    // Single-char operators / symbols
+    tokens.push({ type: "op", value: ch, upper: ch });
+    i++;
+  }
+  return tokens;
+}
+
+function splitTokenStatements(tokens: SqlToken[]): { tokens: SqlToken[]; hasSemicolon: boolean }[] {
+  const stmts: { tokens: SqlToken[]; hasSemicolon: boolean }[] = [];
+  let buf: SqlToken[] = [];
+  let depth = 0;
+
+  const hasNonWs = (arr: SqlToken[]) => arr.some((t) => t.type !== "ws");
+
+  for (const tok of tokens) {
+    if (tok.type === "punct" && tok.value === "(") {
+      depth++;
+      buf.push(tok);
+    } else if (tok.type === "punct" && tok.value === ")") {
+      depth = Math.max(0, depth - 1);
+      buf.push(tok);
+    } else if (tok.type === "punct" && tok.value === ";" && depth === 0) {
+      if (hasNonWs(buf)) {
+        stmts.push({ tokens: buf, hasSemicolon: true });
+      }
+      buf = [];
+    } else {
+      buf.push(tok);
+    }
+  }
+  if (hasNonWs(buf)) {
+    stmts.push({ tokens: buf, hasSemicolon: false });
+  }
+  return stmts;
+}
+
+function formatSingleStatement(rawTokens: SqlToken[], hasSemicolon: boolean): string {
+  // Trim leading/trailing whitespace tokens while tracking inline vs standalone comments
+  let start = 0;
+  while (start < rawTokens.length && rawTokens[start].type === "ws") start++;
+  let end = rawTokens.length - 1;
+  while (end >= start && rawTokens[end].type === "ws") end--;
+  if (start > end) return hasSemicolon ? ";" : "";
+
+  const seq = rawTokens.slice(start, end + 1);
+
+  // Build compact token stream with `nlBefore` flag preserved for comments
+  interface PTok extends SqlToken {
+    nlBefore: boolean;
+    spaceBefore: boolean;
+  }
+  const toks: PTok[] = [];
+  let pendingNl = false;
+  let pendingSp = false;
+  for (const t of seq) {
+    if (t.type === "ws") {
+      if (t.hasNewline) pendingNl = true;
+      else pendingSp = true;
+    } else {
+      toks.push({ ...t, nlBefore: pendingNl, spaceBefore: pendingSp || pendingNl });
+      pendingNl = false;
+      pendingSp = false;
+    }
+  }
+
+  const nextCodeIdx = (from: number): number => {
+    for (let k = from; k < toks.length; k++) {
+      if (toks[k].type !== "comment") return k;
+    }
+    return -1;
+  };
+  const prevCodeToken = (from: number): PTok | null => {
+    for (let k = from - 1; k >= 0; k--) {
+      if (toks[k].type !== "comment") return toks[k];
+    }
+    return null;
+  };
+
+  // Detect compound keyword starting at i (ignoring whitespace since toks has none)
+  const matchCompound = (i: number, words: string[]): boolean => {
+    if (i + words.length > toks.length) return false;
+    for (let k = 0; k < words.length; k++) {
+      const tk = toks[i + k];
+      if (tk.type !== "word" || tk.upper !== words[k]) return false;
+    }
+    return true;
+  };
+
+  const COMPOUND_CLAUSES: string[][] = [
+    ["ON", "DUPLICATE", "KEY", "UPDATE"],
+    ["LEFT", "OUTER", "JOIN"],
+    ["RIGHT", "OUTER", "JOIN"],
+    ["FULL", "OUTER", "JOIN"],
+    ["INSERT", "IGNORE", "INTO"],
+    ["SELECT", "DISTINCT"],
+    ["WITH", "RECURSIVE"],
+    ["UNION", "ALL"],
+    ["UNION", "DISTINCT"],
+    ["INTERSECT", "ALL"],
+    ["EXCEPT", "ALL"],
+    ["LEFT", "JOIN"],
+    ["RIGHT", "JOIN"],
+    ["INNER", "JOIN"],
+    ["CROSS", "JOIN"],
+    ["FULL", "JOIN"],
+    ["NATURAL", "JOIN"],
+    ["GROUP", "BY"],
+    ["ORDER", "BY"],
+    ["PARTITION", "BY"],
+    ["INSERT", "INTO"],
+    ["REPLACE", "INTO"],
+    ["DELETE", "FROM"],
+    ["ON", "CONFLICT"],
+    ["FOR", "UPDATE"],
+  ];
+
+  const BREAK_CLAUSES = new Set([
+    "SELECT", "SELECT DISTINCT", "FROM", "WHERE", "HAVING", "LIMIT", "OFFSET",
+    "FETCH", "SET", "VALUES", "RETURNING", "UNION", "UNION ALL", "UNION DISTINCT",
+    "INTERSECT", "INTERSECT ALL", "EXCEPT", "EXCEPT ALL",
+    "JOIN", "LEFT JOIN", "RIGHT JOIN", "INNER JOIN", "CROSS JOIN", "FULL JOIN",
+    "LEFT OUTER JOIN", "RIGHT OUTER JOIN", "FULL OUTER JOIN", "NATURAL JOIN",
+    "STRAIGHT_JOIN", "GROUP BY", "ORDER BY", "HAVING", "WINDOW", "QUALIFY",
+    "ON DUPLICATE KEY UPDATE", "ON CONFLICT", "FOR UPDATE",
+    "INSERT INTO", "INSERT IGNORE INTO", "REPLACE INTO", "DELETE FROM",
+    "UPDATE", "WITH", "WITH RECURSIVE",
+  ]);
+
+  // Measure whether a SELECT list (starting after SELECT/SELECT DISTINCT) should wrap one-per-line
+  const shouldWrapList = (startIdx: number, stopWords: Set<string>, baseDepth: number): boolean => {
+    let d = baseDepth;
+    let commas = 0;
+    let len = 0;
+    for (let k = startIdx; k < toks.length; k++) {
+      const tk = toks[k];
+      if (tk.type === "comment") {
+        if (tk.value.startsWith("--")) return true;
+        continue;
+      }
+      if (tk.type === "punct" && tk.value === "(") { d++; len += 1; continue; }
+      if (tk.type === "punct" && tk.value === ")") {
+        if (d === baseDepth) break;
+        d--;
+        len += 1;
+        continue;
+      }
+      if (d === baseDepth) {
+        if (tk.type === "punct" && tk.value === ",") { commas++; len += 2; continue; }
+        if (tk.type === "word" && stopWords.has(tk.upper)) break;
+        if (tk.type === "word" && k + 1 < toks.length && toks[k + 1].type === "word" && stopWords.has(`${tk.upper} ${toks[k + 1].upper}`)) break;
+      }
+      len += tk.value.length + 1;
+    }
+    return commas >= 3 || len > 72;
+  };
+
+  // Detect if VALUES clause has multiple (...) tuples
+  const hasMultipleValueTuples = (startIdx: number, baseDepth: number): boolean => {
+    let d = baseDepth;
+    let tupleCount = 0;
+    for (let k = startIdx; k < toks.length; k++) {
+      const tk = toks[k];
+      if (tk.type === "comment") continue;
+      if (tk.type === "punct" && tk.value === "(") {
+        if (d === baseDepth) tupleCount++;
+        d++;
+        if (tupleCount >= 2) return true;
+        continue;
+      }
+      if (tk.type === "punct" && tk.value === ")") {
+        if (d === baseDepth) break;
+        d--;
+        continue;
+      }
+      if (d === baseDepth && tk.type === "word" && (tk.upper === "ON" || tk.upper === "RETURNING")) break;
+    }
+    return false;
+  };
+
+  interface Frame {
+    kind: "subquery" | "create" | "values" | "plain";
+    betweenPending: boolean;
+    wrapItems: boolean;
+    clause: string;
+    caseDepth: number;
+  }
+
+  const stack: Frame[] = [{
+    kind: "plain",
+    betweenPending: false,
+    wrapItems: false,
+    clause: "",
+    caseDepth: 0,
+  }];
+  const curFrame = () => stack[stack.length - 1];
+  let indent = 0;
+  let createHeaderPending = false;
+  let out = "";
+  let atLineStart = true;
+  let prevEmitted: PTok | null = null;
+  let prevEmittedText = "";
+
+  const pushNewline = (ind = indent) => {
+    out = out.replace(/[ \t]+$/, "");
+    if (out.length > 0 && !out.endsWith("\n")) out += "\n";
+    if (ind > 0) out += "  ".repeat(ind);
+    atLineStart = true;
+  };
+
+  const ensureSpace = () => {
+    if (!atLineStart && out.length > 0 && !/[ \t\n]$/.test(out)) out += " ";
+  };
+
+  const emitRaw = (text: string, tokForPrev?: PTok | null) => {
+    out += text;
+    atLineStart = text.endsWith("\n");
+    if (tokForPrev !== undefined) prevEmitted = tokForPrev;
+    prevEmittedText = text;
+  };
+
+  const isUnaryPrefix = (idx: number): boolean => {
+    const tk = toks[idx];
+    if (tk.type !== "op" || (tk.value !== "-" && tk.value !== "+")) return false;
+    const prev = prevCodeToken(idx);
+    if (!prev) return true;
+    if (prev.type === "op") return true;
+    if (prev.type === "punct" && (prev.value === "(" || prev.value === "," || prev.value === ";")) return true;
+    if (prev.type === "word" && FORMAT_UPPER_KW.has(prev.upper)) {
+      const noUnary = new Set(["END", "NULL", "TRUE", "FALSE"]);
+      return !noUnary.has(prev.upper);
+    }
+    return false;
+  };
+
+  const needsSpaceBefore = (tk: PTok, idx: number): boolean => {
+    if (atLineStart || !prevEmitted) return false;
+    if (prevEmitted.type === "comment") return false;
+    if (tk.type === "punct") {
+      if (tk.value === "," || tk.value === ")" || tk.value === ";" || tk.value === ".") return false;
+      if (tk.value === "(") {
+        if (prevEmitted.type === "punct" && prevEmitted.value === "(") return false;
+        if (prevEmitted.type === "op") return !isUnaryPrefix(idx - 1);
+        if (prevEmitted.type === "word") {
+          if (FORMAT_SPACE_BEFORE_PAREN.has(prevEmitted.upper)) return true;
+          if (FORMAT_NO_SPACE_BEFORE_PAREN.has(prevEmitted.upper)) return false;
+          // Space before column list in INSERT INTO tbl (cols)
+          const f = curFrame();
+          if (f.clause === "INSERT INTO" || f.clause === "INSERT IGNORE INTO" || f.clause === "REPLACE INTO" || f.clause === "CREATE TABLE") {
+            return true;
+          }
+          return false;
+        }
+        return false;
+      }
+    }
+    if (prevEmitted.type === "punct" && (prevEmitted.value === "(" || prevEmitted.value === ".")) return false;
+    if (prevEmitted.type === "op" && (prevEmitted.value === "::" || prevEmitted.value === "->" || prevEmitted.value === "->>" || prevEmitted.value === "#>" || prevEmitted.value === "#>>")) return false;
+    if (tk.type === "op" && (tk.value === "::" || tk.value === "->" || tk.value === "->>" || tk.value === "#>" || tk.value === "#>>")) return false;
+    if (prevEmitted.type === "op" && (prevEmitted.value === "-" || prevEmitted.value === "+")) {
+      // Check if previous op was unary
+      if (prevEmittedText === "-" || prevEmittedText === "+") {
+        const pIdx = idx - 1;
+        if (pIdx >= 0 && toks[pIdx].type === "op" && isUnaryPrefix(pIdx)) return false;
+      }
+    }
+    // SELECT *, COUNT(*), t.*
+    if (tk.type === "op" && tk.value === "*") {
+      if (prevEmitted.type === "punct" && (prevEmitted.value === "(" || prevEmitted.value === ".")) return false;
+    }
+    return true;
+  };
+
+  for (let i = 0; i < toks.length; i++) {
+    const tk = toks[i];
+
+    // Comments
+    if (tk.type === "comment") {
+      const isLineCmt = tk.value.startsWith("--");
+      if (tk.nlBefore || atLineStart) {
+        if (out.length > 0 && !atLineStart) pushNewline(indent);
+        else if (out.length === 0) out = indent > 0 ? "  ".repeat(indent) : "";
+        emitRaw(tk.value, tk);
+        pushNewline(indent);
+      } else {
+        ensureSpace();
+        emitRaw(tk.value, tk);
+        if (isLineCmt) {
+          pushNewline(indent);
+        } else {
+          ensureSpace();
+        }
+      }
+      continue;
+    }
+
+    // Track CREATE TABLE header so its top-level (...) wraps cleanly
+    if (tk.type === "word" && tk.upper === "CREATE" && stack.length === 1) {
+      const ni = nextCodeIdx(i + 1);
+      if (ni !== -1 && toks[ni].type === "word" && (toks[ni].upper === "TABLE" || toks[ni].upper === "TEMPORARY" || toks[ni].upper === "TEMP")) {
+        createHeaderPending = true;
+        curFrame().clause = "CREATE TABLE";
+      }
+    }
+
+    // Check compound clause keywords (never break LEFT JOIN into LEFT\nJOIN!)
+    const prevTok = prevCodeToken(i);
+    const isAfterDot = prevTok?.type === "punct" && prevTok.value === ".";
+    let matchedCompound: string[] | null = null;
+    if (!isAfterDot && tk.type === "word") {
+      for (const cw of COMPOUND_CLAUSES) {
+        if (matchCompound(i, cw)) {
+          matchedCompound = cw;
+          break;
+        }
+      }
+    }
+
+    if (matchedCompound) {
+      const phrase = matchedCompound.join(" ");
+      const f = curFrame();
+      // Special: UNION/JOIN/GROUP BY/etc. at start of statement or inside subquery/plain
+      if (BREAK_CLAUSES.has(phrase)) {
+        const shouldBreak = out.length > 0 && !(prevEmitted?.type === "punct" && prevEmitted.value === "(");
+        if (shouldBreak && !atLineStart) pushNewline(indent);
+        else if (atLineStart && out.length > 0 && !out.endsWith("  ".repeat(indent)) && !out.endsWith("\n")) pushNewline(indent);
+        emitRaw(phrase, toks[i + matchedCompound.length - 1]);
+        f.clause = phrase;
+        f.betweenPending = false;
+        f.wrapItems = false;
+        if (phrase === "SELECT DISTINCT") {
+          const wrap = shouldWrapList(i + matchedCompound.length, new Set(["FROM", "WHERE", "UNION", "INTERSECT", "EXCEPT", "ORDER BY", "GROUP BY", "LIMIT"]), stack.length);
+          f.wrapItems = wrap;
+          if (wrap) {
+            indent++;
+            pushNewline(indent);
+            indent--;
+          }
+        }
+        i += matchedCompound.length - 1;
+        continue;
+      }
+    }
+
+    // Single major clause keyword
+    if (!isAfterDot && tk.type === "word" && BREAK_CLAUSES.has(tk.upper) && !(tk.upper === "SET" && prevTok?.type === "word" && prevTok.upper === "CHARACTER")) {
+      const f = curFrame();
+      const kw = tk.upper;
+      // Avoid breaking inside CREATE TABLE column definitions like `updated_at ... ON UPDATE`
+      const insideCreateBody = f.kind === "create";
+      if (!insideCreateBody) {
+        const shouldBreak = out.length > 0 && !(prevEmitted?.type === "punct" && prevEmitted.value === "(");
+        if (shouldBreak && !atLineStart) pushNewline(indent);
+        emitRaw(kw, tk);
+        f.clause = kw;
+        f.betweenPending = false;
+        f.wrapItems = false;
+
+        if (kw === "SELECT") {
+          const wrap = shouldWrapList(i + 1, new Set(["FROM", "WHERE", "UNION", "INTERSECT", "EXCEPT", "ORDER BY", "GROUP BY", "LIMIT", "HAVING", "INTO"]), stack.length);
+          f.wrapItems = wrap;
+          if (wrap) {
+            indent++;
+            pushNewline(indent);
+            indent--;
+          }
+        } else if (kw === "SET") {
+          const wrap = shouldWrapList(i + 1, new Set(["WHERE", "ORDER BY", "LIMIT", "RETURNING", "ON"]), stack.length);
+          f.wrapItems = wrap;
+          if (wrap) {
+            indent++;
+            pushNewline(indent);
+            indent--;
+          }
+        } else if (kw === "VALUES") {
+          const multi = hasMultipleValueTuples(i + 1, stack.length);
+          f.wrapItems = multi;
+          if (multi) {
+            indent++;
+            pushNewline(indent);
+            indent--;
+          }
+        }
+        continue;
+      }
+    }
+
+    // AND / OR handling (respect BETWEEN ... AND ... and CASE ... WHEN ... AND)
+    if (!isAfterDot && tk.type === "word" && (tk.upper === "AND" || tk.upper === "OR")) {
+      const f = curFrame();
+      if (tk.upper === "AND" && f.betweenPending) {
+        f.betweenPending = false;
+        ensureSpace();
+        emitRaw("AND", tk);
+        continue;
+      }
+      if ((f.clause === "WHERE" || f.clause === "HAVING") && f.caseDepth === 0) {
+        pushNewline(indent + 1);
+        emitRaw(tk.upper, tk);
+        continue;
+      }
+      ensureSpace();
+      emitRaw(tk.upper, tk);
+      continue;
+    }
+
+    if (!isAfterDot && tk.type === "word" && tk.upper === "BETWEEN") {
+      curFrame().betweenPending = true;
+      ensureSpace();
+      emitRaw("BETWEEN", tk);
+      continue;
+    }
+
+    if (!isAfterDot && tk.type === "word" && tk.upper === "CASE") {
+      curFrame().caseDepth++;
+      if (needsSpaceBefore(tk, i)) ensureSpace();
+      emitRaw("CASE", tk);
+      continue;
+    }
+    if (!isAfterDot && tk.type === "word" && tk.upper === "END" && curFrame().caseDepth > 0) {
+      curFrame().caseDepth--;
+      ensureSpace();
+      emitRaw("END", tk);
+      continue;
+    }
+
+    // Opening parenthesis
+    if (tk.type === "punct" && tk.value === "(") {
+      const ni = nextCodeIdx(i + 1);
+      const nextWord = ni !== -1 && toks[ni].type === "word" ? toks[ni].upper : "";
+      const isSubquery = nextWord === "SELECT" || nextWord === "WITH";
+      const isCreateBody = createHeaderPending && stack.length === 1;
+      if (isCreateBody) createHeaderPending = false;
+
+      if (needsSpaceBefore(tk, i)) ensureSpace();
+      emitRaw("(", tk);
+
+      if (isSubquery) {
+        indent++;
+        stack.push({ kind: "subquery", betweenPending: false, wrapItems: false, clause: "", caseDepth: 0 });
+        pushNewline(indent);
+      } else if (isCreateBody) {
+        indent++;
+        stack.push({ kind: "create", betweenPending: false, wrapItems: true, clause: "CREATE BODY", caseDepth: 0 });
+        pushNewline(indent);
+      } else {
+        stack.push({ kind: "plain", betweenPending: false, wrapItems: false, clause: "", caseDepth: 0 });
+      }
+      continue;
+    }
+
+    // Closing parenthesis
+    if (tk.type === "punct" && tk.value === ")") {
+      const popped = stack.length > 1 ? stack.pop()! : null;
+      if (popped && (popped.kind === "subquery" || popped.kind === "create")) {
+        indent = Math.max(0, indent - 1);
+        pushNewline(indent);
+      }
+      emitRaw(")", tk);
+      continue;
+    }
+
+    // Comma
+    if (tk.type === "punct" && tk.value === ",") {
+      emitRaw(",", tk);
+      const f = curFrame();
+      if (f.kind === "create") {
+        pushNewline(indent);
+      } else if (f.wrapItems && (f.clause === "SELECT" || f.clause === "SELECT DISTINCT" || f.clause === "SET" || f.clause === "VALUES")) {
+        // Don't double-newline if an inline comment follows on the same line
+        const nextTok = toks[i + 1];
+        if (!(nextTok && nextTok.type === "comment" && !nextTok.nlBefore)) {
+          pushNewline(indent + 1);
+        }
+      }
+      continue;
+    }
+
+    // Regular token
+    if (needsSpaceBefore(tk, i)) ensureSpace();
+    let text = tk.value;
+    if (tk.type === "word" && !isAfterDot && FORMAT_UPPER_KW.has(tk.upper)) {
+      text = tk.upper;
+    } else if (tk.type === "word" && !isAfterDot && SQL_FN_SET.has(tk.upper)) {
+      const ni = nextCodeIdx(i + 1);
+      if (ni !== -1 && toks[ni].type === "punct" && toks[ni].value === "(") {
+        text = tk.upper;
+      }
+    }
+    emitRaw(text, tk);
+  }
+
+  let result = out.replace(/[ \t]+$/gm, "").trimEnd();
+  if (hasSemicolon) result += ";";
+  return result;
 }
 
 function simpleFormatSql(sql: string): string {
-  let out = sql.trim().replace(/\s+/g, " ");
-  const breaks = [
-    "SELECT", "FROM", "WHERE", "LEFT JOIN", "RIGHT JOIN", "INNER JOIN", "JOIN",
-    "GROUP BY", "ORDER BY", "HAVING", "LIMIT", "OFFSET", "UNION ALL", "UNION",
-    "SET", "VALUES", "AND", "OR",
-  ];
-  for (const kw of breaks) {
-    const re = new RegExp(`\\s+(${kw})\\b`, "gi");
-    out = out.replace(re, (_, matched) => {
-      const u = matched.toUpperCase();
-      return u === "AND" || u === "OR" ? `\n  ${u}` : `\n${u}`;
-    });
-  }
-  return out;
+  const src = String(sql ?? "");
+  if (!src.trim()) return src;
+  const tokens = tokenizeSql(src);
+  const stmts = splitTokenStatements(tokens);
+  if (stmts.length === 0) return src;
+  const formatted = stmts
+    .map((s) => formatSingleStatement(s.tokens, s.hasSemicolon))
+    .filter((s) => s.length > 0);
+  // Keep a blank line between every SQL statement
+  return formatted.join("\n\n");
 }
 
 /* ── Secret Management (safeStorage via settings) ── */
@@ -708,6 +1550,34 @@ function getActiveTab(): QueryTab | undefined {
   return state.tabs.find((t) => t.id === state.activeTabId) || state.tabs[0];
 }
 
+function getTab(tabId?: string | null): QueryTab | undefined {
+  return tabId ? state.tabs.find((t) => t.id === tabId) : getActiveTab();
+}
+
+/** Shape a tab coming from storage (drafts written before 1.5 carry no binding fields). */
+function normalizeTab(raw: Partial<QueryTab>): QueryTab {
+  return {
+    id: typeof raw.id === "string" && raw.id ? raw.id : uid("tab"),
+    title: raw.title || "查询",
+    sql: typeof raw.sql === "string" ? raw.sql : "",
+    mode: raw.mode === "table" ? "table" : "query",
+    tableName: raw.tableName || null,
+    dirty: Boolean(raw.dirty),
+    snippetId: raw.snippetId,
+    connId: typeof raw.connId === "string" ? raw.connId : "",
+    db: typeof raw.db === "string" ? raw.db : "",
+    sqlRev: Number(raw.sqlRev) || 0,
+    filterCol: raw.filterCol,
+    filterOp: raw.filterOp,
+    filterVal: raw.filterVal,
+    sortCol: raw.sortCol,
+    sortDir: raw.sortDir,
+    page: raw.page,
+    result: raw.result || null,
+    pendingEdits: raw.pendingEdits || undefined,
+  };
+}
+
 function ensureDefaultTab() {
   if (state.tabs.length === 0) {
     const tab: QueryTab = {
@@ -717,10 +1587,20 @@ function ensureDefaultTab() {
       mode: "query",
       tableName: null,
       dirty: false,
+      connId: "",
+      db: "",
+      sqlRev: 0,
     };
     state.tabs.push(tab);
     state.activeTabId = tab.id;
+    state.tabSeq = 1;
   }
+}
+
+/** Next "查询 N" title; N never repeats, even after closing tabs. */
+function nextQueryTitle(): string {
+  state.tabSeq = Math.max(state.tabSeq, state.tabs.length) + 1;
+  return `查询 ${state.tabSeq}`;
 }
 
 function saveTabsDraftDebounced() {
@@ -730,29 +1610,59 @@ function saveTabsDraftDebounced() {
       id: t.id,
       title: t.title,
       sql: t.sql.slice(0, 8000),
+      sqlRev: t.sqlRev || 0,
       mode: t.mode,
       tableName: t.tableName,
       dirty: t.dirty,
       snippetId: t.snippetId,
+      connId: t.connId,
+      db: t.db,
     }));
     storageSet(KEY_TABS, { activeTabId: state.activeTabId, tabs: slim });
   }, 450);
+}
+
+/** Small type badge in front of the tab title: which database this tab runs against. */
+function tabBindBadgeHtml(t: QueryTab): string {
+  const conn = tabConn(t);
+  if (!conn) return `<span class="q-bind none" title="未绑定数据库：运行前请先选择">?</span>`;
+  return `<span class="q-bind ${esc(conn.type)}" title="绑定：${esc(conn.name)}${t.db ? " / " + esc(t.db) : ""}">${DB_BADGE_TEXT[conn.type] || "DB"}</span>`;
+}
+
+/** Tab title as shown in the strip. Two table tabs for the same table name in different databases ("users" × 2) would be indistinguishable, so those name their database. */
+function tabDisplayTitle(t: QueryTab): string {
+  if (t.mode !== "table" || !t.tableName) return t.title;
+  const clash = state.tabs.some(
+    (o) => o !== t && o.mode === "table" && o.tableName === t.tableName && (o.connId !== t.connId || o.db !== t.db),
+  );
+  if (!clash) return t.title;
+  const conn = tabConn(t);
+  return `${conn ? `${conn.name}/` : ""}${t.db ? `${t.db}.` : ""}${t.tableName}`;
 }
 
 function renderTabs() {
   const strip = $("#qtabsStrip");
   const html =
     state.tabs
-      .map(
-        (t) => `
+      .map((t) => {
+        const lead = t.mode === "table"
+          ? `<span class="q-tag">表</span>`
+          : t.running
+            ? `<span class="q-spin" title="查询执行中"></span>`
+            : t.result
+              ? `<span class="q-dot result" title="已有查询结果"></span>`
+              : t.dirty
+                ? `<span class="q-dot" title="已修改，尚未存为片段"></span>`
+                : "";
+        return `
       <div class="qtab ${t.id === state.activeTabId ? "active" : ""}" data-qtab="${esc(t.id)}" role="button" tabindex="0">
-        ${t.mode === "table" ? '<span class="q-tag">表</span>' : t.dirty ? '<span class="q-dot" title="未保存修改"></span>' : ""}
-        <span class="qt-title">${esc(t.title)}</span>
-        ${state.tabs.length > 1 ? `<button class="q-close" data-qclose="${esc(t.id)}" type="button" title="关闭"><svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>` : ""}
-      </div>`
-      )
+        ${tabBindBadgeHtml(t)}${lead}
+        <span class="qt-title">${esc(tabDisplayTitle(t))}</span>
+        ${state.tabs.length > 1 ? `<button class="q-close" data-qclose="${esc(t.id)}" type="button" title="关闭标签"><svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>` : ""}
+      </div>`;
+      })
       .join("") +
-    `<button class="qt-add" id="newTabBtn" type="button" title="新建查询标签">
+    `<button class="qt-add" id="newTabBtn" type="button" title="新建查询标签（沿用当前标签的数据库）">
       <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
     </button>
     <span class="qtabs-spacer"></span>
@@ -768,14 +1678,39 @@ function renderTabs() {
   $$("[data-qclose]", strip).forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
-      closeTab(btn.dataset.qclose!);
+      void closeTab(btn.dataset.qclose!);
     });
   });
-  $("#newTabBtn").addEventListener("click", () => createNewTab("查询 " + (state.tabs.length + 1), ""));
+  $("#newTabBtn").addEventListener("click", () => {
+    const cur = getActiveTab();
+    createNewTab(nextQueryTitle(), "", "query", null, undefined, cur ? { connId: cur.connId, db: cur.db } : undefined);
+  });
 }
 
-function createNewTab(title: string, sql: string, mode: "query" | "table" = "query", tableName: string | null = null, snippetId?: string) {
-  const tab: QueryTab = { id: uid("tab"), title, sql, mode, tableName, dirty: false, snippetId };
+function createNewTab(
+  title: string,
+  sql: string,
+  mode: "query" | "table" = "query",
+  tableName: string | null = null,
+  snippetId?: string,
+  binding?: { connId: string; db: string },
+) {
+  // A new tab inherits the active tab's database, the way a new console inherits its data source.
+  const cur = getActiveTab();
+  const connId = binding ? binding.connId : cur && cur.connId ? cur.connId : state.activeConnId;
+  const db = binding ? binding.db : cur ? cur.db : state.currentDb;
+  const tab: QueryTab = {
+    id: uid("tab"),
+    title,
+    sql,
+    mode,
+    tableName,
+    dirty: false,
+    snippetId,
+    connId,
+    db,
+    sqlRev: sql ? 1 : 0,
+  };
   state.tabs.push(tab);
   state.activeTabId = tab.id;
   syncActiveTabToUI();
@@ -784,15 +1719,21 @@ function createNewTab(title: string, sql: string, mode: "query" | "table" = "que
 }
 
 function switchTab(tabId: string) {
+  if (state.activeTabId === tabId) return;
+  if (state.activeInlineEditor) state.activeInlineEditor.commit();
   state.activeTabId = tabId;
   syncActiveTabToUI();
   saveTabsDraftDebounced();
 }
 
-function closeTab(tabId: string) {
+async function closeTab(tabId: string) {
   const idx = state.tabs.findIndex((t) => t.id === tabId);
   if (idx === -1 || state.tabs.length <= 1) return;
+  const tab = state.tabs[idx];
+  // A tab that is closing must not leave a query running on its connection.
+  if (tab.running) await workerReq("db.cancel", { queryId: tab.running.queryId }).catch(() => {});
   state.tabs.splice(idx, 1);
+  if (state.pendingRun?.tabId === tabId) state.pendingRun = null;
   if (state.activeTabId === tabId) {
     state.activeTabId = state.tabs[Math.max(0, idx - 1)].id;
   }
@@ -809,18 +1750,24 @@ function syncActiveTabToUI() {
   renderTabs();
   renderGrid();
   syncFilterBarOptions(tab);
+  // The selected cell belongs to the grid it was clicked in, never to the tab shown next.
+  state.activeCell = null;
+  state.activeInlineEditor = null;
+  $("#cellPreviewBar").classList.add("hidden");
+  syncBindingUi();
+  // Header, object tree and connection chrome follow the tab's own database.
+  void activateTabContext(tab);
   scheduleSessionSave();
 }
-
 /* ── Workbench Session Snapshot (survives sidebar ↔ mainTab remounts) ──
  * The host keeps a plugin panel single-instance: moving DB Console between the right sidebar and a
  * main-editor tab (or closing and reopening it) destroys the guest webview and boots a fresh one.
  * Only host storage and the long-lived worker survive that, so everything that lives purely in this
- * webview's heap — result grids, per-tab grid state, pending inline edits, the message log — would
- * be lost. We mirror it into localStorage (both placements share one `persist:` partition) tagged
+ * webview's heap — result grids, per-tab grid state, pending inline edits, the message log — would be
+ * lost. We mirror it into localStorage (both placements share one `persist:` partition) tagged
  * with the worker's bootId, and restore it on boot only while the same worker lifetime, i.e. the
- * same live DB sessions, is still running. Typing is NOT tracked here; `tabs.draft` remains the
- * source of truth for SQL text and is overlaid on restore. */
+ * same live DB sessions, is still running. Typing is tracked by `setTabSql` (revision-stamped draft +
+ * a synchronous "live" copy); on restore the newest revision of the three wins. */
 interface SessionSnapshot {
   v: 1;
   bootId: string;
@@ -833,7 +1780,8 @@ interface SessionSnapshot {
   rpanel: "result" | "msg" | "hist";
   histFilter: "all" | "ok" | "err";
   sidebarTab: "explorer" | "snippets";
-  unlockedUntil: number;
+  /** Per-connection temporary write unlock (ms timestamp). */
+  unlockedUntil: Record<string, number>;
 }
 
 function buildSessionSnapshot(): SessionSnapshot {
@@ -842,14 +1790,14 @@ function buildSessionSnapshot(): SessionSnapshot {
     bootId: state.workerBootId,
     savedAt: Date.now(),
     activeTabId: state.activeTabId,
-    tabs: state.tabs.slice(0, 12).map((t) => ({ ...t })),
+    tabs: state.tabs.slice(0, 12).map((t) => ({ ...t, running: null })),
     messages: state.messages.slice(),
     selectedTable: state.selectedTable,
     expandedTables: [...state.expandedTables],
     rpanel: state.rpanel,
     histFilter: state.histFilter,
     sidebarTab: state.sidebarTab,
-    unlockedUntil: state.unlockedUntil,
+    unlockedUntil: { ...state.unlockedUntil },
   };
 }
 
@@ -931,7 +1879,7 @@ function syncSidebarTabUI() {
 }
 
 /** Restore the heap-only workbench state recorded by the previous webview instance, if still valid. */
-function restoreSessionSnapshot(): boolean {
+async function restoreSessionSnapshot(): Promise<boolean> {
   const snap = readSessionSnapshot();
   if (!snap) return false;
   if (!snap.bootId || snap.bootId !== state.workerBootId) {
@@ -942,18 +1890,30 @@ function restoreSessionSnapshot(): boolean {
   }
 
   const draftById = new Map(state.tabs.map((t) => [t.id, t]));
+  const live = readLiveSql();
   const restoredTabs = snap.tabs
     .filter((t) => t && typeof t.id === "string")
-    .map((t) => {
-      const tab: QueryTab = { ...t, pendingEdits: t.pendingEdits || undefined };
-      const draft = draftById.get(t.id);
-      if (draft) {
-        tab.sql = draft.sql; // the draft follows typing, which the snapshot deliberately does not
+    .map((raw) => {
+      const tab = normalizeTab(raw);
+      // The draft follows typing; the snapshot follows discrete actions. Neither is always newer,
+      // so the highest SQL revision wins instead of blindly overlaying the (debounced) draft.
+      const draft = draftById.get(tab.id);
+      if (draft && (draft.sqlRev || 0) > (tab.sqlRev || 0)) {
+        tab.sql = draft.sql;
+        tab.sqlRev = draft.sqlRev;
         tab.dirty = draft.dirty;
       }
+      if (live && live.id === tab.id && live.rev > (tab.sqlRev || 0)) {
+        tab.sql = live.sql;
+        tab.sqlRev = live.rev;
+        tab.dirty = true;
+      }
+      tab.running = null; // a query in flight when the frame died has no handle to re-attach
+      if (tab.connId && !state.connections.some((c) => c.id === tab.connId)) tab.connId = "";
       return tab;
     });
   if (restoredTabs.length > 0) state.tabs = restoredTabs;
+  state.tabSeq = Math.max(state.tabSeq, state.tabs.length);
   const stillValid = (id?: string) => Boolean(id) && state.tabs.some((t) => t.id === id);
   state.activeTabId = stillValid(snap.activeTabId)
     ? snap.activeTabId
@@ -963,27 +1923,40 @@ function restoreSessionSnapshot(): boolean {
   ensureDefaultTab();
 
   state.messages = Array.isArray(snap.messages) ? snap.messages.slice(0, 60) : [];
-  const knownObjects = [...state.tables, ...state.views];
-  state.selectedTable =
-    typeof snap.selectedTable === "string" && knownObjects.some((o) => o.name === snap.selectedTable)
-      ? snap.selectedTable
-      : state.selectedTable;
-  state.expandedTables = new Set(Array.isArray(snap.expandedTables) ? snap.expandedTables.filter((x) => typeof x === "string") : []);
   state.rpanel = snap.rpanel === "msg" || snap.rpanel === "hist" ? snap.rpanel : "result";
   state.histFilter = snap.histFilter === "ok" || snap.histFilter === "err" ? snap.histFilter : "all";
   state.sidebarTab = snap.sidebarTab === "snippets" ? "snippets" : "explorer";
-  state.unlockedUntil = Number(snap.unlockedUntil) > Date.now() ? Number(snap.unlockedUntil) : 0;
+  state.unlockedUntil = {};
+  // (Pre-1.5 snapshots stored one global unlock timestamp; it had no owner, so it is not carried over.)
+  if (snap.unlockedUntil && typeof snap.unlockedUntil === "object") {
+    const now = Date.now();
+    for (const [connId, until] of Object.entries(snap.unlockedUntil)) {
+      if (Number(until) > now) state.unlockedUntil[connId] = Number(until);
+    }
+  }
 
   syncSidebarTabUI();
   if (state.sidebarTab === "snippets") renderSideSnippets();
   syncHistFilterUI();
   switchRpanel(state.rpanel);
   syncActiveTabToUI();
+  // Tree objects for the active tab's database must be in place before its selection is validated.
+  await activeContextReady;
+  const knownObjects = [...state.tables, ...state.views];
+  state.selectedTable =
+    typeof snap.selectedTable === "string" && knownObjects.some((o) => o.name === snap.selectedTable)
+      ? snap.selectedTable
+      : state.selectedTable;
+  state.expandedTables = new Set(
+    Array.isArray(snap.expandedTables)
+      ? snap.expandedTables.filter((x) => typeof x === "string" && knownObjects.some((o) => o.name === x))
+      : [],
+  );
   renderMessages();
   renderHistory();
   renderObjectTree();
   updateReadonlyBadge();
-  if (state.unlockedUntil > 0) startUnlockCountdown();
+  if (state.unlockedUntil && Object.keys(state.unlockedUntil).length > 0) startUnlockCountdown();
   if ($("#appShell").classList.contains("detail-open") && state.selectedTable) {
     void inspectTable(state.selectedTable, false);
   }
@@ -994,7 +1967,6 @@ function restoreSessionSnapshot(): boolean {
   }
   return true;
 }
-
 /* ── Editor & Context-Aware Autocomplete ── */
 const sqlInput = $<HTMLTextAreaElement>("#sqlInput");
 const editorHighlight = $("#editorHighlight");
@@ -1004,6 +1976,47 @@ const acList = $("#acList");
 let acItems: AcItem[] = [];
 let acIndex = 0;
 let acReplaceStart = 0;
+let suppressAcOnce = false;
+
+/**
+ * Replace the textarea value through the browser's native edit pipeline so Ctrl+Z / Ctrl+Y
+ * undo/redo keeps working across formatting and clearing.
+ */
+function replaceEditorValueUndoable(next: string, opts?: { suppressAc?: boolean; selStart?: number; selEnd?: number }): boolean {
+  const prev = sqlInput.value;
+  if (next === prev) return false;
+  const prevScrollTop = sqlInput.scrollTop;
+  const prevScrollLeft = sqlInput.scrollLeft;
+
+  if (opts?.suppressAc) suppressAcOnce = true;
+  sqlInput.focus();
+  sqlInput.setSelectionRange(0, prev.length);
+  let ok = false;
+  try {
+    ok = document.execCommand("insertText", false, next);
+  } catch {
+    ok = false;
+  }
+  if (!ok) {
+    sqlInput.value = next;
+    setTabSql(getActiveTab(), next);
+    saveTabsDraftDebounced();
+    syncEditorVisual();
+  }
+  suppressAcOnce = false;
+  if (opts?.selStart !== undefined && opts?.selEnd !== undefined) {
+    sqlInput.setSelectionRange(opts.selStart, opts.selEnd);
+  } else {
+    sqlInput.setSelectionRange(0, 0);
+  }
+  sqlInput.scrollTop = prevScrollTop;
+  sqlInput.scrollLeft = prevScrollLeft;
+  editorHighlight.scrollTop = prevScrollTop;
+  editorHighlight.scrollLeft = prevScrollLeft;
+  editorGutter.scrollTop = prevScrollTop;
+  closeAutocomplete();
+  return true;
+}
 
 function syncEditorVisual() {
   const val = sqlInput.value;
@@ -1020,12 +2033,8 @@ function insertAtCursor(text: string) {
   const v = sqlInput.value;
   sqlInput.value = v.slice(0, s) + text + v.slice(e);
   sqlInput.selectionStart = sqlInput.selectionEnd = s + text.length;
-  const tab = getActiveTab();
-  if (tab) {
-    tab.sql = sqlInput.value;
-    tab.dirty = true;
-    saveTabsDraftDebounced();
-  }
+  setTabSql(getActiveTab(), sqlInput.value);
+  saveTabsDraftDebounced();
   sqlInput.focus();
   syncEditorVisual();
 }
@@ -1221,8 +2230,8 @@ function acceptAutocomplete(idx: number) {
   sqlInput.value = v.slice(0, acReplaceStart) + it.insert + v.slice(pos);
   const nextPos = acReplaceStart + it.insert.length;
   sqlInput.selectionStart = sqlInput.selectionEnd = nextPos;
-  const tab = getActiveTab();
-  if (tab) { tab.sql = sqlInput.value; tab.dirty = true; saveTabsDraftDebounced(); }
+  setTabSql(getActiveTab(), sqlInput.value);
+  saveTabsDraftDebounced();
   sqlInput.focus();
   syncEditorVisual();
   closeAutocomplete();
@@ -1268,7 +2277,9 @@ function renderEmptyHero() {
   titleEl.textContent = "选择一个数据源开始查询";
   descEl.textContent = "点击下方任意已保存的数据源即可一键连接（支持同时管理多个连接与跨库切换）。";
 
-  grid.innerHTML = state.connections
+  // Most recently used first, so the usual target is the first card.
+  grid.innerHTML = [...state.connections]
+    .sort((a, b) => (b.lastUsedAt || 0) - (a.lastUsedAt || 0))
     .map((c) => {
       const st = state.connStates[c.id] || "off";
       return `
@@ -1289,7 +2300,7 @@ function renderEmptyHero() {
   $$("[data-econn-id]", grid).forEach((el) => {
     el.addEventListener("click", async () => {
       const conn = state.connections.find((c) => c.id === el.dataset.econnId);
-      if (conn) await initiateConnect(conn);
+      if (conn) await activateConnection(conn);
     });
   });
 }
@@ -1358,13 +2369,28 @@ function renderConnections() {
           state.connections = state.connections.filter((x) => x.id !== conn.id);
           await storageSet(KEY_CONNS, state.connections);
           await syncConnectionsToWorker();
-          if (state.activeConnId === conn.id) setDisconnectedUI();
+          // Tabs keep their SQL but lose their target: nothing may run against a database that is gone.
+          let orphaned = 0;
+          for (const t of state.tabs) {
+            if (t.connId !== conn.id) continue;
+            t.connId = "";
+            t.db = "";
+            t.result = null;
+            t.pendingEdits = undefined;
+            orphaned += 1;
+          }
+          delete state.sessionInfo[conn.id];
+          delete state.unlockedUntil[conn.id];
+          if (state.activeConnId === conn.id) state.activeConnId = "";
+          // Full re-sync: the tab strip's binding badges must not keep naming a connection that is gone.
+          syncActiveTabToUI();
+          await activeContextReady;
           renderConnections();
-          showToast(`已删除连接「${esc(conn.name)}」`, "warn");
+          showToast(`已删除连接「${esc(conn.name)}」${orphaned ? `，${orphaned} 个标签已解除绑定` : ""}`, "warn");
         }
         return;
       }
-      await initiateConnect(conn);
+      await activateConnection(conn);
     });
   });
 
@@ -1386,15 +2412,8 @@ function renderDatabases() {
     b.addEventListener("click", async () => {
       const nextDb = b.dataset.db!;
       dd.classList.remove("open");
-      if (nextDb === state.currentDb) return;
-      await loadObjectsForDb(nextDb);
-      const c = getActiveConn();
-      if (c) {
-        c.lastDb = nextDb;
-        storageSet(KEY_CONNS, state.connections);
-        syncConnectionsToWorker();
-      }
-      showToast(`已切换至 <b>${esc(nextDb)}</b>`);
+      if (nextDb === state.currentDb && getActiveTab()?.db === nextDb) return;
+      await switchDatabase(nextDb);
     });
   });
 }
@@ -1603,7 +2622,7 @@ function renderQuickSwitcher() {
       b.addEventListener("click", async () => {
         pop.classList.remove("open");
         const conn = state.connections.find((c) => c.id === b.dataset.qsConn);
-        if (conn) await initiateConnect(conn);
+        if (conn) await activateConnection(conn);
       });
     });
     return;
@@ -1623,11 +2642,8 @@ function renderQuickSwitcher() {
       b.addEventListener("click", async () => {
         const nextDb = b.dataset.qsDb!;
         pop.classList.remove("open");
-        if (nextDb === state.currentDb) return;
-        await loadObjectsForDb(nextDb);
-        const c = getActiveConn();
-        if (c) { c.lastDb = nextDb; storageSet(KEY_CONNS, state.connections); syncConnectionsToWorker(); }
-        showToast(`已切换至 <b>${esc(nextDb)}</b>`);
+        if (nextDb === state.currentDb && getActiveTab()?.db === nextDb) return;
+        await switchDatabase(nextDb);
       });
     });
     return;
@@ -1773,6 +2789,20 @@ function renderTableDetail(t: TableDetail) {
 }
 
 /* ── Connection Lifecycle & Live Session Sync ── */
+/** Resolves when the object tree of the active tab's database has been (re)loaded. */
+let activeContextReady: Promise<void> = Promise.resolve();
+
+function rememberSession(
+  connId: string,
+  info: { currentDb?: string; databases?: { name: string; count: number | null }[] },
+) {
+  const prev = state.sessionInfo[connId] || { currentDb: "", databases: [] };
+  state.sessionInfo[connId] = {
+    currentDb: info.currentDb ?? prev.currentDb,
+    databases: Array.isArray(info.databases) ? info.databases : prev.databases,
+  };
+}
+
 function setConnectedChrome(conn: ConnConfig) {
   document.body.dataset.state = "connected";
   document.body.dataset.env = conn.env;
@@ -1784,11 +2814,137 @@ function setConnectedChrome(conn: ConnConfig) {
   $("#mainTitlePath").textContent = state.currentDb ? `${conn.name} / ${state.currentDb}` : conn.name;
   $("#mainSubtitle").textContent = `${state.version || conn.type} · ${state.tables.length} 表 · ${state.views.length} 视图`;
   updateReadonlyBadge();
+  syncBodyState();
 }
 
+/** Header + tree for a context that has no live database: an unbound tab, or one whose connection is off. */
+function setContextlessChrome(tab?: QueryTab) {
+  const conn = tabConn(tab);
+  state.currentDb = "";
+  state.databases = [];
+  state.tables = [];
+  state.views = [];
+  state.expandedTables.clear();
+  state.selectedTable = "";
+  setConnPill(conn ? "未连接" : "未选择数据源", "");
+  $("#mainCrumbIc").className = `crumb-ic${conn ? " " + conn.type : ""}`;
+  $("#mainTitlePath").textContent = conn ? `${conn.name}${tab && tab.db ? " / " + tab.db : ""}` : "数据库工作台";
+  $("#mainSubtitle").textContent = conn ? "未连接 · 点击「连接」后即可执行查询" : "支持 MySQL · PostgreSQL · SQLite";
+  $("#narrowTableBtn").textContent = "表 (0)";
+  $("#readonlyToggleBtn").classList.add("hidden");
+  $("#disconnectBtn").classList.add("hidden");
+  $("#copySchemaBtn").classList.add("hidden");
+  $("#toggleDetailBtn").classList.add("hidden");
+  $("#appShell").classList.remove("detail-open");
+  $("#toggleDetailBtn").classList.remove("active");
+  document.body.dataset.env = "local";
+  renderDatabases();
+  // Keep naming the tab's database in the (disabled) picker: "which database am I looking at" is the
+  // question the user asks most in this state.
+  if (conn && tab && tab.db) {
+    $("#currentDbName").textContent = tab.db;
+    $("#treeDbDot").className = `db-dot ${conn.type}`;
+  }
+  renderGrid();
+  syncBodyState();
+}
+
+/**
+ * Workbench mode, driven by the active tab:
+ *  connected — its database is live;
+ *  empty      — nothing to show yet (a single pristine tab): offer the connection cards;
+ *  idle       — the tab has content or a binding but its database is not connected: keep the editor
+ *               and results visible and ask for a click instead of hiding the workbench.
+ */
+function syncBodyState() {
+  const conn = getActiveConn();
+  const live = Boolean(conn) && state.connStates[state.activeConnId] === "on";
+  const tab = getActiveTab();
+  const pristine = Boolean(
+    tab && state.tabs.length === 1 && !tab.connId && !tab.sql.trim() && !tab.result && getPendingEditStats(tab).cells === 0,
+  );
+  document.body.dataset.state = live ? "connected" : pristine ? "empty" : "idle";
+  document.body.dataset.env = live && conn ? conn.env : "local";
+  syncConnPrompt();
+  syncBindingUi();
+}
+
+function activateTabContext(tab?: QueryTab, force = false): Promise<void> {
+  activeContextReady = applyTabContext(tab, force);
+  return activeContextReady;
+}
+
+/**
+ * Make the header, object tree and connection chrome follow a tab's own database. This is the single
+ * place that changes `state.activeConnId` / `state.currentDb`; it never opens a connection.
+ */
+async function applyTabContext(tab?: QueryTab, force = false) {
+  const live = tabIsLive(tab);
+  const conn = live ? tabConn(tab) : undefined;
+  const connId = conn ? conn.id : "";
+  const db = conn ? tabDb(tab) : "";
+  const connChanged = connId !== state.activeConnId;
+  const changed = connChanged || db !== state.currentDb;
+  if (changed) {
+    if (connChanged) {
+      state.tableDetailCache.clear();
+      state.expandedTables.clear();
+    }
+    state.activeConnId = connId;
+    state.currentDb = db;
+    state.databases = connId ? state.sessionInfo[connId]?.databases || [] : [];
+  }
+  if (!conn) {
+    setContextlessChrome(tab);
+    renderConnections();
+    return;
+  }
+  if (db && conn.lastDb !== db) {
+    conn.lastDb = db;
+    storageSet(KEY_CONNS, state.connections);
+    syncConnectionsToWorker();
+  }
+  setConnectedChrome(conn);
+  renderConnections();
+  if (changed || force || state.tables.length === 0) {
+    const loaded = await loadObjectsForDb(db, true);
+    // Editability of an existing result depends on the connection being live: repaint when it changed.
+    if (loaded && (changed || force)) renderGrid();
+  } else {
+    renderDatabases();
+    renderObjectTree();
+    refreshEditableDetection(getActiveTab());
+  }
+}
+
+/**
+ * A result that arrived while its tab was in the background could not be checked for editability
+ * (that needs the table metadata of its own database). Re-check once that metadata is on screen.
+ */
+function refreshEditableDetection(tab?: QueryTab) {
+  const res = tab?.result;
+  if (!tab || !res || res.tableName || res.columns.length === 0) return;
+  let detected: { tableName: string; pkCol: string } | null = null;
+  if (tab.mode === "table") {
+    const meta = tab.tableName ? state.tables.find((t) => t.name === tab.tableName) : undefined;
+    if (meta?.pk && res.columns.includes(meta.pk)) detected = { tableName: meta.name, pkCol: meta.pk };
+  } else {
+    detected = detectEditableTable(res.executedSql, res.columns);
+  }
+  if (detected) {
+    res.tableName = detected.tableName;
+    res.pkCol = detected.pkCol;
+    if (tab.id === state.activeTabId) renderGrid();
+  }
+}
+
+/**
+ * Mirror the worker's live sessions into the connection list. The workbench context is NOT moved:
+ * it always belongs to the active tab, so another connection coming alive (or the AI switching
+ * databases) never changes what the user's current tab points at.
+ */
 async function applyActiveSessionsPayload(
   payload: { activeConnId?: string; bootId?: string; sessions?: Array<{ connId: string; config?: ConnConfig; version?: string; currentDb?: string; databases?: { name: string; count: number | null }[] }> } | null,
-  shouldLoadObjects = true
 ) {
   if (!payload || !Array.isArray(payload.sessions)) return;
   if (typeof payload.bootId === "string" && payload.bootId) state.workerBootId = payload.bootId;
@@ -1799,6 +2955,7 @@ async function applyActiveSessionsPayload(
     if (!s?.connId) continue;
     liveIds.add(s.connId);
     state.connStates[s.connId] = "on";
+    rememberSession(s.connId, s);
     if (!state.connections.some((c) => c.id === s.connId) && s.config) {
       state.connections.push({ ...s.config, id: s.connId });
       needConnSave = true;
@@ -1812,70 +2969,56 @@ async function applyActiveSessionsPayload(
   if (needConnSave) {
     await storageSet(KEY_CONNS, state.connections);
   }
-
-  if (payload.sessions.length === 0) {
-    if (state.activeConnId && !liveIds.has(state.activeConnId)) {
-      setDisconnectedUI();
-    }
-    renderConnections();
-    return;
-  }
-
-  const targetId =
-    (state.activeConnId && liveIds.has(state.activeConnId) ? state.activeConnId : "") ||
-    (payload.activeConnId && liveIds.has(payload.activeConnId) ? payload.activeConnId : "") ||
-    payload.sessions[0].connId;
-
-  const targetSession = payload.sessions.find((s) => s.connId === targetId);
-  const conn = state.connections.find((c) => c.id === targetId) || targetSession?.config;
-  if (!targetSession || !conn) {
-    renderConnections();
-    return;
-  }
-
-  const connChanged = state.activeConnId !== targetId;
-  const dbChanged = state.currentDb !== (targetSession.currentDb || state.currentDb);
-
-  state.activeConnId = targetId;
-  state.version = targetSession.version || state.version;
-  state.databases = Array.isArray(targetSession.databases) ? targetSession.databases : state.databases;
-  state.currentDb = targetSession.currentDb || state.currentDb;
-  if (connChanged) state.tableDetailCache.clear();
-
-  setConnectedChrome(conn);
-  renderConnections();
-  renderDatabases();
-  if (shouldLoadObjects && (connChanged || dbChanged || state.tables.length === 0)) {
-    await loadObjectsForDb(state.currentDb, true);
-  }
+  await applyTabContext(getActiveTab());
 }
 
 async function syncActiveSessionsFromWorker() {
   if (!hasMcode()) return;
   try {
     const res = await workerReq<{ activeConnId: string; sessions: any[] }>("db.getActiveSessions");
-    await applyActiveSessionsPayload(res, true);
+    await applyActiveSessionsPayload(res);
   } catch {
     // Worker may not be initialized yet
   }
 }
 
-async function initiateConnect(conn: ConnConfig) {
-  if (conn.id === state.activeConnId && state.connStates[conn.id] === "on") {
-    // Verify live session health instead of silently ignoring click
-    await connectTo(conn, state.tempPasswords[conn.id], true, false, true);
-    return;
-  }
+/**
+ * Open a database connection — always the result of a user click (connection card / list item /
+ * 「连接」 prompt / 保存并连接). Nothing else in this file connects. With `bind`, the workbench is
+ * then pointed at that connection.
+ *
+ * @returns true when the connection is live afterwards.
+ */
+async function initiateConnect(conn: ConnConfig, opts: { bind?: boolean } = {}): Promise<boolean> {
   const alreadyLive = state.connStates[conn.id] === "on";
-  if (!alreadyLive && conn.savePassword === false && !state.tempPasswords[conn.id] && conn.type !== "sqlite") {
+  if (alreadyLive) {
+    // Verify live session health instead of silently ignoring the click
+    const healthy = await connectTo(conn, state.tempPasswords[conn.id], true, false, true);
+    if (opts.bind) await bindConnectionToWorkbench(conn);
+    return healthy;
+  }
+  if (conn.savePassword === false && !state.tempPasswords[conn.id] && conn.type !== "sqlite") {
     state.pendingPwdConn = conn;
+    state.pendingPwdBind = Boolean(opts.bind);
     $("#tempPwdTitle").textContent = `输入「${conn.name}」的密码`;
     $<HTMLInputElement>("#tempPwdInput").value = "";
     $("#tempPwdModal").classList.add("open");
     setTimeout(() => $("#tempPwdInput").focus(), 50);
-    return;
+    return false;
   }
-  await connectTo(conn, state.tempPasswords[conn.id], false, false, alreadyLive);
+  const healthy = await connectTo(conn, state.tempPasswords[conn.id]);
+  if (healthy && opts.bind) await bindConnectionToWorkbench(conn);
+  return healthy;
+}
+
+/** Ask for the password of a not-yet-saved-password connection (prompt bar / reconnect buttons). */
+function promptPassword(conn: ConnConfig, bind = false) {
+  state.pendingPwdConn = conn;
+  state.pendingPwdBind = bind;
+  $("#tempPwdTitle").textContent = `输入「${conn.name}」的密码`;
+  $<HTMLInputElement>("#tempPwdInput").value = "";
+  $("#tempPwdModal").classList.add("open");
+  setTimeout(() => $("#tempPwdInput").focus(), 50);
 }
 
 async function connectTo(
@@ -1883,8 +3026,8 @@ async function connectTo(
   passwordOverride?: string,
   skipToast = false,
   forceWritable = false,
-  reuseIfAlive = false
-) {
+  reuseIfAlive = false,
+): Promise<boolean> {
   setConnPill(reuseIfAlive ? "切换中…" : "连接中…", "busy");
   try {
     const res = await workerReq<{
@@ -1903,47 +3046,154 @@ async function connectTo(
     if (passwordOverride !== undefined && conn.savePassword === false) {
       state.tempPasswords[conn.id] = passwordOverride;
     }
-    state.activeConnId = conn.id;
     state.connStates[conn.id] = "on";
     state.version = res.version;
-    state.databases = res.databases || [];
-    state.currentDb = res.currentDb;
     state.tableDetailCache.clear();
-    if (!forceWritable) state.unlockedUntil = 0;
-
-    setConnectedChrome(conn);
-    renderConnections();
-    renderDatabases();
-    await loadObjectsForDb(state.currentDb, Boolean(res.reused));
+    if (!forceWritable) delete state.unlockedUntil[conn.id];
+    rememberSession(conn.id, { currentDb: res.currentDb, databases: res.databases });
+    if (!reuseIfAlive) {
+      conn.lastUsedAt = Date.now();
+      storageSet(KEY_CONNS, state.connections);
+    }
+    // The workbench context follows the active tab; only refresh it if this is the tab's connection.
+    await applyTabContext(getActiveTab(), true);
     if (!res.reused) {
       pushMessage("ok", `已连接 ${conn.name}`, `${res.version} · 耗时 ${res.latencyMs} ms`);
     }
     if (!skipToast) {
-      showToast(res.reused ? `已切换至 <b>${esc(conn.name)}</b>` : `已连接 <b>${esc(conn.name)}</b>（${res.latencyMs} ms）`);
+      showToast(res.reused ? `「${esc(conn.name)}」连接正常` : `已连接 <b>${esc(conn.name)}</b>（${res.latencyMs} ms）`);
     }
+    return true;
   } catch (err) {
     state.connStates[conn.id] = "err";
+    const msg = String((err as Error)?.message || err);
+    pushMessage("err", `连接失败：${conn.name}`, msg);
+    showToast(`连接失败：${esc(msg)}`, "err");
+    if (tabIsLive(getActiveTab())) await applyTabContext(getActiveTab(), true);
+    else setContextlessChrome(getActiveTab());
     renderConnections();
-    if (state.activeConnId && state.connStates[state.activeConnId] === "on") {
-      setConnPill("已连接", "ok");
-    } else {
-      setConnPill("连接失败", "err");
-    }
-    pushMessage("err", `连接失败：${conn.name}`, String((err as Error)?.message || err));
-    showToast(`连接失败：${esc((err as Error)?.message || err)}`, "err");
+    return false;
   }
 }
 
-async function loadObjectsForDb(dbName: string, useCache = false) {
-  if (!state.activeConnId) return;
-  const conn = getActiveConn()!;
+/**
+ * Point the workbench at a connected data source. The active tab adopts it when it has no database to
+ * lose — unbound (incl. drafts saved before tabs had bindings) or still empty; otherwise it gets a
+ * fresh tab, so a tab that already targets a database never silently changes it.
+ */
+async function bindConnectionToWorkbench(conn: ConnConfig) {
+  const cur = getActiveTab();
+  const adoptable = Boolean(
+    cur &&
+      cur.mode === "query" &&
+      (!cur.connId || (!cur.sql.trim() && !cur.result && getPendingEditStats(cur).cells === 0)),
+  );
+  const db = state.sessionInfo[conn.id]?.currentDb || "";
+  if (adoptable && cur) {
+    await rebindTab(cur, conn.id, cur.connId === conn.id ? cur.db : db);
+  } else {
+    createNewTab(nextQueryTitle(), "", "query", null, undefined, { connId: conn.id, db });
+  }
+  saveTabsDraftDebounced();
+}
+
+/** Click on a saved data source: connect if needed (explicit consent), then show it in the workbench. */
+async function activateConnection(conn: ConnConfig) {
+  await initiateConnect(conn, { bind: true });
+}
+
+/**
+ * Change the database a tab runs against. Results and pending cell edits belong to the previous
+ * target and are dropped; a query in flight or unsaved edits block the change.
+ */
+async function rebindTab(tab: QueryTab, connId: string, db: string): Promise<boolean> {
+  if (tab.running) {
+    showToast("查询执行中，无法切换数据库", "warn");
+    return false;
+  }
+  if (getPendingEditStats(tab).cells > 0 && (tab.connId !== connId || tab.db !== db)) {
+    showToast("当前标签有未保存的表格修改，请先保存或放弃", "warn");
+    return false;
+  }
+  const targetChanged = tab.connId !== connId || tab.db !== db;
+  tab.connId = connId;
+  tab.db = db;
+  const conn = tabConn(tab);
+  if (conn && db && conn.lastDb !== db) {
+    conn.lastDb = db;
+    storageSet(KEY_CONNS, state.connections);
+    syncConnectionsToWorker();
+  }
+  if (targetChanged) {
+    tab.result = null;
+    tab.pendingEdits = undefined;
+    tab.page = 1;
+    tab.filterVal = "";
+    tab.sortCol = undefined;
+    tab.sortDir = undefined;
+    tab.tableName = tab.mode === "table" ? tab.tableName : null;
+    state.activeCell = null;
+  }
+  if (tab.id === state.activeTabId) {
+    syncBindingUi();
+    await activateTabContext(tab, true);
+    renderGrid();
+    renderTabs();
+  } else {
+    renderTabs();
+  }
+  scheduleSessionSave();
+  return true;
+}
+
+/** From the binding picker: retarget the ACTIVE tab (table tabs get a sibling query tab instead). */
+async function rebindActiveTabTo(connId: string, db: string) {
+  const conn = state.connections.find((c) => c.id === connId);
+  const tab = getActiveTab();
+  if (!conn || !tab) return;
+  if (state.connStates[connId] !== "on") {
+    const healthy = await initiateConnect(conn);
+    if (!healthy) return;
+  }
+  const targetDb = db || state.sessionInfo[connId]?.currentDb || "";
+  if (tab.mode === "table") {
+    if (tab.connId === connId && tab.db === targetDb) return;
+    createNewTab(nextQueryTitle(), "", "query", null, undefined, { connId, db: targetDb });
+    showToast(`表数据标签不可改绑，已为该数据库新建查询标签`);
+    return;
+  }
+  await rebindTab(tab, connId, targetDb);
+}
+
+/** Switch the active tab — and with it the object tree — to another database of a connection. */
+async function switchDatabase(nextDb: string, connId = state.activeConnId) {
+  if (!connId) return;
+  let tab = getActiveTab();
+  if (!tab || tab.connId !== connId || tab.mode === "table") {
+    tab = createNewTab(nextQueryTitle(), "", "query", null, undefined, { connId, db: nextDb });
+  }
+  if (await rebindTab(tab, connId, nextDb)) {
+    showToast(`当前标签已切换至 <b>${esc(tabConn(tab)?.name || "")} / ${esc(nextDb)}</b>`);
+  }
+}
+
+async function loadObjectsForDb(dbName: string, useCache = false): Promise<boolean> {
+  const conn = getActiveConn();
+  if (!state.activeConnId || !conn) return false;
+  // Only the newest request may apply: switching tabs quickly must not let a slower, older database win.
+  const seq = ++state.ctxSeq;
+  const connId = conn.id;
   try {
     const res = await workerReq<{ db: string; tables: TableMeta[]; views: TableMeta[] }>("db.listObjects", {
       ...connAuthParams(conn),
       db: dbName,
       useCache,
     });
+    if (seq !== state.ctxSeq || state.activeConnId !== connId) return false;
     state.currentDb = res.db || dbName;
+    const active = getActiveTab();
+    if (active && active.connId === connId && !active.db && state.currentDb) active.db = state.currentDb;
+    rememberSession(connId, { currentDb: state.currentDb });
     state.tables = res.tables || [];
     state.views = res.views || [];
     if (!state.selectedTable || ![...state.tables, ...state.views].some((t) => t.name === state.selectedTable)) {
@@ -1952,48 +3202,213 @@ async function loadObjectsForDb(dbName: string, useCache = false) {
     setConnectedChrome(conn);
     renderDatabases();
     renderObjectTree();
+    refreshEditableDetection(active);
     if ($("#appShell").classList.contains("detail-open") && state.selectedTable) {
       void inspectTable(state.selectedTable, false);
     }
+    return true;
   } catch (err) {
+    if (seq !== state.ctxSeq) return false;
     const msg = String((err as Error)?.message || err);
-    if (isSessionExpiredError(msg)) {
-      state.connStates[conn.id] = "off";
-      setConnPill("已断开", "err");
+    if (isSessionExpiredError(msg) || msg.includes("NOT_CONNECTED")) {
+      state.connStates[connId] = "off";
+      setContextlessChrome(getActiveTab());
       renderConnections();
     }
-    pushMessage("err", "加载库对象失败", msg);
+    pushMessage("err", "加载库对象失败", msg, undefined, `${conn.name} / ${dbName || state.currentDb}`);
     showToast(`加载库对象失败：${esc(msg)}`, "err");
+    return false;
   }
 }
 
+/** Explicit disconnect of the active tab's connection. Its tabs stay, bound but not connected. */
 function setDisconnectedUI() {
   state.activeConnId = "";
   state.currentDb = "";
-  state.tables = [];
-  state.views = [];
-  state.databases = [];
-  state.expandedTables.clear();
-  state.selectedTable = "";
-  state.unlockedUntil = 0;
-  document.body.dataset.state = "empty";
-  document.body.dataset.env = "local";
-  setConnPill("未连接", "");
-  $("#mainCrumbIc").className = "crumb-ic";
-  $("#mainTitlePath").textContent = "数据库工作台";
-  $("#mainSubtitle").textContent = "支持 MySQL · PostgreSQL · SQLite";
-  $("#narrowTableBtn").textContent = "表 (0)";
-  $("#readonlyToggleBtn").classList.add("hidden");
-  $("#disconnectBtn").classList.add("hidden");
-  $("#copySchemaBtn").classList.add("hidden");
-  $("#toggleDetailBtn").classList.add("hidden");
-  $("#appShell").classList.remove("detail-open");
-  $("#toggleDetailBtn").classList.remove("active");
+  setContextlessChrome(getActiveTab());
+}
+
+/* ── Tab binding picker & connect prompt ── */
+function syncBindingUi() {
+  const btn = $("#tabBindingBtn");
+  if (!btn) return;
+  const tab = getActiveTab();
+  const conn = tabConn(tab);
+  const badge = $("#tabBindingBadge");
+  const text = $("#tabBindingText");
+  btn.classList.toggle("unbound", !conn);
+  btn.classList.toggle("fixed", tab?.mode === "table");
+  if (!conn) {
+    badge.textContent = "?";
+    badge.className = "tb-badge none";
+    text.textContent = "选择数据库";
+    btn.title = "当前标签尚未绑定数据库，点击选择";
+  } else {
+    const live = state.connStates[conn.id] === "on";
+    badge.textContent = DB_BADGE_TEXT[conn.type] || "DB";
+    badge.className = `tb-badge ${conn.type}`;
+    text.textContent = `${conn.name}${tab && tab.db ? " / " + tab.db : ""}${live ? "" : " · 未连接"}`;
+    btn.title =
+      tab && tab.mode === "table"
+        ? `表数据标签固定为 ${conn.name} / ${tab.db || ""} / ${tab.tableName || ""}`
+        : "当前标签执行的数据库（点击可改绑到其他连接或库）";
+  }
+}
+
+function renderBindingPop() {
+  const pop = $("#bindingPop");
+  const tab = getActiveTab();
+  if (!pop || !pop.classList.contains("open")) return;
+  if (state.connections.length === 0) {
+    pop.innerHTML = `<div class="nav-empty">暂无数据源，点击下方「新建连接」</div>`;
+    return;
+  }
+  const activeDb = tab ? tabDb(tab) : state.currentDb;
+  const rows = [...state.connections]
+    .sort((a, b) => (b.lastUsedAt || 0) - (a.lastUsedAt || 0))
+    .map((c) => {
+      const st = state.connStates[c.id] === "on" ? "on" : "off";
+      const isCur = tab?.connId === c.id;
+      const dbs = st === "on" ? (state.sessionInfo[c.id]?.databases || []).map((d) => d.name).filter(Boolean) : [];
+      const dbChips =
+        dbs.length > 1
+          ? `<div class="bp-dbs">${dbs
+              .slice(0, 300)
+              .map(
+                (name) =>
+                  `<button class="bp-db ${isCur && tab?.db === name ? "active" : ""}" data-bp-db="${esc(name)}" data-bp-conn="${esc(c.id)}" type="button">${esc(name)}</button>`,
+              )
+              .join("")}${dbs.length > 300 ? `<span class="bp-more">… 共 ${dbs.length} 个</span>` : ""}</div>`
+          : "";
+      return `
+        <div class="bp-conn ${isCur ? "active" : ""}" data-bp-conn="${esc(c.id)}" role="button" tabindex="0" title="${st === "on" ? "改绑到这个数据源" : "连接并改绑到这个数据源"}">
+          <span class="db-badge-sm ${esc(c.type)}">${DB_BADGE_TEXT[c.type] || "DB"}</span>
+          <span class="bp-main">
+            <span class="bp-name">${esc(c.name)} <span class="env-tag ${esc(c.env)}">${ENV_LABELS[c.env]}</span>${c.readonly ? '<span class="bp-ro">只读</span>' : ""}</span>
+            <span class="bp-sub">${esc(connSubtitle(c))}</span>
+          </span>
+          <span class="conn-state ${st}" title="${st === "on" ? "已连接" : "未连接"}"></span>
+        </div>${dbChips}`;
+    })
+    .join("");
+  pop.innerHTML = `
+    <div class="bp-head">当前标签执行的数据库</div>
+    <div class="bp-list">${rows}</div>
+    <div class="bp-foot">
+      <span class="bp-hint">标签只对所选数据库执行；选择未连接的数据源会先连接</span>
+      <button class="btn-secondary-sm" id="bpNewConnBtn" type="button">＋ 新建连接</button>
+    </div>`;
+  $$(".bp-conn", pop).forEach((row) => {
+    row.addEventListener("click", async (e) => {
+      const chip = (e.target as HTMLElement).closest("[data-bp-db]") as HTMLElement | null;
+      if (chip) return;
+      pop.classList.remove("open");
+      await rebindActiveTabTo(row.dataset.bpConn!, "");
+    });
+  });
+  $$("[data-bp-db]", pop).forEach((chip) => {
+    chip.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      pop.classList.remove("open");
+      await rebindActiveTabTo(chip.dataset.bpConn!, chip.dataset.bpDb!);
+    });
+  });
+  $("#bpNewConnBtn")?.addEventListener("click", () => {
+    pop.classList.remove("open");
+    openConnModal();
+  });
+}
+
+function openBindingPicker() {
+  // Often opened from inside another control's click handler (e.g. 运行 on an unbound tab). Opening
+  // synchronously would be undone by the same click when it bubbles up to the document "click outside
+  // closes popovers" listener, so open it on the next tick.
+  window.setTimeout(() => {
+    const pop = $("#bindingPop");
+    pop.classList.add("open");
+    renderBindingPop();
+  }, 0);
+}
+
+/** Shown above the editor when the active tab's database is not connected. */
+function syncConnPrompt() {
+  const bar = $("#connPrompt");
+  if (!bar) return;
+  const tab = getActiveTab();
+  const conn = tabConn(tab);
+  const show = Boolean(conn && tab) && !tabIsLive(tab) && document.body.dataset.state !== "empty";
+  bar.classList.toggle("hidden", !show);
+  bar.classList.toggle("attention", Boolean(show && state.pendingRun?.tabId === tab?.id));
+  if (!show || !conn || !tab) return;
+  $("#connPromptText").innerHTML = `「<b>${esc(conn.name)}</b>」${tab.db ? ` / ${esc(tab.db)} ` : ""}尚未连接`;
+  $("#connPromptBtn").textContent = state.pendingRun?.tabId === tab.id ? "连接并执行" : "连接";
+}
+
+/** The user clicked 连接 on the prompt bar: connect, then run the statement they asked for. */
+async function connectFromPrompt() {
+  const tab = getActiveTab();
+  const conn = tabConn(tab);
+  if (!tab || !conn) return;
+  const pending = state.pendingRun?.tabId === tab.id ? state.pendingRun : null;
+  state.pendingRun = null;
+  const healthy = await initiateConnect(conn);
+  syncConnPrompt();
+  if (healthy && pending) {
+    if (tab.connId === conn.id) await executeSqlWithGuards(pending.sql, pending.opts);
+  }
+}
+
+/* ── Frame liveness ──
+ * The host destroys a plugin webview without firing unload events, so a frame cannot say goodbye.
+ * It stamps an "alive" marker instead (shared localStorage partition): { when, where }. A successor
+ * frame continues the same visit only if the previous frame was alive moments ago AND lived in the
+ * other placement — i.e. the panel was just moved between the sidebar and a main tab, which is the
+ * one remount the host performs mid-visit. Anything else (marker stale, or same placement) is the
+ * panel being opened, and it starts disconnected. */
+const FRAME_ALIVE_KEY = "frame.alive";
+const FRAME_ALIVE_REMOUNT_MS = 4000;
+
+function consumeFrameAliveMarker(placement: string): boolean {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_STORAGE_PREFIX + FRAME_ALIVE_KEY);
+    const prev = raw ? JSON.parse(raw) : null;
+    window.localStorage.removeItem(LOCAL_STORAGE_PREFIX + FRAME_ALIVE_KEY);
+    return Boolean(
+      prev &&
+        typeof prev.at === "number" &&
+        Date.now() - prev.at < FRAME_ALIVE_REMOUNT_MS &&
+        typeof prev.placement === "string" &&
+        prev.placement !== placement,
+    );
+  } catch {
+    return false;
+  }
+}
+
+function startFrameAliveMarker(placement: string) {
+  const stamp = () => {
+    try {
+      window.localStorage.setItem(LOCAL_STORAGE_PREFIX + FRAME_ALIVE_KEY, JSON.stringify({ at: Date.now(), placement }));
+    } catch {}
+  };
+  stamp();
+  window.setInterval(stamp, 500);
+}
+
+/** Tell the worker this frame is alive every 30 s: keeps its sessions, and lets it release them once we are gone. */
+function startHeartbeat() {
+  if (!hasMcode()) return;
+  const ping = () => {
+    workerReq("ui.heartbeat", {}).catch(() => {});
+  };
+  ping();
+  if (state.aliveTimer) window.clearInterval(state.aliveTimer);
+  state.aliveTimer = window.setInterval(ping, 30 * 1000);
 }
 
 /* ── Single-table Data & Query Execution ── */
 function buildTableQuerySql(tab: QueryTab): string {
-  const conn = getActiveConn();
+  const conn = tabConn(tab) || getActiveConn();
   if (!conn || !tab.tableName) return tab.sql;
   const tRef = qIdent(conn.type, tab.tableName);
   let where = "";
@@ -2003,8 +3418,8 @@ function buildTableQuerySql(tab: QueryTab): string {
       where = ` WHERE ${col} ${tab.filterOp}`;
     } else if ((tab.filterVal || "").trim() !== "") {
       const val = (tab.filterVal || "").trim();
-      if (tab.filterOp === "LIKE") where = ` WHERE ${col} LIKE ${sqlLiteral(`%${val}%`)}`;
-      else where = ` WHERE ${col} ${tab.filterOp} ${/^-?\d+(\.\d+)?$/.test(val) ? val : sqlLiteral(val)}`;
+      if (tab.filterOp === "LIKE") where = ` WHERE ${col} LIKE ${sqlLiteral(`%${val}%`, conn.type)}`;
+      else where = ` WHERE ${col} ${tab.filterOp} ${/^-?\d+(\.\d+)?$/.test(val) ? val : sqlLiteral(val, conn.type)}`;
     }
   }
   const order = tab.sortCol ? ` ORDER BY ${qIdent(conn.type, tab.sortCol)} ${tab.sortDir || "ASC"}` : "";
@@ -2016,14 +3431,19 @@ function buildTableQuerySql(tab: QueryTab): string {
 
 async function openTableData(tableName: string) {
   const conn = getActiveConn();
-  if (!conn) return;
-  const existing = state.tabs.find((t) => t.mode === "table" && t.tableName === tableName);
-  const tab = existing || createNewTab(tableName, "", "table", tableName);
+  if (!conn || !state.currentDb) return;
+  // A table tab is bound to one table in one database: the same table name in another database is
+  // another tab, never a reuse of this one.
+  const scope = `${conn.id}\u0001${state.currentDb}`;
+  const existing = state.tabs.find(
+    (t) => t.mode === "table" && t.tableName === tableName && `${t.connId}\u0001${t.db}` === scope,
+  );
+  const tab = existing || createNewTab(tableName, "", "table", tableName, undefined, { connId: conn.id, db: state.currentDb });
   tab.page = 1;
-  tab.sql = buildTableQuerySql(tab);
+  setTabSql(tab, buildTableQuerySql(tab));
   state.activeTabId = tab.id;
   syncActiveTabToUI();
-  await executeSqlWithGuards(tab.sql, { tableName, isTableMode: true });
+  await executeSqlWithGuards(tab.sql, { tab, tableName, isTableMode: true });
 }
 
 function syncFilterBarOptions(tab: QueryTab) {
@@ -2037,13 +3457,16 @@ function syncFilterBarOptions(tab: QueryTab) {
   $<HTMLInputElement>("#filterVal").value = tab.filterVal || "";
 }
 
-function setRunningUI(running: boolean) {
+/** Run button reflects the active tab only; other tabs show their own spinner in the tab strip. */
+function setRunningUI() {
+  const running = Boolean(getActiveTab()?.running);
   const btn = $("#runBtn");
   btn.classList.toggle("running", running);
   $("#runBtnText").textContent = running ? "停止" : "运行";
   $("#runBtnIc").innerHTML = running
     ? `<rect x="6" y="6" width="12" height="12" rx="1.5"/>`
     : `<path d="M8 5.5v13l11-6.5z"/>`;
+  renderTabs();
   if (running) {
     setConnPill("查询中…", "busy");
   } else if (state.activeConnId && state.connStates[state.activeConnId] === "on") {
@@ -2051,31 +3474,165 @@ function setRunningUI(running: boolean) {
   }
 }
 
-async function executeSqlWithGuards(
-  sql: string,
-  opts: { tableName?: string | null; isTableMode?: boolean; skipConfirm?: boolean; onAfter?: () => Promise<void> } = {}
-) {
-  const conn = getActiveConn();
-  if (!conn) {
-    showToast("请先连接一个数据库", "warn");
-    return;
+/** A failed run whose connection is gone: mark it off and park the statement behind the 「连接并执行」 prompt. */
+function handleExecError(tab: QueryTab, clean: string, msg: string, opts: ExecOpts, binding: TabBinding, label: string) {
+  const conn = tabConn(tab);
+  const isActive = tab.id === state.activeTabId;
+  if (msg.includes("NOT_CONNECTED") || msg.includes("SESSION_EXPIRED_NEED_PASSWORD") || isSessionExpiredError(msg)) {
+    if (conn) state.connStates[conn.id] = "off";
+    if (isActive) {
+      setContextlessChrome(tab);
+      renderConnections();
+    }
+    // Offer 「连接并执行」 only when re-running cannot duplicate a write: the worker refused before
+    // executing anything (NOT_CONNECTED / password needed), or the statement is read-only. A write that
+    // was cut off mid-flight may already have been applied, so it is left for the user to re-run by hand.
+    const neverExecuted = msg.includes("NOT_CONNECTED") || msg.includes("SESSION_EXPIRED_NEED_PASSWORD");
+    if (neverExecuted || !isWriteStatement(clean)) {
+      state.pendingRun = { tabId: tab.id, sql: clean, opts: { ...opts, tab } };
+    }
+    pushMessage("err", `连接已断开：${binding.connName}`, state.pendingRun ? "请重新连接后继续（点击编辑器上方「连接并执行」）" : "请重新连接后自行确认并重新执行", undefined, label);
+    if (msg.includes("SESSION_EXPIRED_NEED_PASSWORD") && conn) promptPassword(conn);
   }
+  pushMessage("err", "执行失败", msg, clean, label);
+  pushHistory("err", clean, msg.slice(0, 60), binding);
+  showToast(`执行失败：${esc(msg.slice(0, 80))}`, "err");
+  if (isActive) {
+    syncConnPrompt();
+    switchRpanel("msg");
+  }
+}
+
+async function applyQueryResult(
+  tab: QueryTab,
+  res: any,
+  clean: string,
+  opts: ExecOpts,
+  binding: TabBinding,
+  label: string,
+) {
+  const conn = tabConn(tab)!;
+  const isActive = tab.id === state.activeTabId;
+  // Editability needs this database's table metadata, which is only loaded while its tab is on screen.
+  const metadataOnScreen = state.activeConnId === conn.id && state.currentDb === binding.db;
+  if (res?.reconnected) {
+    state.connStates[conn.id] = "on";
+    renderConnections();
+    showToast(`已自动恢复连接 <b>${esc(conn.name)}</b>`);
+  }
+  if (res.columns.length > 0) {
+    let tableName: string | null = null;
+    let pkCol: string | null = null;
+    if (metadataOnScreen) {
+      if (opts.isTableMode && (opts.tableName || tab.tableName)) {
+        const wanted = opts.tableName || tab.tableName;
+        const meta = state.tables.find((t) => t.name === wanted);
+        if (meta?.pk && res.columns.includes(meta.pk)) {
+          tableName = wanted;
+          pkCol = meta.pk;
+        }
+      } else if (!opts.isTableMode) {
+        const detected = detectEditableTable(res.executedSql || clean, res.columns);
+        if (detected) {
+          tableName = detected.tableName;
+          pkCol = detected.pkCol;
+        }
+      }
+    }
+    tab.pendingEdits = undefined;
+    tab.result = {
+      executedSql: res.executedSql,
+      columns: res.columns,
+      columnTypes: res.columnTypes || {},
+      columnComments: res.columnComments || {},
+      columnSources: res.columnSources || {},
+      rows: res.rows || [],
+      rowCount: res.rowCount || 0,
+      affectedRows: null,
+      durationMs: res.durationMs || 0,
+      limitApplied: Boolean(res.limitApplied),
+      tableName,
+      pkCol,
+    };
+    saveSessionSnapshot();
+    if (isActive) {
+      state.activeInlineEditor = null;
+      state.activeCell = null;
+      switchRpanel("result");
+      renderGrid();
+    }
+    pushMessage(
+      "ok",
+      `${res.rowCount} 行结果 · 耗时 ${res.durationMs} ms`,
+      res.limitApplied ? `已自动追加 LIMIT ${state.settings.defaultPageSize} 保护` : "查询完成",
+      res.executedSql,
+      label,
+    );
+    pushHistory("ok", clean, `${res.rowCount} 行 · ${res.durationMs} ms`, binding);
+  } else {
+    const aff = res.affectedRows ?? 0;
+    if (isActive) switchRpanel("msg");
+    pushMessage("ok", `执行成功 · 影响 ${aff} 行`, `耗时 ${res.durationMs} ms`, res.executedSql, label);
+    pushHistory("ok", clean, `影响 ${aff} 行 · ${res.durationMs} ms`, binding);
+    showToast(`执行成功 · 影响 <b>${aff}</b> 行（${res.durationMs} ms）`);
+    if (/^(CREATE|DROP|ALTER)\b/i.test(clean.replace(/^\s*--[^\n]*\n/, ""))) {
+      state.tableDetailCache.clear();
+      if (metadataOnScreen) await loadObjectsForDb(binding.db);
+    }
+  }
+  if (opts.onAfter) await opts.onAfter();
+}
+
+/**
+ * Execute a statement on behalf of a tab. Everything — connection, database, read-only and danger
+ * checks, the result — is resolved from that tab's binding, captured before the first `await`, so
+ * neither a tab switch nor a connection click while the statement is running can redirect it.
+ *
+ * @returns true when the statement was executed (or handed to the confirmation dialog's owner tab).
+ */
+async function executeSqlWithGuards(sql: string, opts: ExecOpts = {}): Promise<boolean> {
+  const tab = opts.tab || getActiveTab();
+  if (!tab) return false;
   const clean = sql.trim();
   if (!clean) {
     showToast("请输入要执行的 SQL", "warn");
-    return;
+    return false;
   }
+  const conn = tabConn(tab);
+  if (!conn) {
+    showToast("请先为当前标签选择数据库", "warn");
+    openBindingPicker();
+    return false;
+  }
+  if (!tabIsLive(tab)) {
+    // Never connect on the user's behalf: park the statement and ask for a click.
+    state.pendingRun = { tabId: tab.id, sql, opts: { ...opts, tab } };
+    syncConnPrompt();
+    if (tab.id === state.activeTabId) setContextlessChrome(tab);
+    showToast(`「${esc(conn.name)}」尚未连接，请点击编辑器上方的「连接并执行」`, "warn");
+    return false;
+  }
+  const pendingCells = getPendingEditStats(tab).cells;
+  if (pendingCells > 0) {
+    // A new result replaces the grid rows that the unsaved edits are indexed by.
+    showToast(`当前标签有 ${pendingCells} 处未保存的表格修改，请先保存或放弃`, "warn");
+    return false;
+  }
+  const db = tabDb(tab);
+  const binding: TabBinding = { connId: conn.id, db, connName: conn.name };
+  const label = `${conn.name} / ${db}`;
 
   // 1) Read-only protection
-  if (isWriteStatement(clean) && isEffectiveReadonly()) {
+  if (isWriteStatement(clean) && isEffectiveReadonly(conn)) {
     const msg = `当前连接「${conn.name}」处于只读模式，已拦截写操作。可点击顶部「${ENV_LABELS[conn.env]} · 只读」临时解锁 5 分钟。`;
-    pushMessage("warn", "只读保护已拦截写操作", msg, clean);
-    pushHistory("err", clean, "只读已拦截");
+    pushMessage("warn", "只读保护已拦截写操作", msg, clean, label);
+    pushHistory("err", clean, "只读已拦截", binding);
     showToast("只读模式已拦截写操作（点击顶部只读徽章可临时解锁）", "warn");
-    return;
+    return false;
   }
 
-  // 2) Dangerous SQL confirmation
+  // 2) Dangerous SQL confirmation. The pending statement keeps its owning tab, so confirming it later
+  //    still runs on this database even if the user switched tabs or connections in the meantime.
   const verb = detectDangerVerb(clean);
   if (verb && state.settings.confirmDangerousSql && !opts.skipConfirm) {
     let estText = "该操作将直接提交事务，<strong>无法自动回滚</strong>，请仔细核对 SQL 与影响范围。";
@@ -2083,7 +3640,7 @@ async function executeSqlWithGuards(
       try {
         const est = await workerReq<{ count: number | null }>("db.estimateAffected", {
           ...connAuthParams(conn),
-          db: state.currentDb,
+          db,
           sql: clean,
         });
         if (est.count !== null) {
@@ -2091,119 +3648,47 @@ async function executeSqlWithGuards(
         }
       } catch {}
     }
-    state.pendingConfirm = { sql: clean, verb, onAfter: opts.onAfter };
+    state.pendingConfirm = { sql: clean, verb, tabId: tab.id, onAfter: opts.onAfter };
     $("#confirmSqlBox").innerHTML = highlightSql(clean);
     $("#confirmNoteText").innerHTML = estText;
-    $("#confirmVerbLabel").textContent = verb;
-    $<HTMLInputElement>("#confirmInput").value = "";
-    $<HTMLInputElement>("#confirmInput").placeholder = verb;
-    $<HTMLButtonElement>("#confirmOkBtn").disabled = true;
+    $<HTMLButtonElement>("#confirmOkBtn").disabled = false;
     $("#confirmOkBtn").textContent = `执行 ${verb}`;
-    $("#confirmTargetLabel").textContent = `${conn.name} / ${state.currentDb}`;
+    $("#confirmTargetLabel").textContent = label;
     $("#confirmEnvTag").classList.toggle("hidden", conn.env !== "prod");
     $("#confirmModal").classList.add("open");
-    setTimeout(() => $("#confirmInput").focus(), 50);
-    return;
+    setTimeout(() => $("#confirmCancelBtn").focus(), 50);
+    return false;
   }
 
-  // 3) Run query
+  // 3) One statement at a time per database connection (cancelling targets that connection's query)
+  const rival = busyTabOn(conn.id, tab.id);
+  if (rival) {
+    showToast(`「${esc(conn.name)}」上已有查询正在执行（${esc(rival.title)}），请等待完成或先停止`, "warn");
+    return false;
+  }
+
+  // 4) Run
   const queryId = uid("q");
-  state.runningQueryId = queryId;
-  setRunningUI(true);
+  tab.running = { queryId };
+  setRunningUI();
   try {
     const res = await workerReq<any>("db.query", {
       queryId,
       ...connAuthParams(conn),
-      db: state.currentDb,
+      db,
       sql: clean,
       maxRows: state.settings.defaultPageSize,
       autoLimit: state.settings.autoLimit,
     });
-    if (res?.reconnected) {
-      state.connStates[conn.id] = "on";
-      renderConnections();
-      showToast(`已自动恢复连接 <b>${esc(conn.name)}</b>`);
-    }
-    const tab = getActiveTab();
-    if (tab) {
-      let tableName: string | null = opts.isTableMode ? opts.tableName || tab.tableName : null;
-      let pkCol: string | null = null;
-      if (tableName) {
-        const meta = state.tables.find((t) => t.name === tableName);
-        if (meta?.pk && res.columns.includes(meta.pk)) pkCol = meta.pk;
-        else tableName = null;
-      }
-      if (!tableName && res.columns.length > 0) {
-        const detected = detectEditableTable(res.executedSql || clean, res.columns);
-        if (detected) {
-          tableName = detected.tableName;
-          pkCol = detected.pkCol;
-        }
-      }
-      if (res.columns.length > 0) {
-        if (state.activeInlineEditor) {
-          state.activeInlineEditor = null;
-        }
-        tab.pendingEdits = undefined;
-        tab.result = {
-          executedSql: res.executedSql,
-          columns: res.columns,
-          columnTypes: res.columnTypes || {},
-          rows: res.rows || [],
-          rowCount: res.rowCount || 0,
-          affectedRows: null,
-          durationMs: res.durationMs || 0,
-          limitApplied: Boolean(res.limitApplied),
-          tableName,
-          pkCol,
-        };
-        saveSessionSnapshot();
-        state.activeCell = null;
-        switchRpanel("result");
-        renderGrid();
-        pushMessage(
-          "ok",
-          `${res.rowCount} 行结果 · 耗时 ${res.durationMs} ms`,
-          res.limitApplied ? `已自动追加 LIMIT ${state.settings.defaultPageSize} 保护` : "查询完成",
-          res.executedSql
-        );
-        pushHistory("ok", clean, `${res.rowCount} 行 · ${res.durationMs} ms`);
-      } else {
-        const aff = res.affectedRows ?? 0;
-        switchRpanel("msg");
-        pushMessage("ok", `执行成功 · 影响 ${aff} 行`, `耗时 ${res.durationMs} ms`, res.executedSql);
-        pushHistory("ok", clean, `影响 ${aff} 行 · ${res.durationMs} ms`);
-        showToast(`执行成功 · 影响 <b>${aff}</b> 行（${res.durationMs} ms）`);
-        if (/^(CREATE|DROP|ALTER)\b/i.test(clean.replace(/^\s*--[^\n]*\n/, ""))) {
-          state.tableDetailCache.clear();
-          await loadObjectsForDb(state.currentDb);
-        }
-      }
-    }
-    if (opts.onAfter) await opts.onAfter();
+    await applyQueryResult(tab, res, clean, opts, binding, label);
   } catch (err) {
-    const msg = String((err as Error)?.message || err);
-    if (msg.includes("SESSION_EXPIRED_NEED_PASSWORD")) {
-      state.connStates[conn.id] = "off";
-      setConnPill("需重连", "warn");
-      renderConnections();
-      state.pendingPwdConn = conn;
-      $("#tempPwdTitle").textContent = `输入「${conn.name}」的密码`;
-      $<HTMLInputElement>("#tempPwdInput").value = "";
-      $("#tempPwdModal").classList.add("open");
-    } else if (isSessionExpiredError(msg)) {
-      state.connStates[conn.id] = "off";
-      setConnPill("已断开", "err");
-      renderConnections();
-    }
-    pushMessage("err", "执行失败", msg, clean);
-    pushHistory("err", clean, msg.slice(0, 60));
-    showToast(`执行失败：${esc(msg.slice(0, 80))}`, "err");
-    switchRpanel("msg");
+    handleExecError(tab, clean, String((err as Error)?.message || err), opts, binding, label);
+    return false;
   } finally {
-    state.runningQueryId = null;
-    setRunningUI(false);
+    tab.running = null;
+    setRunningUI();
   }
+  return true;
 }
 
 /* ── Grid, Cell Preview & Inline Editing ── */
@@ -2484,8 +3969,9 @@ function startInlineCellEdit(td: HTMLElement) {
   }
 }
 
+/** UPDATE statements for the pending cell edits of a tab — always on that tab's own connection. */
 function buildPendingUpdateStatements(tab: QueryTab): { rIdx: number; sql: string; updates: Record<string, string | null> }[] {
-  const conn = getActiveConn();
+  const conn = tabConn(tab) || getActiveConn();
   const res = tab.result;
   if (!conn || !res?.tableName || !res.pkCol || !tab.pendingEdits) return [];
   const tRef = qIdent(conn.type, res.tableName);
@@ -2497,8 +3983,8 @@ function buildPendingUpdateStatements(tab: QueryTab): { rIdx: number; sql: strin
     if (!origRow) continue;
     const cols = Object.keys(colMap);
     if (cols.length === 0) continue;
-    const sets = cols.map((col) => `${qIdent(conn.type, col)} = ${sqlLiteral(colMap[col])}`);
-    const sql = `UPDATE ${tRef} SET ${sets.join(", ")} WHERE ${qIdent(conn.type, pkCol)} = ${sqlLiteral(origRow[pkCol])};`;
+    const sets = cols.map((col) => `${qIdent(conn.type, col)} = ${sqlLiteral(colMap[col], conn.type)}`);
+    const sql = `UPDATE ${tRef} SET ${sets.join(", ")} WHERE ${qIdent(conn.type, pkCol)} = ${sqlLiteral(origRow[pkCol], conn.type)};`;
     items.push({ rIdx, sql, updates: { ...colMap } });
   }
   return items;
@@ -2520,9 +4006,11 @@ function discardInlineEdits() {
 }
 
 async function commitInlineEdits(tab: QueryTab, items: { rIdx: number; sql: string; updates: Record<string, string | null> }[]) {
-  const conn = getActiveConn();
+  // The grid belongs to the tab it was rendered for: its rows can only be written back to that database.
+  const conn = tabConn(tab);
   const res = tab.result;
-  if (!conn || !res?.tableName || !res.pkCol || items.length === 0) return;
+  if (!conn || !res?.tableName || !res.pkCol || items.length === 0 || !tabIsLive(tab)) return;
+  const db = tabDb(tab);
 
   state.savingEdits = true;
   updatePendingEditsUI();
@@ -2540,7 +4028,7 @@ async function commitInlineEdits(tab: QueryTab, items: { rIdx: number; sql: stri
         const qRes = await workerReq<any>("db.query", {
           queryId: uid("upd"),
           ...connAuthParams(conn),
-          db: state.currentDb,
+          db,
           sql: item.sql,
           maxRows: 1,
           autoLimit: false,
@@ -2598,7 +4086,7 @@ async function commitInlineEdits(tab: QueryTab, items: { rIdx: number; sql: stri
         const reload = await workerReq<any>("db.query", {
           queryId: uid("rel"),
           ...connAuthParams(conn),
-          db: state.currentDb,
+          db,
           sql: reloadSql,
           maxRows: state.settings.defaultPageSize,
           autoLimit: state.settings.autoLimit,
@@ -2610,6 +4098,8 @@ async function commitInlineEdits(tab: QueryTab, items: { rIdx: number; sql: stri
             executedSql: reload.executedSql,
             columns: reload.columns,
             columnTypes: reload.columnTypes || {},
+            columnComments: reload.columnComments || res.columnComments || {},
+            columnSources: reload.columnSources || res.columnSources || {},
             rows: reload.rows || [],
             rowCount: reload.rowCount || 0,
             affectedRows: null,
@@ -2660,6 +4150,7 @@ async function commitInlineEdits(tab: QueryTab, items: { rIdx: number; sql: stri
     if (state.activeConnId && state.connStates[state.activeConnId] === "on") {
       setConnPill("已连接", "ok");
     }
+    if (state.connStates[conn.id] !== "on") setContextlessChrome(getActiveTab());
   }
 }
 
@@ -2667,8 +4158,13 @@ async function saveInlineEdits() {
   if (state.savingEdits) return;
   if (state.activeInlineEditor) state.activeInlineEditor.commit();
   const tab = getActiveTab();
-  const conn = getActiveConn();
+  const conn = tab ? tabConn(tab) : undefined;
   if (!tab || !conn || !tab.result?.tableName || !tab.result.pkCol) return;
+  if (!tabIsLive(tab)) {
+    // The grid may outlive its connection (after a disconnect); writing it back needs the user's click.
+    showToast(`「${esc(conn.name)}」尚未连接，请先点击编辑器上方的「连接」再保存`, "warn");
+    return;
+  }
 
   const items = buildPendingUpdateStatements(tab);
   if (items.length === 0) {
@@ -2676,7 +4172,7 @@ async function saveInlineEdits() {
     return;
   }
 
-  if (isEffectiveReadonly()) {
+  if (isEffectiveReadonly(conn)) {
     const joinedSql = items.map((x) => x.sql).join("\n");
     const msg = `当前连接「${conn.name}」处于只读模式，已拦截写操作。可点击顶部「${ENV_LABELS[conn.env]} · 只读」临时解锁 5 分钟。`;
     pushMessage("warn", "只读保护已拦截写操作", msg, joinedSql);
@@ -2690,26 +4186,174 @@ async function saveInlineEdits() {
     state.pendingConfirm = {
       sql: joinedSql,
       verb: "UPDATE",
+      tabId: tab.id,
       onConfirm: async () => { await commitInlineEdits(tab, items); },
     };
     $("#confirmSqlBox").innerHTML = highlightSql(joinedSql);
     $("#confirmNoteText").innerHTML = `将按主键更新 <strong style="color:var(--danger)">${items.length}</strong> 行数据。该操作将直接提交事务，<strong>无法自动回滚</strong>。`;
-    $("#confirmVerbLabel").textContent = "UPDATE";
-    $<HTMLInputElement>("#confirmInput").value = "";
-    $<HTMLInputElement>("#confirmInput").placeholder = "UPDATE";
-    $<HTMLButtonElement>("#confirmOkBtn").disabled = true;
+    $<HTMLButtonElement>("#confirmOkBtn").disabled = false;
     $("#confirmOkBtn").textContent = "执行 UPDATE";
-    $("#confirmTargetLabel").textContent = `${conn.name} / ${state.currentDb}`;
+    $("#confirmTargetLabel").textContent = `${conn.name} / ${tabDb(tab)}`;
     $("#confirmEnvTag").classList.remove("hidden");
     $("#confirmModal").classList.add("open");
-    setTimeout(() => $("#confirmInput").focus(), 50);
+    setTimeout(() => $("#confirmCancelBtn").focus(), 50);
     return;
   }
 
   await commitInlineEdits(tab, items);
 }
 
+interface ResolvedGridColInfo {
+  col: string;
+  type: string;
+  comment: string;
+  sourceTable: string;
+  sourceCol: string;
+  pk: boolean;
+  nn: boolean;
+  ai: boolean;
+  uq: boolean;
+}
+
+let gridColTipTimer: number | null = null;
+let gridColTipTarget: HTMLElement | null = null;
+
+function hideGridColTooltip() {
+  if (gridColTipTimer) {
+    window.clearTimeout(gridColTipTimer);
+    gridColTipTimer = null;
+  }
+  if (gridColTipTarget) {
+    const saved = gridColTipTarget.dataset.savedTitle;
+    if (saved !== undefined) {
+      if (saved) gridColTipTarget.setAttribute("title", saved);
+      delete gridColTipTarget.dataset.savedTitle;
+    }
+    gridColTipTarget = null;
+  }
+  const tip = $("#gridColTooltip");
+  if (tip) tip.classList.remove("show");
+}
+
+function showGridColTooltip(th: HTMLElement, info: ResolvedGridColInfo) {
+  hideGridColTooltip();
+  gridColTipTarget = th;
+  if (th.hasAttribute("title")) {
+    th.dataset.savedTitle = th.getAttribute("title") || "";
+    th.removeAttribute("title");
+  }
+  gridColTipTimer = window.setTimeout(() => {
+    const tip = $("#gridColTooltip");
+    if (!tip || !gridColTipTarget || !document.body.contains(gridColTipTarget)) return;
+    const flags = [
+      info.pk ? `<span class="gct-flag pk">PK</span>` : "",
+      info.ai ? `<span class="gct-flag">AI</span>` : "",
+      info.uq ? `<span class="gct-flag">UQ</span>` : "",
+      info.nn && !info.pk ? `<span class="gct-flag">NOT NULL</span>` : "",
+    ].filter(Boolean).join("");
+    const srcText = info.sourceTable
+      ? `${info.sourceTable}${info.sourceCol && info.sourceCol !== info.col ? `.${info.sourceCol}` : ""}`
+      : "";
+    tip.innerHTML =
+      `<div class="gct-head"><span class="gct-name">${esc(info.col)}</span>${info.type ? `<span class="gct-type">${esc(info.type)}</span>` : ""}${flags}</div>` +
+      (srcText ? `<div class="gct-src">来源: ${esc(srcText)}</div>` : "") +
+      `<div class="gct-cmt${info.comment ? "" : " empty"}">${info.comment ? esc(info.comment) : "暂无字段说明"}</div>`;
+    tip.classList.add("show");
+
+    const rect = th.getBoundingClientRect();
+    const tw = tip.offsetWidth || 200;
+    const thH = tip.offsetHeight || 60;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    let left = rect.left;
+    if (left + tw > vw - 10) left = Math.max(8, vw - tw - 10);
+    let top = rect.bottom + 6;
+    if (top + thH > vh - 10) top = Math.max(8, rect.top - thH - 6);
+    tip.style.left = `${Math.round(left)}px`;
+    tip.style.top = `${Math.round(top)}px`;
+  }, 110);
+}
+
+function resolveGridColumnInfo(
+  tab: QueryTab | undefined,
+  res: QueryResultState,
+  col: string,
+): ResolvedGridColInfo {
+  const info: ResolvedGridColInfo = {
+    col,
+    type: res.columnTypes?.[col] || "",
+    comment: res.columnComments?.[col] || "",
+    sourceTable: res.columnSources?.[col]?.table || res.tableName || "",
+    sourceCol: res.columnSources?.[col]?.column || "",
+    pk: false,
+    nn: false,
+    ai: false,
+    uq: false,
+  };
+
+  // Strict v1.5 binding guard: only consult state.tables/views when on screen for this tab's exact DB
+  const canReadSchema = Boolean(tab && state.activeConnId === tab.connId && state.currentDb === tab.db);
+  if (!canReadSchema) return info;
+
+  const allObjects = [...state.tables, ...state.views];
+  const findCol = (tblName: string | null | undefined, colName: string) => {
+    if (!tblName) return undefined;
+    const obj = allObjects.find((t) => t.name === tblName)
+      || allObjects.find((t) => t.name.toLowerCase() === tblName.toLowerCase());
+    if (!obj) return undefined;
+    const c = obj.cols?.find((x) => x.name === colName)
+      || obj.cols?.find((x) => x.name.toLowerCase() === colName.toLowerCase());
+    return c ? { obj, colMeta: c } : undefined;
+  };
+
+  let hit = findCol(res.columnSources?.[col]?.table, res.columnSources?.[col]?.column || col)
+    || findCol(res.tableName, col);
+
+  // Fallback for read-only SELECT / JOIN / alias queries (e.g. SQLite or cached tables)
+  if (!hit && res.executedSql) {
+    const aliases = parseTableAliases(res.executedSql);
+    const refTableNames = Array.from(new Set(Object.values(aliases).map((n) => n.toLowerCase())));
+    const matches: { obj: TableMeta; colMeta: ColumnMeta }[] = [];
+    for (const refName of refTableNames) {
+      const m = findCol(refName, col);
+      if (m) matches.push(m);
+    }
+    if (matches.length === 1) {
+      hit = matches[0];
+    } else if (matches.length > 1) {
+      hit = matches.find((m) => Boolean(m.colMeta.comment)) || matches[0];
+    } else {
+      // Check simple `alias.orig AS col` or `orig AS col` patterns in SELECT list
+      const escCol = col.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const aliasRe = new RegExp(`(?:([A-Za-z_]\\w*)\\s*\\.\\s*)?[` + "`" + `"]?([A-Za-z_]\\w*)[` + "`" + `"]?\\s+(?:AS\\s+)?[` + "`" + `"]?${escCol}[` + "`" + `"]?(?:\\s*,|\\s+FROM\\b)`, "i");
+      const am = res.executedSql.match(aliasRe);
+      if (am) {
+        const tblAlias = am[1];
+        const origCol = am[2];
+        if (tblAlias && aliases[tblAlias.toLowerCase()]) {
+          hit = findCol(aliases[tblAlias.toLowerCase()], origCol);
+        } else if (refTableNames.length === 1) {
+          hit = findCol(refTableNames[0], origCol);
+        }
+      }
+    }
+  }
+
+  if (hit) {
+    if (!info.comment && hit.colMeta.comment) info.comment = hit.colMeta.comment;
+    if (!info.sourceTable) info.sourceTable = hit.obj.name;
+    if (!info.sourceCol) info.sourceCol = hit.colMeta.name;
+    if ((!info.type || info.type === "value") && hit.colMeta.type) info.type = hit.colMeta.type;
+    info.pk = Boolean(hit.colMeta.pk);
+    info.nn = Boolean(hit.colMeta.nn);
+    info.ai = Boolean(hit.colMeta.ai);
+    info.uq = Boolean(hit.colMeta.uq);
+  }
+  return info;
+}
+
 function renderGrid() {
+  hideGridColTooltip();
   state.activeInlineEditor = null;
   const tab = getActiveTab();
   const res = tab?.result;
@@ -2738,13 +4382,25 @@ function renderGrid() {
     return;
   }
 
-  const isEditable = Boolean(res.tableName && res.pkCol);
+  // A result grid can outlive its connection. It then stays readable but must stop pretending to be
+  // editable until the tab's database is connected again.
+  const live = tabIsLive(tab);
+  const wasEditable = Boolean(res.tableName && res.pkCol);
+  const isEditable = wasEditable && live;
   const isTableBrowse = isEditable && tab?.mode === "table";
   $("#resultCountBadge").textContent = String(res.rowCount);
   $("#narrowResCount").textContent = String(res.rowCount);
   exportBtn.disabled = res.rowCount === 0;
-  modeTag.textContent = isEditable ? `单表可编辑 · ${res.tableName} (PK: ${res.pkCol})` : "只读查询结果";
-  modeTag.title = isEditable ? "双击单元格或按 Enter/F2 可直接编辑，修改后点击「保存」提交" : "仅包含主键的单表 SELECT 结果支持直接编辑";
+  modeTag.textContent = isEditable
+    ? `单表可编辑 · ${res.tableName} (PK: ${res.pkCol})`
+    : wasEditable
+      ? `结果来自 ${res.tableName} · 未连接`
+      : "只读查询结果";
+  modeTag.title = isEditable
+    ? "双击单元格或按 Enter/F2 可直接编辑，修改后点击「保存」提交"
+    : wasEditable
+      ? "连接该标签绑定的数据库后即可编辑"
+      : "仅包含主键的单表 SELECT 结果支持直接编辑";
   modeTag.className = `mode-tag${isEditable ? "" : " ro"}`;
   addRowBtn.classList.toggle("hidden", !isEditable);
   delRowsBtn.classList.toggle("hidden", !isEditable);
@@ -2758,12 +4414,19 @@ function renderGrid() {
     return;
   }
 
+  const colInfoMap = new Map<string, ResolvedGridColInfo>();
   let thead = `<thead><tr>${isEditable ? '<th class="ck-col"><input class="row-ck" id="ckAllRows" type="checkbox" /></th>' : ""}<th style="width:38px;text-align:right">#</th>`;
   for (const col of res.columns) {
-    const t = res.columnTypes[col] || "";
+    const info = resolveGridColumnInfo(tab, res, col);
+    colInfoMap.set(col, info);
+    const t = res.columnTypes[col] || info.type || "";
     const isNum = /int|decimal|numeric|float|double|real|number/i.test(t);
     const sortIcon = tab?.sortCol === col ? (tab.sortDir === "DESC" ? " ↓" : " ↑") : "";
-    thead += `<th class="${isNum ? "num" : ""}" data-sort-col="${esc(col)}">${esc(col)}${sortIcon ? `<span class="sort-ic">${sortIcon}</span>` : ""}</th>`;
+    const tipParts = [col + (info.type ? ` (${info.type})` : "")];
+    if (info.comment) tipParts.push(info.comment);
+    const titleAttr = ` title="${esc(tipParts.join(" — "))}"`;
+    const cls = [isNum ? "num" : "", info.comment ? "has-comment" : ""].filter(Boolean).join(" ");
+    thead += `<th class="${cls}" data-sort-col="${esc(col)}"${titleAttr}><span class="col-label">${esc(col)}</span>${sortIcon ? `<span class="sort-ic">${sortIcon}</span>` : ""}</th>`;
   }
   thead += "</tr></thead>";
 
@@ -2812,17 +4475,24 @@ function renderGrid() {
   }
   $$(".row-item-ck", gridScroll).forEach((c) => c.addEventListener("change", updateDelBtn));
 
-  // Column sort for single-table mode
+  // Column header hover tooltip + sort for single-table mode
   $$<HTMLElement>("th[data-sort-col]", gridScroll).forEach((th) => {
+    const col = th.dataset.sortCol!;
+    const info = colInfoMap.get(col);
+    if (info) {
+      th.addEventListener("mouseenter", () => showGridColTooltip(th, info));
+      th.addEventListener("mouseleave", () => hideGridColTooltip());
+      th.addEventListener("mousedown", () => hideGridColTooltip());
+    }
     th.addEventListener("click", () => {
       if (!tab || !isTableBrowse) return;
-      const col = th.dataset.sortCol!;
+      hideGridColTooltip();
       if (tab.sortCol === col) tab.sortDir = tab.sortDir === "ASC" ? "DESC" : "ASC";
       else { tab.sortCol = col; tab.sortDir = "ASC"; }
       tab.sql = buildTableQuerySql(tab);
       sqlInput.value = tab.sql;
       syncEditorVisual();
-      executeSqlWithGuards(tab.sql, { tableName: tab.tableName, isTableMode: true });
+      executeSqlWithGuards(tab.sql, { tab, tableName: tab.tableName, isTableMode: true });
     });
   });
 
@@ -2848,7 +4518,15 @@ function renderGrid() {
     });
     td.addEventListener("dblclick", (e) => {
       if ((e.target as HTMLElement).closest(".inline-edit-wrap")) return;
-      if (!isEditable) { showToast("该查询结果不可直接编辑（需为包含主键的单表 SELECT）", "warn"); return; }
+      if (!isEditable) {
+        showToast(
+          wasEditable
+            ? `「${esc(tabConn(tab)?.name || "该数据库")}」尚未连接，请先点击编辑器上方的「连接」再编辑`
+            : "该查询结果不可直接编辑（需为包含主键的单表 SELECT）",
+          "warn",
+        );
+        return;
+      }
       startInlineCellEdit(td);
     });
     td.addEventListener("contextmenu", (e) => {
@@ -2887,7 +4565,7 @@ function renderGrid() {
       tab.sql = buildTableQuerySql(tab);
       sqlInput.value = tab.sql;
       syncEditorVisual();
-      executeSqlWithGuards(tab.sql, { tableName: tab.tableName, isTableMode: true });
+      executeSqlWithGuards(tab.sql, { tab, tableName: tab.tableName, isTableMode: true });
     });
     $("#pgNextBtn")?.addEventListener("click", () => {
       if (!tab || !hasNext) return;
@@ -2895,7 +4573,7 @@ function renderGrid() {
       tab.sql = buildTableQuerySql(tab);
       sqlInput.value = tab.sql;
       syncEditorVisual();
-      executeSqlWithGuards(tab.sql, { tableName: tab.tableName, isTableMode: true });
+      executeSqlWithGuards(tab.sql, { tab, tableName: tab.tableName, isTableMode: true });
     });
   } else {
     $("#pagerBar").innerHTML = "";
@@ -3039,7 +4717,7 @@ function renderMessages() {
         return `
       <div class="msg-card ${m.level}">
         <span class="m-ic">${m.level === "ok" ? IC_OK : m.level === "warn" ? IC_WARN : IC_ERR}</span>
-        <span class="m-body"><strong>${esc(m.title)}</strong> · ${esc(m.detail)}${m.sql ? `<span class="m-sql">${esc(m.sql)}</span>` : ""}</span>
+        <span class="m-body">${m.conn ? `<span class="m-conn" title="消息所属数据库">${esc(m.conn)}</span>` : ""}<strong>${esc(m.title)}</strong> · ${esc(m.detail)}${m.sql ? `<span class="m-sql">${esc(m.sql)}</span>` : ""}</span>
         ${canReconnect ? `<button class="hist-act" data-msg-reconnect="1" type="button" title="重新连接当前数据源">重新连接</button>` : ""}
         ${m.level === "err" && m.sql && !canReconnect && hasMcode() && window.mcode.host.has("ai.complete") ? `<button class="hist-act" data-ai-fix="${idx}" type="button" title="调用宿主模型修正此 SQL">AI 修正</button>` : ""}
         <span class="m-time">${esc(m.time)}</span>
@@ -3112,24 +4790,36 @@ async function runAiFixSql(badSql: string, errMsg: string, btn?: HTMLButtonEleme
   }
 }
 
+function aiTitleFor(connId: string, dbName: string): string {
+  const conn = state.connections.find((c) => c.id === connId);
+  return `AI · ${conn?.name || connId}${dbName ? "/" + dbName : ""}`.slice(0, 32);
+}
+
+/** One read-only results tab per database for queries the chat AI ran; never mixes two databases. */
+function aiTabFor(connId: string, dbName: string): QueryTab {
+  const id = `ai:${connId}:${dbName}`;
+  let tab = state.tabs.find((t) => t.id === id);
+  if (!tab) {
+    tab = normalizeTab({ id, title: aiTitleFor(connId, dbName), mode: "query" });
+    tab.connId = connId;
+    tab.db = dbName;
+    state.tabs.push(tab);
+  }
+  return tab;
+}
+
 function handleAiQueryResult(payload: any) {
   if (!payload || !payload.sql) return;
-  const tabTitle = `AI · ${payload.db || payload.connName || "查询"}`.slice(0, 24);
-  let tab = state.tabs.find((t) => t.id === "ai_live_tab");
-  if (!tab) {
-    tab = {
-      id: "ai_live_tab",
-      title: tabTitle,
-      sql: String(payload.sql),
-      mode: "query",
-      tableName: null,
-      dirty: false,
-    };
-    state.tabs.push(tab);
-  } else {
-    tab.title = tabTitle;
-    tab.sql = String(payload.sql);
+  const connId = String(payload.connId || "");
+  const dbName = String(payload.db || "");
+  if (connId) {
+    // The worker just ran a query there, so that session is live.
+    state.connStates[connId] = "on";
+    rememberSession(connId, { currentDb: dbName || undefined });
   }
+  const tab = aiTabFor(connId, dbName);
+  tab.title = aiTitleFor(connId, dbName);
+  tab.sql = String(payload.sql);
   tab.pendingEdits = undefined;
   tab.result = {
     executedSql: String(payload.sql),
@@ -3143,20 +4833,29 @@ function handleAiQueryResult(payload: any) {
     tableName: null,
     pkCol: null,
   };
+  saveSessionSnapshot();
+  const label = `${payload.connName || connId} / ${dbName}`;
+  pushMessage("ok", `AI 查询 · ${tab.result.rowCount} 行 · ${tab.result.durationMs} ms`, label, tab.result.executedSql, label);
+  pushHistory("ok", tab.result.executedSql, `AI · ${tab.result.rowCount} 行 · ${tab.result.durationMs} ms`, {
+    connId,
+    db: dbName,
+    connName: String(payload.connName || connId),
+  });
+  renderTabs();
+  // Do not yank the user out of a cell edit, a run or typing in another tab: park the result in its tab.
+  const cur = getActiveTab();
+  const busyElsewhere = Boolean(
+    state.activeInlineEditor || cur?.running || document.activeElement === sqlInput || (cur && getPendingEditStats(cur).cells > 0),
+  );
+  if (busyElsewhere) {
+    showToast(`AI 查询结果已同步到标签「${esc(tab.title)}」（${tab.result.rowCount} 行）`);
+    return;
+  }
   state.activeTabId = tab.id;
   state.activeCell = null;
-  saveSessionSnapshot();
-  renderTabs();
   syncActiveTabToUI();
   switchRpanel("result");
   renderGrid();
-  pushMessage(
-    "ok",
-    `AI 查询 · ${tab.result.rowCount} 行 · ${tab.result.durationMs} ms`,
-    `${payload.connName || payload.connId || ""} / ${payload.db || ""}`,
-    tab.result.executedSql
-  );
-  pushHistory("ok", tab.result.executedSql, `AI · ${tab.result.rowCount} 行 · ${tab.result.durationMs} ms`);
   showToast(`AI 查询结果已同步（${tab.result.rowCount} 行）`);
 }
 
@@ -3164,12 +4863,17 @@ function handleAiProposeWrite(payload: any) {
   if (!payload || !payload.sql) return;
   const clean = String(payload.sql).trim();
   const connId = String(payload.connId || "");
-  const conn = state.connections.find((c) => c.id === connId) || getActiveConn();
-  if (conn && conn.id !== state.activeConnId) {
-    state.activeConnId = conn.id;
-    state.connStates[conn.id] = "on";
-    if (payload.db) state.currentDb = String(payload.db);
-    renderConnections();
+  const dbName = String(payload.db || "");
+  const conn = state.connections.find((c) => c.id === connId);
+  // The proposal gets a tab on the proposed database. Confirming it later therefore runs there — not
+  // on whatever connection happens to be selected when the user confirms.
+  const tab = conn ? aiTabFor(connId, dbName) : undefined;
+  if (tab) {
+    tab.title = aiTitleFor(connId, dbName);
+    tab.sql = clean;
+    tab.result = null;
+    state.activeTabId = tab.id;
+    syncActiveTabToUI();
   }
   const verb = detectDangerVerb(clean) || clean.match(/^([A-Za-z]+)/)?.[1]?.toUpperCase() || "EXECUTE";
   const reasonHtml = payload.reason
@@ -3184,19 +4888,17 @@ function handleAiProposeWrite(payload: any) {
     sql: clean,
     verb,
     ai: true,
+    tabId: tab?.id,
   };
   const opLabel = payload.operation ? `（${esc(String(payload.operation))}）` : "";
   $("#confirmSqlBox").innerHTML = highlightSql(clean);
-  $("#confirmNoteText").innerHTML = `${reasonHtml}${estHtml}此操作${opLabel}由主对话 AI 提议，<strong>尚未执行</strong>；手动输入动词解锁后将直接提交事务。`;
-  $("#confirmVerbLabel").textContent = verb;
-  $<HTMLInputElement>("#confirmInput").value = "";
-  $<HTMLInputElement>("#confirmInput").placeholder = verb;
-  $<HTMLButtonElement>("#confirmOkBtn").disabled = true;
+  $("#confirmNoteText").innerHTML = `${reasonHtml}${estHtml}此操作${opLabel}由主对话 AI 提议，<strong>尚未执行</strong>；点击「执行 ${esc(verb)}」确认后将直接提交事务。`;
+  $<HTMLButtonElement>("#confirmOkBtn").disabled = false;
   $("#confirmOkBtn").textContent = `执行 ${verb}`;
-  $("#confirmTargetLabel").textContent = `${conn?.name || payload.connName || connId} / ${payload.db || state.currentDb || ""}`;
+  $("#confirmTargetLabel").textContent = `${conn?.name || payload.connName || connId} / ${dbName || ""}`;
   $("#confirmEnvTag").classList.toggle("hidden", conn?.env !== "prod");
   $("#confirmModal").classList.add("open");
-  setTimeout(() => $("#confirmInput").focus(), 60);
+  setTimeout(() => $("#confirmCancelBtn").focus(), 60);
 }
 
 /**
@@ -3222,6 +4924,10 @@ function clearParkedAiProposal() {
 /** Close any modal by id-less element; the dangerous-SQL dialog also settles its pending state. */
 function closeModal(el: HTMLElement) {
   el.classList.remove("open");
+  if (el.id === "tempPwdModal") {
+    state.pendingPwdConn = null;
+    state.pendingPwdBind = false;
+  }
   if (el.id !== "confirmModal" || !state.pendingConfirm) return;
   clearParkedAiProposal();
   state.pendingConfirm = null;
@@ -3262,11 +4968,23 @@ function renderHistory() {
     b.addEventListener("click", () => {
       const h = state.history.find((x) => x.id === b.dataset.hfill);
       if (!h) return;
-      const tab = getActiveTab();
-      if (tab) { tab.sql = h.sql; tab.dirty = true; }
-      sqlInput.value = h.sql;
-      syncEditorVisual();
-      showToast("已回填历史 SQL 到编辑器");
+      // Refill into a tab that runs on the database the statement was executed on. The active tab is
+      // reused only when it targets that same connection; otherwise the SQL gets a tab of its own.
+      const targetConn = h.connId && state.connections.some((c) => c.id === h.connId) ? h.connId : "";
+      let tab = getActiveTab();
+      const sameTarget = Boolean(tab) && (!targetConn || tab!.connId === targetConn);
+      if (tab && sameTarget) {
+        setTabSql(tab, h.sql);
+        syncActiveTabToUI();
+      } else {
+        tab = createNewTab(nextQueryTitle(), h.sql, "query", null, undefined, { connId: targetConn, db: h.db || "" });
+      }
+      saveTabsDraftDebounced();
+      showToast(
+        targetConn
+          ? `已回填到绑定 <b>${esc(h.connName)} / ${esc(h.db)}</b> 的标签`
+          : "已回填历史 SQL 到编辑器",
+      );
     });
   });
   $$("[data-hstar]", el).forEach((b) => {
@@ -3281,6 +4999,15 @@ function renderHistory() {
 function renderPinnedSnippets() {
   $("#navSnipCount").textContent = String(state.snippets.length);
   renderSideSnippets();
+}
+
+/** A snippet scoped to one connection opens on that connection; a global one on the active tab's database. */
+function snippetBinding(s: SnippetItem): { connId: string; db: string } | undefined {
+  if (s.scope && s.scope !== "global" && state.connections.some((c) => c.id === s.scope)) {
+    return { connId: s.scope, db: "" };
+  }
+  const tab = getActiveTab();
+  return tab ? { connId: tab.connId, db: tab.db } : undefined;
 }
 
 function renderSideSnippets() {
@@ -3327,7 +5054,7 @@ function renderSideSnippets() {
     b.addEventListener("click", () => {
       const s = state.snippets.find((x) => x.id === b.dataset.useSnip);
       if (!s) return;
-      createNewTab(s.title, s.sql, "query", null, s.id);
+      createNewTab(s.title, s.sql, "query", null, s.id, snippetBinding(s));
       showToast(`已打开片段：<b>${esc(s.title)}</b>`);
     });
   });
@@ -3496,7 +5223,9 @@ async function persistConnFromModal(shouldConnect: boolean) {
   $("#connModal").classList.remove("open");
   renderConnections();
   if (shouldConnect) {
-    await connectTo(config, rawPwd !== "" ? rawPwd : state.tempPasswords[config.id]);
+    // 「保存并连接」 is an explicit click: connect, then point the workbench at the new data source.
+    const healthy = await connectTo(config, rawPwd !== "" ? rawPwd : state.tempPasswords[config.id]);
+    if (healthy) await bindConnectionToWorkbench(config);
   } else {
     showToast(`已保存数据源「${esc(config.name)}」`);
   }
@@ -3582,6 +5311,9 @@ function autoLayout() {
 
 /* ── Event Binding ── */
 function bindEvents() {
+  // Hide column tooltip when scrolling the results grid
+  $("#gridScroll").addEventListener("scroll", () => hideGridColTooltip(), { passive: true });
+
   // Editor sync & keys
   sqlInput.addEventListener("scroll", () => {
     editorHighlight.scrollTop = sqlInput.scrollTop;
@@ -3589,10 +5321,10 @@ function bindEvents() {
     editorGutter.scrollTop = sqlInput.scrollTop;
   });
   sqlInput.addEventListener("input", () => {
-    const tab = getActiveTab();
-    if (tab) { tab.sql = sqlInput.value; tab.dirty = true; saveTabsDraftDebounced(); }
+    setTabSql(getActiveTab(), sqlInput.value);
+    saveTabsDraftDebounced();
     syncEditorVisual();
-    computeAutocomplete(false);
+    if (!suppressAcOnce) computeAutocomplete(false);
   });
   sqlInput.addEventListener("keydown", (e) => {
     if (acPopup.classList.contains("open")) {
@@ -3616,6 +5348,9 @@ function bindEvents() {
         sqlInput.value = v.slice(0, ls) + "-- " + v.slice(ls);
         sqlInput.selectionStart = sqlInput.selectionEnd = s + 3;
       }
+      // Programmatic edits fire no `input` event; keep the tab's text (and its persisted copy) in step.
+      setTabSql(getActiveTab(), sqlInput.value);
+      saveTabsDraftDebounced();
       syncEditorVisual();
       return;
     }
@@ -3623,45 +5358,79 @@ function bindEvents() {
   });
 
   // Toolbar buttons
+  // Toolbar buttons
   $("#runBtn").addEventListener("click", async () => {
-    if (state.runningQueryId) {
-      await workerReq("db.cancel", { queryId: state.runningQueryId }).catch(() => {});
+    const running = getActiveTab()?.running;
+    if (running) {
+      // Stop acts on the active tab's own query, whatever else is running on other connections.
+      await workerReq("db.cancel", { queryId: running.queryId }).catch(() => {});
       showToast("正在取消查询…", "warn");
       return;
     }
     const stmt = getStatementAtCursor(sqlInput);
     const tab = getActiveTab();
     await executeSqlWithGuards(stmt, {
+      tab,
       tableName: tab?.mode === "table" ? tab.tableName : null,
       isTableMode: tab?.mode === "table" && /^SELECT\s+\*\s+FROM\s+/i.test(stmt),
     });
   });
   $("#runAllBtn").addEventListener("click", async () => {
+    const tab = getActiveTab();
+    if (!tab) return;
     const stmts = splitStatements(sqlInput.value);
+    // Stop at the first statement that fails or needs confirmation: running the rest anyway would
+    // execute later statements in a state the user never got to see.
     for (const s of stmts) {
-      await executeSqlWithGuards(s.text);
+      if (!(await executeSqlWithGuards(s.text, { tab }))) break;
     }
   });
   $("#explainBtn").addEventListener("click", async () => {
     const stmt = getStatementAtCursor(sqlInput);
     if (!stmt) return;
-    const prefix = getActiveConn()?.type === "sqlite" ? "EXPLAIN QUERY PLAN " : "EXPLAIN ";
-    await executeSqlWithGuards(prefix + stmt);
+    const type = tabConn(getActiveTab())?.type || getActiveConn()?.type;
+    const prefix = type === "sqlite" ? "EXPLAIN QUERY PLAN " : "EXPLAIN ";
+    await executeSqlWithGuards(prefix + stmt, { tab: getActiveTab() });
   });
   $("#formatBtn").addEventListener("click", () => {
-    sqlInput.value = simpleFormatSql(sqlInput.value);
-    const tab = getActiveTab();
-    if (tab) { tab.sql = sqlInput.value; tab.dirty = true; saveTabsDraftDebounced(); }
-    syncEditorVisual();
-    showToast("SQL 已格式化");
+    const prev = sqlInput.value;
+    const prevStart = sqlInput.selectionStart;
+    const prevEnd = sqlInput.selectionEnd;
+    const formatted = simpleFormatSql(prev);
+    if (formatted === prev) {
+      showToast("SQL 格式已规范");
+      return;
+    }
+    replaceEditorValueUndoable(formatted, { suppressAc: true });
+    showToast("SQL 已格式化（Ctrl+Z 可撤回）", "ok", {
+      label: "撤回",
+      durationMs: 4500,
+      onClick: () => {
+        if (sqlInput.value === formatted) {
+          replaceEditorValueUndoable(prev, { suppressAc: true, selStart: prevStart, selEnd: prevEnd });
+          showToast("已撤回格式化");
+        }
+      },
+    });
   });
   $("#saveSnipBtn").addEventListener("click", () => openSaveSnippetModal(sqlInput.value));
   $("#triggerAcBtn").addEventListener("click", () => { sqlInput.focus(); computeAutocomplete(true); });
   $("#clearEditorBtn").addEventListener("click", () => {
-    sqlInput.value = "";
-    const tab = getActiveTab();
-    if (tab) { tab.sql = ""; tab.dirty = true; saveTabsDraftDebounced(); }
-    syncEditorVisual();
+    const prev = sqlInput.value;
+    if (!prev) return;
+    const prevStart = sqlInput.selectionStart;
+    const prevEnd = sqlInput.selectionEnd;
+    replaceEditorValueUndoable("", { suppressAc: true });
+    showToast("已清空编辑器（Ctrl+Z 可撤回）", "ok", {
+      label: "撤回",
+      durationMs: 4000,
+      onClick: () => {
+        if (sqlInput.value === "") {
+          replaceEditorValueUndoable(prev, { suppressAc: true, selStart: prevStart, selEnd: prevEnd });
+          showToast("已恢复编辑器内容");
+        }
+      },
+    });
   });
 
   // Header & layout buttons
@@ -3671,8 +5440,18 @@ function bindEvents() {
     btn.addEventListener("click", () => openConnModal(undefined, (btn.dataset.quickType as DbType) || "mysql"));
   });
   $("#reconnectLastBtn").addEventListener("click", () => {
-    if (state.connections[0]) initiateConnect(state.connections[0]);
+    const recent = [...state.connections].sort((a, b) => (b.lastUsedAt || 0) - (a.lastUsedAt || 0))[0];
+    if (recent) void activateConnection(recent);
   });
+  // Tab ↔ database binding picker + connect prompt
+  $("#tabBindingBtn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    const pop = $("#bindingPop");
+    pop.classList.toggle("open");
+    renderBindingPop();
+  });
+  $("#connPromptBtn").addEventListener("click", () => { void connectFromPrompt(); });
+  $("#connPromptPickBtn").addEventListener("click", () => openBindingPicker());
 
   // Sidebar tabs (数据源与表 / SQL 片段)
   $$(".sb-tab").forEach((tabBtn) => {
@@ -3733,7 +5512,7 @@ function bindEvents() {
       else if (act === "struct") inspectTable(name, true);
       else if (act === "select") {
         const sql = `SELECT * FROM ${qIdent(conn.type, name)} LIMIT ${state.settings.defaultPageSize};`;
-        createNewTab(`查询 ${name}`, sql, "query", null);
+        createNewTab(`查询 ${name}`, sql, "query", null, undefined, { connId: conn.id, db: state.currentDb });
       } else if (act === "insert-name") {
         insertAtCursor(name);
         showToast(`已插入 <b>${esc(name)}</b>`);
@@ -3746,9 +5525,11 @@ function bindEvents() {
     const id = state.activeConnId;
     await workerReq("db.disconnect", { connId: id }).catch(() => {});
     state.connStates[id] = "off";
+    delete state.unlockedUntil[id];
+    // Tabs bound to this connection are kept (with their SQL and results); they just stop being live.
     setDisconnectedUI();
     renderConnections();
-    showToast(`已断开 ${esc(name)}`);
+    showToast(`已断开 ${esc(name)}，相关标签已保留`);
   });
   $("#toggleLeftBtn").addEventListener("click", () => {
     const c = $("#appShell").classList.toggle("left-collapsed");
@@ -3790,15 +5571,16 @@ function bindEvents() {
   $("#readonlyToggleBtn").addEventListener("click", async () => {
     const conn = getActiveConn();
     if (!conn || !conn.readonly) return;
-    if (Date.now() < state.unlockedUntil) {
-      state.unlockedUntil = 0;
+    if (Date.now() < unlockedUntilFor(conn.id)) {
+      delete state.unlockedUntil[conn.id];
       if (state.unlockTimer) { window.clearInterval(state.unlockTimer); state.unlockTimer = null; }
       if (conn.type === "sqlite") await connectTo(conn, state.tempPasswords[conn.id], true, false);
       updateReadonlyBadge();
       saveSessionSnapshot();
       showToast("已恢复只读保护");
     } else {
-      state.unlockedUntil = Date.now() + 5 * 60 * 1000;
+      // Unlock is per connection: it must not carry over when the user switches to another database.
+      state.unlockedUntil[conn.id] = Date.now() + 5 * 60 * 1000;
       if (conn.type === "sqlite") await connectTo(conn, state.tempPasswords[conn.id], true, true);
       updateReadonlyBadge();
       startUnlockCountdown();
@@ -3846,7 +5628,7 @@ function bindEvents() {
     tab.sql = buildTableQuerySql(tab);
     sqlInput.value = tab.sql;
     syncEditorVisual();
-    executeSqlWithGuards(tab.sql, { tableName: tab.tableName, isTableMode: true });
+    executeSqlWithGuards(tab.sql, { tab, tableName: tab.tableName, isTableMode: true });
   };
   $("#applyFilterBtn").addEventListener("click", applyFilter);
   $("#filterVal").addEventListener("keydown", (e) => { if (e.key === "Enter") applyFilter(); });
@@ -3859,7 +5641,7 @@ function bindEvents() {
     tab.sql = buildTableQuerySql(tab);
     sqlInput.value = tab.sql;
     syncEditorVisual();
-    executeSqlWithGuards(tab.sql, { tableName: tab.tableName, isTableMode: true });
+    executeSqlWithGuards(tab.sql, { tab, tableName: tab.tableName, isTableMode: true });
   });
 
   $("#saveEditsBtn").addEventListener("click", () => { void saveInlineEdits(); });
@@ -3872,9 +5654,12 @@ function bindEvents() {
     if (!conn || !res?.tableName || !res.pkCol) return;
     const pks = $$<HTMLInputElement>(".row-item-ck:checked", $("#gridScroll")).map((c) => c.dataset.pk!);
     if (pks.length === 0) return;
-    const sql = `DELETE FROM ${qIdent(conn.type, res.tableName)} WHERE ${qIdent(conn.type, res.pkCol)} IN (${pks.map((p) => (/^-?\d+(\.\d+)?$/.test(p) ? p : sqlLiteral(p))).join(", ")});`;
+    const sql = `DELETE FROM ${qIdent(conn.type, res.tableName)} WHERE ${qIdent(conn.type, res.pkCol)} IN (${pks.map((p) => (/^-?\d+(\.\d+)?$/.test(p) ? p : sqlLiteral(p, conn.type))).join(", ")});`;
     executeSqlWithGuards(sql, {
-      onAfter: async () => { await executeSqlWithGuards(res.executedSql || tab!.sql, { tableName: res.tableName, isTableMode: tab!.mode === "table", skipConfirm: true }); },
+      tab,
+      onAfter: async () => {
+        await executeSqlWithGuards(res.executedSql || tab!.sql, { tab, tableName: res.tableName, isTableMode: tab!.mode === "table", skipConfirm: true });
+      },
     });
   });
 
@@ -3951,10 +5736,13 @@ function bindEvents() {
         }
       } else if (act === "dup-row") openRowModal("insert", c.rowObj);
       else if (act === "del-row" && res.tableName && res.pkCol) {
-        const sql = `DELETE FROM ${qIdent(conn.type, res.tableName)} WHERE ${qIdent(conn.type, res.pkCol)} = ${sqlLiteral(c.rowObj[res.pkCol])};`;
+        const sql = `DELETE FROM ${qIdent(conn.type, res.tableName)} WHERE ${qIdent(conn.type, res.pkCol)} = ${sqlLiteral(c.rowObj[res.pkCol], conn.type)};`;
         const curTab = getActiveTab();
         executeSqlWithGuards(sql, {
-          onAfter: async () => { await executeSqlWithGuards(res.executedSql || curTab!.sql, { tableName: res.tableName, isTableMode: curTab?.mode === "table", skipConfirm: true }); },
+          tab: curTab,
+          onAfter: async () => {
+            await executeSqlWithGuards(res.executedSql || curTab!.sql, { tab: curTab, tableName: res.tableName, isTableMode: curTab?.mode === "table", skipConfirm: true });
+          },
         });
       }
     });
@@ -4005,7 +5793,7 @@ function bindEvents() {
   $("#sdOpenTabBtn").addEventListener("click", () => {
     const cur = state.snippets.find((s) => s.id === state.selectedSnipId);
     if (!cur) return;
-    createNewTab(cur.title, cur.sql, "query", null, cur.id);
+    createNewTab(cur.title, cur.sql, "query", null, cur.id, snippetBinding(cur));
     $("#snippetLibModal").classList.remove("open");
   });
   $("#sdInsertBtn").addEventListener("click", () => {
@@ -4017,9 +5805,9 @@ function bindEvents() {
   $("#sdRunBtn").addEventListener("click", () => {
     const cur = state.snippets.find((s) => s.id === state.selectedSnipId);
     if (!cur) return;
-    createNewTab(cur.title, cur.sql, "query", null, cur.id);
+    const runTab = createNewTab(cur.title, cur.sql, "query", null, cur.id, snippetBinding(cur));
     $("#snippetLibModal").classList.remove("open");
-    executeSqlWithGuards(cur.sql);
+    executeSqlWithGuards(cur.sql, { tab: runTab });
   });
   $("#sdEditBtn").addEventListener("click", () => {
     const cur = state.snippets.find((s) => s.id === state.selectedSnipId);
@@ -4133,9 +5921,12 @@ function bindEvents() {
     const conn = state.pendingPwdConn;
     if (!conn) return;
     const pwd = $<HTMLInputElement>("#tempPwdInput").value;
+    const bind = state.pendingPwdBind;
     $("#tempPwdModal").classList.remove("open");
     state.pendingPwdConn = null;
-    await connectTo(conn, pwd);
+    state.pendingPwdBind = false;
+    const healthy = await connectTo(conn, pwd);
+    if (healthy && bind) await bindConnectionToWorkbench(conn);
   });
   $("#tempPwdInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#tempPwdOkBtn").click(); });
 
@@ -4146,20 +5937,17 @@ function bindEvents() {
     const tab = getActiveTab();
     $("#rowModal").classList.remove("open");
     await executeSqlWithGuards(sql, {
+      tab,
       skipConfirm: state.rowModalMode === "insert" || !state.settings.confirmDangerousSql,
       onAfter: async () => {
         if (tab?.result?.tableName) {
-          await executeSqlWithGuards(tab.result.executedSql || tab.sql, { tableName: tab.result.tableName, isTableMode: tab.mode === "table", skipConfirm: true });
+          await executeSqlWithGuards(tab.result.executedSql || tab.sql, { tab, tableName: tab.result.tableName, isTableMode: tab.mode === "table", skipConfirm: true });
         }
       },
     });
   });
 
   // Dangerous SQL confirmation modal
-  $("#confirmInput").addEventListener("input", (e) => {
-    const verb = state.pendingConfirm?.verb || "DELETE";
-    $<HTMLButtonElement>("#confirmOkBtn").disabled = (e.target as HTMLInputElement).value.trim().toUpperCase() !== verb;
-  });
   $("#confirmOkBtn").addEventListener("click", async () => {
     const p = state.pendingConfirm;
     if (!p) return;
@@ -4167,7 +5955,17 @@ function bindEvents() {
     state.pendingConfirm = null;
     $("#confirmModal").classList.remove("open");
     if (p.onConfirm) await p.onConfirm();
-    else await executeSqlWithGuards(p.sql, { skipConfirm: true, onAfter: p.onAfter });
+    else {
+      const tab = getTab(p.tabId);
+      if (!tab) return;
+      // The user has just confirmed this statement for this database. If that database is no
+      // longer connected (e.g. an AI proposal that reopened the panel), connecting is part of that consent.
+      if (!tabIsLive(tab)) {
+        const conn = tabConn(tab);
+        if (!conn || !(await initiateConnect(conn))) return;
+      }
+      await executeSqlWithGuards(p.sql, { tab, skipConfirm: true, onAfter: p.onAfter });
+    }
   });
 
   // Modal close handlers
@@ -4179,6 +5977,7 @@ function bindEvents() {
       if (acPopup.classList.contains("open")) { closeAutocomplete(); return; }
       $("#quickSwitcherPop").classList.remove("open");
       $("#tableCtxMenu").classList.remove("open");
+      $("#bindingPop").classList.remove("open");
       $$(".modal-mask.open").forEach((m) => closeModal(m));
       return;
     }
@@ -4217,6 +6016,7 @@ function bindEvents() {
     if (!t.closest(".context-trigger-wrap") && !t.closest("#narrowConnBtn") && !t.closest("#narrowTableBtn")) {
       $("#quickSwitcherPop").classList.remove("open");
     }
+    if (!t.closest(".tab-binding, .binding-pop")) $("#bindingPop").classList.remove("open");
     if (!t.closest("#tableCtxMenu")) $("#tableCtxMenu").classList.remove("open");
     if (!t.closest("#gridCtxMenu")) $("#gridCtxMenu").classList.remove("open");
     if (!t.closest("#exportMenu") && !t.closest("#exportBtn")) $("#exportMenu").classList.remove("open");
@@ -4258,7 +6058,7 @@ async function init() {
         if (msg.event === "ai.queryResult") handleAiQueryResult(msg.payload);
         else if (msg.event === "ai.proposeWrite") handleAiProposeWrite(msg.payload);
         else if (msg.event === "db.sessionChanged") {
-          void applyActiveSessionsPayload(msg.payload, true);
+          void applyActiveSessionsPayload(msg.payload);
         }
       });
       window.mcode.storage.watch(({ key, value, deleted }: { key: string; value?: unknown; deleted?: boolean }) => {
@@ -4306,10 +6106,16 @@ async function init() {
 
   const savedTabs = await storageGet<{ activeTabId?: string; tabs?: QueryTab[] } | null>(KEY_TABS, null);
   if (savedTabs?.tabs && savedTabs.tabs.length > 0) {
-    state.tabs = savedTabs.tabs.map((t) => ({ ...t, result: null }));
+    state.tabs = savedTabs.tabs.map((t) => normalizeTab({ ...t, result: null }));
     state.activeTabId = savedTabs.activeTabId || state.tabs[0].id;
   }
   ensureDefaultTab();
+  // Keep "查询 N" numbering monotonic across restarts.
+  for (const t of state.tabs) {
+    const n = /^查询 (\d+)$/.exec(t.title || "");
+    if (n) state.tabSeq = Math.max(state.tabSeq, Number(n[1]));
+  }
+  state.tabSeq = Math.max(state.tabSeq, state.tabs.length);
 
   bindEvents();
   renderConnections();
@@ -4325,12 +6131,22 @@ async function init() {
   window.addEventListener("pagehide", saveSessionSnapshot);
   window.addEventListener("beforeunload", saveSessionSnapshot);
 
-  // Sync saved connections to worker and restore any already-live DB sessions (Fix Bug 3!)
+  // Sync saved connections to the worker, then work out what kind of boot this is. When the panel
+  // moves between the sidebar and a main tab the host destroys and recreates the webview: that is
+  // the same visit, and it continues with its live sessions. Anything else is the panel being
+  // opened, and it opens disconnected — no database is connected until the user clicks one.
   await syncConnectionsToWorker();
+  const isRemount = consumeFrameAliveMarker(state.preferredPlacement);
+  if (!isRemount) {
+    await workerReq("db.releaseUiSessions", {}).catch(() => {});
+    clearSessionSnapshot();
+  }
   await syncActiveSessionsFromWorker();
+  startFrameAliveMarker(state.preferredPlacement);
+  startHeartbeat();
   // Then bring back what only lived in the previous webview's heap: result grids, grid state,
   // pending edits, messages. Must run after the sessions sync so `state.tables` is populated.
-  restoreSessionSnapshot();
+  await restoreSessionSnapshot();
   await takePendingAiProposal();
 }
 

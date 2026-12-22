@@ -1,7 +1,7 @@
 {
   "$schema": "../schemas/mcode-plugin.v1.schema.json",
   "id": "dbconsole",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "displayName": {
     "zh": "数据库工作台",
     "en": "DB Console"
@@ -92,7 +92,7 @@
       },
       "description": {
         "zh": "执行 UPDATE / DELETE / DROP / TRUNCATE / ALTER 前弹出确认并预估影响行数",
-        "en": "Requires confirmation and verb unlock before UPDATE/DELETE/DDL statements"
+        "en": "Requires confirmation before UPDATE/DELETE/DDL statements"
       },
       "type": "boolean",
       "default": true

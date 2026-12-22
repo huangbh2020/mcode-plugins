@@ -72,6 +72,7 @@
             <div class="tree-placeholder">
               <svg class="ph-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.8"/><path d="M4.5 5.5v13c0 1.55 3.36 2.8 7.5 2.8s7.5-1.25 7.5-2.8v-13"/></svg>
               <div>连接上方数据源后<br />自动加载库、表与字段</div>
+              <div class="ph-hint">点击数据源即连接，并绑定到当前查询标签</div>
             </div>
           </section>
         </div>
@@ -177,9 +178,25 @@
           <!-- 查询标签页 -->
           <div class="qtabs-strip" id="qtabsStrip"></div>
 
+          <!-- 当前标签的数据库未连接：不自动连接，请用户点击 -->
+          <div class="conn-prompt hidden" id="connPrompt" role="status">
+            <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 22 20H2z"/><path d="M12 10v4M12 17.2v.3"/></svg>
+            <span class="cp-text" id="connPromptText">尚未连接</span>
+            <span style="flex: 1"></span>
+            <button class="btn-secondary-sm" id="connPromptPickBtn" type="button" title="为当前标签选择其他数据库">选择其他数据库</button>
+            <button class="btn-primary-sm" id="connPromptBtn" type="button">连接</button>
+          </div>
+
           <!-- SQL 编辑器 -->
           <div class="editor-card" id="editorCard">
             <div class="editor-toolbar">
+              <!-- 每个查询标签绑定一个数据库；在这里查看 / 修改绑定 -->
+              <button class="tab-binding" id="tabBindingBtn" type="button" title="当前标签执行的数据库（点击可改绑到其他连接或库）">
+                <span class="tb-badge none" id="tabBindingBadge">?</span>
+                <span class="tb-text" id="tabBindingText">选择数据库</span>
+                <svg class="ic-xs tb-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <span class="tb-sep"></span>
               <div class="tb-group">
                 <button class="btn-primary-sm" id="runBtn" type="button" title="运行光标所在语句或选中内容 (Ctrl+Enter)">
                   <svg class="ic-xs" id="runBtnIc" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M8 5.5v13l11-6.5z"/></svg>
@@ -229,6 +246,8 @@
                 <span>Esc 关闭</span>
               </div>
             </div>
+            <!-- 绑定数据库选择浮层（挂在 editor-card 下，避免被工具栏的横向滚动裁剪） -->
+            <div class="binding-pop" id="bindingPop" role="dialog" aria-label="选择当前标签执行的数据库"></div>
           </div>
 
           <div class="vresizer" id="resizerV" role="separator" aria-orientation="horizontal"></div>
@@ -724,20 +743,17 @@
             <svg class="ic-sm m-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 22 20H2z"/><path d="M12 10v4M12 17.2v.3"/></svg>
             <span id="confirmNoteText"></span>
           </div>
-          <div class="field">
-            <div class="field-label">输入 <b id="confirmVerbLabel" style="font-family: var(--mono)">DELETE</b> 以启用执行按钮</div>
-            <input class="field-input mono" id="confirmInput" type="text" autocomplete="off" />
-          </div>
         </div>
         <div class="modal-foot">
           <span class="test-result" id="confirmTargetLabel" style="color: var(--content-faint)"></span>
           <span class="spacer"></span>
-          <button class="btn-secondary-sm" data-close="confirmModal" type="button">取消</button>
-          <button class="btn-danger-sm" id="confirmOkBtn" type="button" disabled>确认执行</button>
+          <button class="btn-secondary-sm" id="confirmCancelBtn" data-close="confirmModal" type="button">取消</button>
+          <button class="btn-danger-sm" id="confirmOkBtn" type="button">确认执行</button>
         </div>
       </div>
     </div>
 
+    <div class="grid-col-tooltip" id="gridColTooltip" role="tooltip"></div>
     <div class="toast" id="toast"></div>
     <script type="module" src="./app.ts"></script>
   </body>

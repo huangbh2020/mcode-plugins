@@ -48,6 +48,33 @@ const sessions = new Map();
 const activeQueries = new Map();
 /** @type {Map<string, { db: string, tables: any[], views: any[], updatedAt: number }>} `${connId}::${db}` */
 const objectsCache = new Map();
+/**
+ * Connection consent (v1.5): a database connection is opened only by an explicit user action.
+ *  - `userConnected`  connIds the user connected from the panel via `db.connect` in this worker lifetime.
+ *                    When such a session drops (server timeout, network), later requests may recover it.
+ *  - `userDisconnected` connIds the user disconnected on purpose. Never reopened until `db.connect` again.
+ * Anything else (fresh worker, panel just opened, AI-only session that died) throws `NOT_CONNECTED`
+ * so the panel can ask the user to click instead of reconnecting behind their back.
+ */
+const userConnected = new Set();
+const userDisconnected = new Set();
+/**
+ * Last `ui.heartbeat` from a panel frame. Frames cannot report their own teardown (the host destroys
+ * the webview without unload events), so a frame pings while it is alive and the reaper below closes
+ * panel-owned sessions once no frame has pinged for a while — i.e. the panel was closed, not moved.
+ */
+let lastPanelHeartbeatAt = 0;
+const PANEL_HEARTBEAT_TIMEOUT_MS = 120 * 1000;
+const panelReaper = setInterval(() => {
+  if (Date.now() - lastPanelHeartbeatAt < PANEL_HEARTBEAT_TIMEOUT_MS) return;
+  for (const [id, s] of sessions.entries()) {
+    if (s?.origin !== "ui" || s.dead) continue;
+    userConnected.delete(id);
+    userDisconnected.add(id);
+    void closeSession(id).finally(() => emitSessionChanged());
+  }
+}, 30 * 1000);
+panelReaper.unref?.();
 /** Tracks the most recently focused/active connected session across panel remounts (mainTab <-> sidebar). */
 let lastActiveConnId = "";
 /** In-memory mirror of saved connections pushed by UI as fallback when host storage.get is unavailable. */
@@ -76,6 +103,7 @@ function serializeSessionSummary(connId, s) {
     currentDb: s.currentDb || "",
     databases: Array.isArray(s.databases) ? s.databases : [],
     connectedAt: s.connectedAt || 0,
+    origin: s.origin || "ui",
   };
 }
 
@@ -175,6 +203,16 @@ async function ensureLiveSession(bridge, connId, opts = {}) {
     await closeSession(id);
   }
 
+  // No live session: only ever open one on the user's behalf — an explicit `db.connect` (allowConnect),
+  // or recovery of a session the user had connected in this worker lifetime that dropped on its own.
+  if (!opts.allowConnect && !(userConnected.has(id) && !userDisconnected.has(id))) {
+    const savedList = await loadSavedConnections(bridge).catch(() => []);
+    const known = savedList.find((c) => c && c.id === id);
+    throw new Error(
+      `NOT_CONNECTED: ${known ? `连接「${known.name || id}」` : "该连接"}尚未连接，请点击连接后再执行`,
+    );
+  }
+
   let cfg = opts.config && opts.config.id === id ? opts.config : null;
   if (!cfg) {
     const saved = await loadSavedConnections(bridge);
@@ -199,6 +237,7 @@ async function ensureLiveSession(bridge, connId, opts = {}) {
     password,
     connectedAt: Date.now(),
     dead: false,
+    origin: opts.origin || "ui",
   };
   sessions.set(id, session);
   attachSessionLifecycle(id, session);
@@ -472,7 +511,7 @@ async function ensureSessionForAi(bridge, connIdOrHint, dbOverride) {
 
   const password = await resolvePassword(bridge, cfg, undefined);
   const raw = await openRawConnection(cfg, password, targetDb);
-  const session = { ...raw, config: cfg, password, connectedAt: Date.now(), dead: false };
+  const session = { ...raw, config: cfg, password, connectedAt: Date.now(), dead: false, origin: "ai" };
   sessions.set(cfg.id, session);
   attachSessionLifecycle(cfg.id, session);
   lastActiveConnId = cfg.id;
@@ -1187,6 +1226,110 @@ async function describeTable(session, dbName, tableName) {
 
 /* ── Query execution with true cancel support ── */
 
+async function resolveMysqlColumnComments(session, fields, targetDb) {
+  const columnComments = {};
+  const columnSources = {};
+  if (!Array.isArray(fields) || fields.length === 0) return { columnComments, columnSources };
+
+  const missingPairs = new Map(); // `${schema}\0${table}` -> [schema, table]
+  const fieldRefs = [];
+  for (const f of fields) {
+    const colName = f?.name;
+    const orgTable = f?.orgTable || "";
+    const orgName = f?.orgName || colName || "";
+    const schema = f?.schema || targetDb || session.currentDb || "";
+    if (!colName || !orgTable || !orgName) continue;
+    columnSources[colName] = { table: orgTable, column: orgName };
+    const hit = schema ? objectsCache.get(`${session.config.id}::${schema}`) : null;
+    if (hit && Date.now() - hit.updatedAt < CACHE_TTL_MS) {
+      const obj = [...(hit.tables || []), ...(hit.views || [])].find(
+        (t) => t.name === orgTable || String(t.name).toLowerCase() === String(orgTable).toLowerCase()
+      );
+      const col = obj?.cols?.find(
+        (c) => c.name === orgName || String(c.name).toLowerCase() === String(orgName).toLowerCase()
+      );
+      if (col) {
+        if (col.comment) columnComments[colName] = col.comment;
+        continue;
+      }
+    }
+    if (schema) {
+      const key = `${schema}\0${orgTable}`;
+      if (!missingPairs.has(key)) missingPairs.set(key, [schema, orgTable]);
+    }
+    fieldRefs.push({ colName, schema, orgTable, orgName });
+  }
+
+  if (missingPairs.size > 0 && fieldRefs.length > 0) {
+    try {
+      const pairs = Array.from(missingPairs.values()).slice(0, 64);
+      const whereClause = pairs.map(() => "(TABLE_SCHEMA = ? AND TABLE_NAME = ?)").join(" OR ");
+      const values = pairs.flat();
+      const [rows] = await session.client.query(
+        `SELECT TABLE_SCHEMA AS tschema, TABLE_NAME AS tname, COLUMN_NAME AS cname, COLUMN_COMMENT AS comment
+         FROM information_schema.COLUMNS
+         WHERE ${whereClause}`,
+        values
+      );
+      const fetched = new Map();
+      for (const r of rows || []) {
+        if (r.comment) {
+          fetched.set(`${String(r.tschema).toLowerCase()}\0${String(r.tname).toLowerCase()}\0${String(r.cname).toLowerCase()}`, String(r.comment));
+        }
+      }
+      for (const ref of fieldRefs) {
+        const cmt = fetched.get(`${String(ref.schema).toLowerCase()}\0${String(ref.orgTable).toLowerCase()}\0${String(ref.orgName).toLowerCase()}`);
+        if (cmt) columnComments[ref.colName] = cmt;
+      }
+    } catch {
+      // Best-effort metadata lookup; never fail the query itself
+    }
+  }
+
+  return { columnComments, columnSources };
+}
+
+async function resolvePgColumnComments(session, fields) {
+  const columnComments = {};
+  const columnSources = {};
+  if (!Array.isArray(fields) || fields.length === 0) return { columnComments, columnSources };
+
+  const valid = fields.filter((f) => f?.name && Number(f.tableID) > 0 && Number(f.columnID) > 0);
+  if (valid.length === 0) return { columnComments, columnSources };
+
+  const pairMap = new Map();
+  for (const f of valid) {
+    const key = `${f.tableID}:${f.columnID}`;
+    if (!pairMap.has(key)) pairMap.set(key, [Number(f.tableID), Number(f.columnID)]);
+  }
+  const pairs = Array.from(pairMap.values()).slice(0, 256);
+  try {
+    const res = await session.client.query(
+      `SELECT a.attrelid::oid AS tid, a.attnum::int2 AS cid,
+              c.relname AS tname, a.attname AS cname,
+              COALESCE(col_description(a.attrelid, a.attnum), '') AS comment
+       FROM unnest($1::oid[], $2::int2[]) AS u(tid, cid)
+       JOIN pg_attribute a ON a.attrelid = u.tid AND a.attnum = u.cid
+       JOIN pg_class c ON c.oid = a.attrelid`,
+      [pairs.map((p) => p[0]), pairs.map((p) => p[1])]
+    );
+    const metaByKey = new Map();
+    for (const r of res.rows || []) {
+      metaByKey.set(`${r.tid}:${r.cid}`, { table: r.tname, column: r.cname, comment: r.comment || "" });
+    }
+    for (const f of valid) {
+      const m = metaByKey.get(`${Number(f.tableID)}:${Number(f.columnID)}`);
+      if (!m) continue;
+      columnSources[f.name] = { table: m.table, column: m.column };
+      if (m.comment) columnComments[f.name] = m.comment;
+    }
+  } catch {
+    // Best-effort metadata lookup; never fail the query itself
+  }
+
+  return { columnComments, columnSources };
+}
+
 async function execQuery(session, params, settings) {
   const queryId = String(params.queryId || `q_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
   const rawSql = String(params.sql || "").trim();
@@ -1253,6 +1396,8 @@ async function execQuery(session, params, settings) {
           limitApplied,
           columns,
           columnTypes,
+          columnComments: {},
+          columnSources: {},
           rows,
           rowCount: rows.length,
           affectedRows: null,
@@ -1293,6 +1438,7 @@ async function execQuery(session, params, settings) {
         if (Array.isArray(fields)) {
           for (const f of fields) columnTypes[f.name] = formatMysqlType(f.columnType);
         }
+        const { columnComments, columnSources } = await resolveMysqlColumnComments(session, fields, targetDb);
         const rows = res.map((r) => {
           const obj = {};
           for (const k of columns) obj[k] = serializeValue(r[k]);
@@ -1304,6 +1450,8 @@ async function execQuery(session, params, settings) {
           limitApplied,
           columns,
           columnTypes,
+          columnComments,
+          columnSources,
           rows,
           rowCount: rows.length,
           affectedRows: null,
@@ -1340,6 +1488,7 @@ async function execQuery(session, params, settings) {
         for (const f of res.fields) columnTypes[f.name] = formatPgType(f.dataTypeID);
       }
       if (columns.length > 0) {
+        const { columnComments, columnSources } = await resolvePgColumnComments(session, res.fields);
         const rows = (res.rows || []).map((r) => {
           const obj = {};
           for (const k of columns) obj[k] = serializeValue(r[k]);
@@ -1351,6 +1500,8 @@ async function execQuery(session, params, settings) {
           limitApplied,
           columns,
           columnTypes,
+          columnComments,
+          columnSources,
           rows,
           rowCount: rows.length,
           affectedRows: null,
@@ -2146,6 +2297,30 @@ export async function activate(bridge) {
     return { ok: true };
   });
 
+  // A panel frame announces it is alive (every 30 s). Doubles as the keep-alive that keeps the host from
+  // idle-recycling this worker — and its live DB sessions — while the panel is merely open.
+  bridge.panels.handle("ui.heartbeat", async () => {
+    lastPanelHeartbeatAt = Date.now();
+    return { ok: true, bootId: WORKER_BOOT_ID };
+  });
+
+  // The panel was opened fresh (not remounted by a placement move): it must start disconnected, so drop
+  // every session it owns. Sessions the chat AI opened are none of the panel's business and stay up.
+  bridge.panels.handle("db.releaseUiSessions", async () => {
+    const ids = [];
+    const closing = [];
+    for (const [id, s] of sessions.entries()) {
+      if (!s || s.dead || (s.origin || "ui") !== "ui") continue;
+      userConnected.delete(id);
+      userDisconnected.add(id);
+      ids.push(id);
+      closing.push(closeSession(id).catch(() => {}));
+    }
+    await Promise.allSettled(closing);
+    emitSessionChanged();
+    return { ok: true, released: ids };
+  });
+
   bridge.panels.handle("db.syncConnections", async (params) => {
     if (Array.isArray(params?.connections)) {
       savedConnectionsCache = params.connections;
@@ -2179,8 +2354,12 @@ export async function activate(bridge) {
     const config = params?.config;
     if (!config?.id || !config?.type) throw new Error("连接配置不完整");
     const existing = sessions.get(config.id);
+    // Explicit user click: this is the only entry point that may connect without a previous session.
+    userDisconnected.delete(config.id);
     if (params?.reuseIfAlive && isSessionUsable(existing) && !params?.forceWritable) {
       existing.config = { ...existing.config, ...config };
+      existing.origin = "ui";
+      userConnected.add(config.id);
       lastActiveConnId = config.id;
       const targetDb = params?.dbOverride || existing.currentDb || config.database;
       if (targetDb && targetDb !== existing.currentDb) {
@@ -2224,9 +2403,11 @@ export async function activate(bridge) {
       password,
       connectedAt: Date.now(),
       dead: false,
+      origin: "ui",
     };
     sessions.set(config.id, session);
     attachSessionLifecycle(config.id, session);
+    userConnected.add(config.id);
     lastActiveConnId = config.id;
     emitSessionChanged();
     return {
@@ -2242,6 +2423,9 @@ export async function activate(bridge) {
 
   bridge.panels.handle("db.disconnect", async (params) => {
     const connId = String(params?.connId || "");
+    // Deliberate disconnect: sticky for this worker lifetime, nothing may silently reopen it.
+    userDisconnected.add(connId);
+    userConnected.delete(connId);
     if (connId) await closeSession(connId);
     emitSessionChanged();
     return { ok: true };
@@ -3070,6 +3254,9 @@ export async function activate(bridge) {
     activeBridge = null;
     lastActiveConnId = "";
     pendingProposeWrite = null;
+    clearInterval(panelReaper);
+    userConnected.clear();
+    userDisconnected.clear();
     const running = Array.from(activeQueries.values());
     activeQueries.clear();
     await Promise.allSettled(running.map((h) => withTimeout(Promise.resolve(h.cancel?.()), 800)));

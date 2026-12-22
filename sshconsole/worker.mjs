@@ -34,6 +34,15 @@ const ENVS = new Set(["prod", "stage", "test", "local"]);
 const AUTH_TYPES = new Set(["password", "key", "agent", "kbd"]);
 const AI_POLICIES = new Set(["disabled", "readonly", "ask"]);
 const DEFAULT_PORT = 22;
+/**
+ * Panel presence. While SSH sessions exist the worker asks the panel for a heartbeat every PRESENCE_TICK_MS. A panel
+ * that stops answering for PANEL_AWAY_MS is gone (closed, or its frame died) and every session it owned is closed, so
+ * closing the panel always logs out. A remount (sidebar ↔ main tab, dev hot-reload) answers again within a second or
+ * two and keeps its terminals. The heartbeat is worker-initiated on purpose: timers inside a hidden <webview> are
+ * throttled down to one wake-up per minute by Chromium, IPC message handling is not.
+ */
+const PRESENCE_TICK_MS = 3000;
+const PANEL_AWAY_MS = Math.max(PRESENCE_TICK_MS * 2, Number(process.env.SSHC_PANEL_AWAY_MS) || 15000);
 
 const FACTS_CMD =
   "echo __MCODE_FACTS__; ( . /etc/os-release 2>/dev/null && echo \"os=$PRETTY_NAME\" ); " +
@@ -57,6 +66,13 @@ const transfers = new Map();
 const pendingHostKeys = new Map();
 /** Keyboard-interactive prompts awaiting a UI answer, keyed by profileId. */
 const pendingKbd = new Map();
+/** True from the first panel RPC until the panel has been silent for PANEL_AWAY_MS. */
+let panelAttached = false;
+let lastPanelAt = 0;
+let lastPresenceTick = 0;
+let presenceTimer = null;
+/** profileIds whose session is to be closed as soon as it is idle (the panel went away, or a fresh panel attached). */
+const staleSessions = new Set();
 let profilesCache = null;
 let knownHostsCache = null;
 let historyShardsCache = null;
@@ -325,6 +341,8 @@ function markDead(profileId, reason) {
   if (!s) return;
   s.dead = true;
   sessions.delete(profileId);
+  staleSessions.delete(profileId);
+  failTransfersOf(profileId, "连接已断开");
   for (const sh of shells.values()) if (sh.profileId === profileId) sh.alive = false;
   log("warn", `SSH session ${s.profile?.name || profileId} closed (${reason || "unknown"})`);
   emitSessionChanged();
@@ -335,6 +353,9 @@ async function closeSession(profileId, reason = "user") {
   if (!s) return;
   sessions.delete(profileId);
   s.dead = true;
+  staleSessions.delete(profileId);
+  // Uploads / downloads are pumped by the panel; without a connection (or a panel) they would hang "active" forever.
+  failTransfersOf(profileId, reason === "panel-closed" || reason === "fresh-panel" ? "连接已断开（面板已关闭）" : "连接已断开");
   try {
     s.client.end();
   } catch {
@@ -360,6 +381,75 @@ async function closeSession(profileId, reason = "user") {
 
 async function closeAllSessions() {
   for (const id of Array.from(sessions.keys())) await closeSession(id, "dispose");
+}
+
+/* ── Panel presence: SSH sessions live and die with the panel that opened them ── */
+function sessionBusy(profileId) {
+  for (const e of execs.values()) if (e.profileId === profileId) return true;
+  return false;
+}
+
+/** Close every stale session that is idle; one still running a command is left alone until that command returns. */
+function reapStaleSessions(reason) {
+  for (const id of Array.from(staleSessions)) {
+    if (!sessions.has(id)) { staleSessions.delete(id); continue; }
+    if (sessionBusy(id)) continue;
+    staleSessions.delete(id);
+    void closeSession(id, reason);
+  }
+}
+
+function markAllSessionsStale() {
+  for (const id of sessions.keys()) staleSessions.add(id);
+  ensurePresenceTicker();
+}
+
+function purgeFinishedTransfers() {
+  for (const [id, t] of transfers) if (t.state !== "active" && t.state !== "conflict" && t.state !== "pending") transfers.delete(id);
+}
+
+function presenceTick() {
+  const now = Date.now();
+  // If this tick itself is very late, the whole machine was asleep: nothing is known about the panel, start over.
+  const late = now - lastPresenceTick;
+  lastPresenceTick = now;
+  if (late > PRESENCE_TICK_MS + 5000) {
+    if (panelAttached) lastPanelAt = now;
+    return;
+  }
+  if (!sessions.size && !staleSessions.size) { clearInterval(presenceTimer); presenceTimer = null; return; }
+  reapStaleSessions("panel-closed"); // sessions that were busy when the panel left / reappeared and are idle now
+  if (!panelAttached) return;
+  emit("ssh.hb", { t: now });
+  if (now - lastPanelAt >= PANEL_AWAY_MS) {
+    panelAttached = false;
+    log("info", `panel gone for ${Math.round((now - lastPanelAt) / 1000)}s: closing its SSH sessions`);
+    markAllSessionsStale();
+    reapStaleSessions("panel-closed");
+  }
+}
+
+function ensurePresenceTicker() {
+  if (presenceTimer) return;
+  lastPresenceTick = Date.now();
+  presenceTimer = setInterval(presenceTick, PRESENCE_TICK_MS);
+  presenceTimer.unref?.();
+}
+
+/** Called for every request and event that comes from a panel: that is exactly what "a panel is attached" means. */
+function markPanelActivity() {
+  const now = Date.now();
+  if (!panelAttached) {
+    // A panel instance appeared. Whatever is still connected belongs to an earlier panel or to AI tool calls and is
+    // not inherited: opening the panel always starts disconnected. Idle sessions go now, busy ones when they finish,
+    // and finished transfers from the previous panel are not shown again.
+    markAllSessionsStale();
+    reapStaleSessions("fresh-panel");
+    purgeFinishedTransfers();
+    panelAttached = true;
+    ensurePresenceTicker();
+  }
+  lastPanelAt = now;
 }
 
 /* ── Credentials & connection ── */
@@ -529,6 +619,7 @@ async function connectProfile(profile, opts = {}) {
   client.on("end", () => markDead(profile.id, "end"));
   client.on("close", () => markDead(profile.id, "close"));
   sessions.set(profile.id, session);
+  ensurePresenceTicker();
   profile.lastConnectedAt = Date.now();
   void saveProfiles();
   emitSessionChanged();
@@ -865,19 +956,27 @@ async function sftpList(profileId, path) {
   const real = await sftpCall(sftp.realpath.bind(sftp), target);
   const list = await sftpCall(sftp.readdir.bind(sftp), real);
   const entries = list.map((f) => entryFromAttrs(f.filename, f.attrs));
-  let links = 0;
-  for (const e of entries) {
-    if (e.type === "link" && links < 24) {
-      links++;
+  // Symlinks: show where they point and, by following them, whether they act as a folder or a file (the panel lets a
+  // link to a directory be entered like the directory). Resolved concurrently on the one SFTP channel; capped, since
+  // each link costs two requests.
+  const links = entries.filter((e) => e.type === "link").slice(0, 200);
+  await Promise.all(
+    links.map(async (e) => {
+      const full = joinRemote(real, e.name);
       try {
-        e.target = await sftpCall(sftp.readlink.bind(sftp), joinRemote(real, e.name));
-        const st = await sftpCall(sftp.stat.bind(sftp), joinRemote(real, e.name)).catch(() => null);
-        if (st) e.linkTo = st.isDirectory() ? "dir" : st.isFile() ? "file" : "other";
+        e.target = await sftpCall(sftp.readlink.bind(sftp), full);
       } catch {
-        /* dangling or unreadable link */
+        return; // dangling or unreadable link
       }
-    }
-  }
+      const st = await sftpCall(sftp.stat.bind(sftp), full).catch(() => null);
+      if (!st) return;
+      e.linkTo = st.isDirectory() ? "dir" : st.isFile() ? "file" : "other";
+      // Permissions (and for files the size) of the target: that is what the user can actually change or download.
+      e.mode = Number(st.mode) || 0;
+      e.perms = modeString(e.mode);
+      if (e.linkTo === "file") e.size = Number(st.size) || 0;
+    }),
+  );
   entries.sort((a, b) => (a.type === "dir" && b.type !== "dir" ? -1 : b.type === "dir" && a.type !== "dir" ? 1 : a.name.localeCompare(b.name)));
   const profile = await findProfile(profileId);
   if (profile) {
@@ -927,7 +1026,12 @@ async function rmrf(sftp, dir) {
 async function sftpDelete(profileId, path, { recursive = false } = {}) {
   const sftp = await getSftp(profileId);
   const target = String(path || "");
-  const st = await sftpCall(sftp.stat.bind(sftp), target);
+  // lstat on purpose: deleting a symlink removes the link itself and must never touch what it points at.
+  const st = await sftpCall(sftp.lstat.bind(sftp), target);
+  if (st.isSymbolicLink()) {
+    await sftpCall(sftp.unlink.bind(sftp), target);
+    return;
+  }
   if (st.isDirectory()) {
     if (!recursive) {
       const list = await sftpCall(sftp.readdir.bind(sftp), target);
@@ -1021,6 +1125,22 @@ function emitProgress(t, force = false) {
   if (!force && t.lastProgressAt && now - t.lastProgressAt < 150) return;
   t.lastProgressAt = now;
   emit("xfer.progress", transferSummary(t));
+}
+
+/** Fails the running transfers of a session whose connection is going away, instead of leaving them "active" forever. */
+function failTransfersOf(profileId, reason) {
+  for (const t of transfers.values()) {
+    if (t.profileId !== profileId || (t.state !== "active" && t.state !== "pending")) continue;
+    t.state = "error";
+    t.error = reason;
+    t.finishedAt = Date.now();
+    try {
+      if (t.handle) t.sftp.close(t.handle, () => {});
+    } catch {
+      /* ignore */
+    }
+    emit("xfer.failed", transferSummary(t));
+  }
 }
 
 function renameCandidate(path) {
@@ -1375,6 +1495,11 @@ function validateSafeCommand(cmd) {
 export async function activate(bridge) {
   activeBridge = bridge;
   bridge.log.info(`SSH Console worker started (boot ${WORKER_BOOT_ID})`);
+  if (presenceTimer) clearInterval(presenceTimer);
+  presenceTimer = null;
+  panelAttached = false;
+  lastPanelAt = 0;
+  staleSessions.clear();
 
   const pickOverrides = (p = {}) => {
     const o = {};
@@ -1383,6 +1508,11 @@ export async function activate(bridge) {
     if (p.privateKey !== undefined && p.privateKey !== "") o.privateKey = String(p.privateKey);
     return o;
   };
+  // Every panel handler is registered through these two: a call from the panel is also the signal that a panel is attached.
+  const handle = (method, fn) => bridge.panels.handle(method, async (params) => { markPanelActivity(); return fn(params); });
+  const onPost = (event, fn) => bridge.panels.on(event, (payload) => { markPanelActivity(); fn(payload); });
+  onPost("ssh.hbAck", () => {});
+
   const endUpload = async ({ transferId, lastSeq }) => {
     const t = transfers.get(String(transferId || ""));
     if (!t || t.state !== "active") return { ok: false };
@@ -1396,15 +1526,15 @@ export async function activate(bridge) {
   };
 
   /* ── Sessions & profiles ── */
-  bridge.panels.handle("ping", async () => ({ ok: true, bootId: WORKER_BOOT_ID, ts: Date.now() }));
-  bridge.panels.handle("ssh.getState", async () => ({
+  handle("ping", async () => ({ ok: true, bootId: WORKER_BOOT_ID, ts: Date.now() }));
+  handle("ssh.getState", async () => ({
     ...(getSessionsPayload()),
     profiles: (await loadProfiles()).map(publicProfile),
     transfers: listTransfers(),
     knownHostsCount: Object.keys(await loadKnownHosts()).length,
     pendingHostKeys: Array.from(pendingHostKeys.entries()).map(([profileId, info]) => ({ profileId, ...info })),
   }));
-  bridge.panels.handle("ssh.saveProfile", async (params) => {
+  handle("ssh.saveProfile", async (params) => {
     const raw = params?.profile;
     if (!raw || typeof raw !== "object") throw new SshConsoleError("INVALID_PROFILE", "缺少服务器配置");
     const list = await loadProfiles();
@@ -1416,7 +1546,7 @@ export async function activate(bridge) {
     await saveProfiles();
     return publicProfile(norm);
   });
-  bridge.panels.handle("ssh.deleteProfile", async (params) => {
+  handle("ssh.deleteProfile", async (params) => {
     const id = String(params?.profileId || "");
     if (!id) throw new SshConsoleError("INVALID_PROFILE", "缺少 profileId");
     if (sessions.has(id)) await closeSession(id, "deleted");
@@ -1428,15 +1558,15 @@ export async function activate(bridge) {
     emitSessionChanged();
     return { ok: true };
   });
-  bridge.panels.handle("ssh.connect", async (params) => {
+  handle("ssh.connect", async (params) => {
     const session = await ensureSession(String(params?.profileId || ""), pickOverrides(params));
     return { ok: true, profile: publicProfile(session.profile), session: sessionSummary(session.profileId, session) };
   });
-  bridge.panels.handle("ssh.disconnect", async (params) => {
+  handle("ssh.disconnect", async (params) => {
     await closeSession(String(params?.profileId || ""), "user");
     return { ok: true };
   });
-  bridge.panels.handle("ssh.test", async (params) => {
+  handle("ssh.test", async (params) => {
     const norm = normalizeProfile(params?.profile, null);
     const started = Date.now();
     try {
@@ -1452,20 +1582,20 @@ export async function activate(bridge) {
       return { ok: false, error: normalizeError(err), ms };
     }
   });
-  bridge.panels.handle("hostkey.trust", async (p) => {
+  handle("hostkey.trust", async (p) => {
     if (!p?.host || !p?.fingerprint) throw new SshConsoleError("INVALID_PARAMS", "缺少主机指纹信息");
     const known = await loadKnownHosts();
     known[hostKeyId(p.host, Number(p.port) || DEFAULT_PORT)] = { fingerprint: String(p.fingerprint), keyType: String(p.keyType || ""), keyTypeName: String(p.keyTypeName || ""), firstSeenAt: Date.now(), lastVerifiedAt: Date.now() };
     await saveKnownHosts();
     return { ok: true };
   });
-  bridge.panels.handle("hostkey.forget", async (p) => {
+  handle("hostkey.forget", async (p) => {
     const known = await loadKnownHosts();
     delete known[hostKeyId(p?.host, Number(p?.port) || DEFAULT_PORT)];
     await saveKnownHosts();
     return { ok: true };
   });
-  bridge.panels.handle("auth.answer", async (p) => {
+  handle("auth.answer", async (p) => {
     const k = pendingKbd.get(String(p?.profileId || ""));
     if (!k) throw new SshConsoleError("NO_PROMPT", "没有等待中的认证提示");
     pendingKbd.delete(String(p.profileId));
@@ -1475,12 +1605,12 @@ export async function activate(bridge) {
   });
 
   /* ── Terminals ── */
-  bridge.panels.handle("term.open", async (p) => openShell(String(p?.profileId || ""), p || {}));
-  bridge.panels.handle("term.close", async (p) => {
+  handle("term.open", async (p) => openShell(String(p?.profileId || ""), p || {}));
+  handle("term.close", async (p) => {
     await closeShell(String(p?.streamId || ""));
     return { ok: true };
   });
-  bridge.panels.handle("term.resize", async (p) => {
+  handle("term.resize", async (p) => {
     const sh = getShell(String(p?.streamId || ""));
     const rows = Math.max(2, Math.min(400, Number(p?.rows) || sh.rows));
     const cols = Math.max(10, Math.min(600, Number(p?.cols) || sh.cols));
@@ -1493,74 +1623,74 @@ export async function activate(bridge) {
     }
     return { ok: true };
   });
-  bridge.panels.handle("term.snapshot", async (p) => {
+  handle("term.snapshot", async (p) => {
     const sh = shells.get(String(p?.streamId || ""));
     if (!sh) return { alive: false, b64: "", rows: 0, cols: 0 };
     flushShell(sh);
     return { alive: sh.alive, rows: sh.rows, cols: sh.cols, b64: ringBytes(sh).toString("base64") };
   });
-  bridge.panels.handle("term.send", async (p) => {
+  handle("term.send", async (p) => {
     const sh = getShell(String(p?.streamId || ""));
     sh.stream.write(String(p?.data || ""));
     return { ok: true };
   });
-  bridge.panels.on("term.input", (p) => {
+  onPost("term.input", (p) => {
     const sh = shells.get(String(p?.streamId || ""));
     if (sh && sh.alive) sh.stream.write(String(p?.data || ""));
   });
 
   /* ── SFTP ── */
-  bridge.panels.handle("sftp.list", async (p) => sftpList(String(p?.profileId || ""), p?.path));
-  bridge.panels.handle("sftp.stat", async (p) => sftpStat(String(p?.profileId || ""), p?.path));
-  bridge.panels.handle("sftp.realpath", async (p) => sftpRealpath(String(p?.profileId || ""), p?.path));
-  bridge.panels.handle("sftp.mkdir", async (p) => {
+  handle("sftp.list", async (p) => sftpList(String(p?.profileId || ""), p?.path));
+  handle("sftp.stat", async (p) => sftpStat(String(p?.profileId || ""), p?.path));
+  handle("sftp.realpath", async (p) => sftpRealpath(String(p?.profileId || ""), p?.path));
+  handle("sftp.mkdir", async (p) => {
     await sftpMkdir(String(p?.profileId || ""), p?.path);
     return { ok: true };
   });
-  bridge.panels.handle("sftp.touch", async (p) => {
+  handle("sftp.touch", async (p) => {
     await sftpTouch(String(p?.profileId || ""), p?.path);
     return { ok: true };
   });
-  bridge.panels.handle("sftp.rename", async (p) => {
+  handle("sftp.rename", async (p) => {
     await sftpRename(String(p?.profileId || ""), p?.from, p?.to);
     return { ok: true };
   });
-  bridge.panels.handle("sftp.delete", async (p) => {
+  handle("sftp.delete", async (p) => {
     await sftpDelete(String(p?.profileId || ""), p?.path, { recursive: Boolean(p?.recursive) });
     return { ok: true };
   });
-  bridge.panels.handle("sftp.chmod", async (p) => {
+  handle("sftp.chmod", async (p) => {
     await sftpChmod(String(p?.profileId || ""), p?.path, p?.mode, Boolean(p?.recursive));
     return { ok: true };
   });
 
   /* ── Transfers ── */
-  bridge.panels.handle("xfer.start", async (p) => startUpload(p || {}));
-  bridge.panels.handle("xfer.resolve", async (p) => resolveUploadConflict(p || {}));
-  bridge.panels.handle("xfer.end", async (p) => endUpload(p || {}));
-  bridge.panels.handle("xfer.cancel", async (p) => {
+  handle("xfer.start", async (p) => startUpload(p || {}));
+  handle("xfer.resolve", async (p) => resolveUploadConflict(p || {}));
+  handle("xfer.end", async (p) => endUpload(p || {}));
+  handle("xfer.cancel", async (p) => {
     await cancelTransfer(String(p?.transferId || ""));
     return { ok: true };
   });
-  bridge.panels.handle("xfer.download", async (p) => startDownload(p || {}));
-  bridge.panels.handle("xfer.list", async () => listTransfers());
-  bridge.panels.handle("xfer.clear", async (p) => {
+  handle("xfer.download", async (p) => startDownload(p || {}));
+  handle("xfer.list", async () => listTransfers());
+  handle("xfer.clear", async (p) => {
     transfers.delete(String(p?.transferId || ""));
     return { ok: true };
   });
-  bridge.panels.on("xfer.chunk", (p) => {
+  onPost("xfer.chunk", (p) => {
     const t = transfers.get(String(p?.transferId || ""));
     if (!t || t.state !== "active" || t.kind !== "upload") return;
     t.pending.set(Number(p?.seq) || 0, Buffer.from(String(p?.b64 || ""), "base64"));
     void pumpUpload(t);
   });
-  bridge.panels.on("xfer.end", (p) => void endUpload(p || {}));
-  bridge.panels.on("xfer.ackDownload", (p) => ackDownload(String(p?.transferId || ""), p?.seq));
+  onPost("xfer.end", (p) => void endUpload(p || {}));
+  onPost("xfer.ackDownload", (p) => ackDownload(String(p?.transferId || ""), p?.seq));
 
   /* ── History ── */
-  bridge.panels.handle("history.list", async (p) => (await ensureHistoryLoaded()).slice(0, Math.max(1, Math.min(1000, Number(p?.limit) || 300))));
-  bridge.panels.handle("history.append", async (p) => appendHistory({ ...(p || {}), source: p?.source === "ai" ? "ai" : "user" }));
-  bridge.panels.handle("history.clear", async () => {
+  handle("history.list", async (p) => (await ensureHistoryLoaded()).slice(0, Math.max(1, Math.min(1000, Number(p?.limit) || 300))));
+  handle("history.append", async (p) => appendHistory({ ...(p || {}), source: p?.source === "ai" ? "ai" : "user" }));
+  handle("history.clear", async () => {
     await clearHistory();
     return { ok: true };
   });
@@ -1955,6 +2085,11 @@ export async function activate(bridge) {
     transfers.clear();
     await closeAllSessions();
     shells.clear();
+    if (presenceTimer) clearInterval(presenceTimer);
+    presenceTimer = null;
+    panelAttached = false;
+    lastPanelAt = 0;
+    staleSessions.clear();
     bridge.log.info("SSH Console worker disposed");
     activeBridge = null;
   });

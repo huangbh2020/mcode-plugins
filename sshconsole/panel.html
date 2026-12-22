@@ -30,8 +30,9 @@
     <aside class="file-col" id="fileCol">
       <div class="file-head">
         <div class="path-bar">
-          <button class="icon-btn" id="btnUp" type="button" title="上级目录"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17V7h10"/><path d="M17 17 7 7"/></svg></button>
-          <div class="path-crumb" id="pathCrumb" title=""><span class="sep">/</span><span class="cur">…</span></div>
+          <button class="icon-btn" id="btnBack" type="button" title="后退 (Alt+←)" disabled><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></button>
+          <button class="icon-btn" id="btnUp" type="button" title="上级目录 (Backspace)"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg></button>
+          <div class="path-crumb" id="pathCrumb" title=""></div>
           <button class="icon-btn" id="btnRefresh" type="button" title="刷新"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg></button>
           <button class="icon-btn" id="btnHome" type="button" title="家目录"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11 12 3l9 8"/><path d="M5 10v10h14V10"/></svg></button>
         </div>
@@ -46,11 +47,12 @@
         </div>
         <div class="file-search">
           <svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-          <input id="fileSearch" type="text" placeholder="筛选当前目录" />
+          <input id="fileSearch" type="text" placeholder="筛选当前目录（Esc 清除）" />
+          <button class="fs-clear" id="btnFileSearchClear" type="button" title="清除筛选"><svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
         </div>
       </div>
-      <div class="file-list" id="fileList"></div>
-      <div class="file-foot"><span id="fileSummary"></span><span class="sel-info" id="fileSel"></span><span id="fileSort">名称 ▾</span></div>
+      <div class="file-list" id="fileList" tabindex="0" aria-label="远程文件列表"></div>
+      <div class="file-foot"><span id="fileSummary"></span><span class="sel-info" id="fileSel"></span><button class="foot-btn" id="fileSort" type="button" title="排序方式">名称 ▴</button></div>
       <div class="file-drop" id="fileDrop"><div class="drop-card"><div class="big"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5M12 3v12"/></svg></div><b>拖放到此处上传</b><small id="dropPath"></small></div></div>
     </aside>
 
@@ -100,20 +102,13 @@
         <div class="srv-actions">
           <button class="icon-btn" id="btnFilesToggle" type="button" title="远程文件栏"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></button>
           <button class="icon-btn" id="btnNewTerm" type="button" title="新建终端 (Ctrl+Shift+T)"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-5-6-5"/><path d="M12 19h4M18 16v6"/></svg></button>
-          <button class="icon-btn" id="btnReconnect" type="button" title="连接 / 重连"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg></button>
-          <button class="icon-btn" id="btnDisconnect" type="button" title="断开"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg></button>
+          <button class="btn-connect" id="btnConnect" type="button" title="连接"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg><span>连接</span></button>
+          <button class="icon-btn" id="btnDisconnect" type="button" title="断开连接"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg></button>
           <span class="divider"></span>
           <button class="icon-btn" id="btnSettings" type="button" title="服务器设置"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3"/><path d="M1 14h6M9 8h6M17 16h6"/></svg></button>
           <button class="icon-btn" id="btnMenu" type="button" title="更多"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg></button>
         </div>
       </header>
-
-      <div class="menu-pop" id="srvMenu">
-        <button data-menu="forget" type="button">忘记主机指纹…</button>
-        <button data-menu="copy" type="button">复制连接信息</button>
-        <button data-menu="edit" type="button">编辑服务器</button>
-        <button data-menu="delete" type="button" class="danger">删除服务器</button>
-      </div>
 
       <div class="tabbar" id="tabbar">
         <div class="term-tabs" id="termTabs"></div>
@@ -127,7 +122,7 @@
       <div class="term-wrap" id="termWrap">
         <div class="term-host" id="termHost"></div>
         <div class="term-overlay" id="termOverlay">
-          <div class="card"><div class="t"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 6.5h.01M6 17.5h.01"/></svg></div><div id="termOverlayText">未连接</div><button class="btn primary" id="btnConnectNow" type="button">连接</button></div>
+          <div class="card"><div class="t"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 6.5h.01M6 17.5h.01"/></svg></div><div id="termOverlayText">未连接</div><div class="sub" id="termOverlaySub"></div><button class="btn primary" id="btnConnectNow" type="button">连接</button></div>
         </div>
         <div class="term-search" id="termSearch">
           <svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
@@ -245,6 +240,7 @@
         <div class="left"><span class="test-result" id="pfTestResult"></span></div>
         <button class="btn" type="button" data-close>取消</button>
         <button class="btn" type="button" id="btnPfTest">测试连接</button>
+        <button class="btn" type="button" id="btnPfSaveOnly" title="只保存，不发起连接">保存</button>
         <button class="btn primary" type="button" id="btnPfSave">保存并连接</button>
       </div>
     </div>

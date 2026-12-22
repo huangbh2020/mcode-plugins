@@ -39,7 +39,7 @@ interface FileEntry { name: string; type: "dir" | "file" | "link" | "other"; siz
 interface TransferInfo { transferId: string; profileId: string; kind: "upload" | "download"; localName: string; remotePath: string; total: number; done: number; state: string; speed: number; error: string; conflict?: { remoteSize: number; remoteMtime: number } | null; startedAt: number; finishedAt: number; note?: string }
 interface HistoryEntry { ts: number; profileId: string; profileName: string; source: "user" | "ai"; where: string; tool: string; cmd: string; exitCode: number | null; durationMs: number; blocked: boolean; reason: string; out: string }
 interface HostKeyInfo { host: string; port: number; keyType: string; keyTypeName: string; fingerprint: string; old?: { fingerprint: string; keyTypeName?: string; firstSeenAt?: number } }
-interface TermTab { id: string; streamId: string | null; profileId: string; title: string; status: "opening" | "open" | "exited"; page: HTMLDivElement | null; term: Terminal | null; fit: FitAddon | null; search: SearchAddon | null; openedAt: number; lastExit?: string; needsSnapshot?: boolean; cachedScroll?: string; lastStreamId?: string }
+interface TermTab { id: string; streamId: string | null; profileId: string; title: string; label?: string; status: "opening" | "open" | "exited"; page: HTMLDivElement | null; term: Terminal | null; fit: FitAddon | null; search: SearchAddon | null; openedAt: number; lastExit?: string; needsSnapshot?: boolean; cachedScroll?: string; lastStreamId?: string }
 interface UploadJob { id: string; profileId: string; file: File; localName: string; remotePath: string; size: number; transferId: string; state: "queued" | "active" | "conflict" | "done" | "skipped" | "error" | "cancelled"; seq: number; offset: number; unacked: Set<number>; startAt: number; note: string; error?: string; ended?: boolean; pumping?: boolean }
 interface SecretsMap { [profileId: string]: { password?: string; passphrase?: string; privateKey?: string } }
 
@@ -51,7 +51,7 @@ const nowT = () => new Date().toTimeString().slice(0, 8);
 const fmtSize = (b: number | null | undefined) => { const n = Number(b) || 0; if (n < 1024) return `${n} B`; if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`; if (n < 1073741824) return `${(n / 1048576).toFixed(1)} MB`; return `${(n / 1073741824).toFixed(2)} GB`; };
 const fmtDur = (ms: number) => (ms < 1000 ? `${ms} ms` : ms < 60000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60000)}m ${Math.floor((ms % 60000) / 1000)}s`);
 const fmtClock = (ms: number) => { const s = Math.max(0, Math.floor(ms / 1000)); const h = Math.floor(s / 3600); const m = Math.floor((s % 3600) / 60); const ss = s % 60; return h ? `${h}:${String(m).padStart(2, "0")}:${String(ss).padStart(2, "0")}` : `${m}:${String(ss).padStart(2, "0")}`; };
-const fmtMtime = (ms: number) => { const d = new Date(ms); const p = (n: number) => String(n).padStart(2, "0"); const now = new Date(); const sameYear = d.getFullYear() === now.getFullYear(); return `${p(d.getMonth() + 1)}-${p(d.getDate())}${sameYear ? "" : ` ${d.getFullYear()}`} ${p(d.getHours())}:${p(d.getMinutes())}`; };
+const fmtMtime = (ms: number) => { const d = new Date(ms); const p = (n: number) => String(n).padStart(2, "0"); if (d.getFullYear() !== new Date().getFullYear()) return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
 const ENV_LABEL: Record<Env, string> = { prod: "生产", stage: "预发", test: "测试", local: "本地" };
 const POLICY_LABEL: Record<AiPolicy, string> = { disabled: "禁止", readonly: "仅只读白名单", ask: "每次审批" };
 const AUTH_LABEL: Record<AuthType, string> = { password: "密码", key: "私钥", agent: "Agent", kbd: "键盘交互" };
@@ -79,6 +79,7 @@ const ICONS: Record<string, string> = {
   pencil: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
   copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
   chevD: '<path d="m6 9 6 6 6-6"/>',
+  chevR: '<path d="m9 18 6-6-6-6"/>',
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
   alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/>',
@@ -94,9 +95,27 @@ const ICONS: Record<string, string> = {
   more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
   ban: '<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>',
+  plug: '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
+  power: '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 1 1 1-12.77.04"/>',
+  refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+  arrowUp: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+  arrowLeft: '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+  arrowRight: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+  home: '<path d="M3 11 12 3l9 8"/><path d="M5 10v10h14V10"/>',
+  sort: '<path d="m3 16 4 4 4-4"/><path d="M7 20V4"/><path d="m21 8-4-4-4 4"/><path d="M17 16V4"/>',
+  folderOpen: '<path d="m6 14 1.45-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H18a2 2 0 0 1 2 2v2"/>',
+  login: '<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="m10 17 5-5-5-5"/><path d="M19 12H9"/>',
+  eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  filePlus: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M12 12v6M9 15h6"/>',
+  folderPlus: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path d="M12 10v6M9 13h6"/>',
+  history: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>',
+  eyeOff: '<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/>',
+  scrollText: '<path d="M15 12h-5"/><path d="M15 8h-5"/><path d="M19 17V5a2 2 0 0 0-2-2H4"/><path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 0 1 1-1"/><circle cx="17" cy="17" r="2"/>',
 };
 const icon = (n: string, cls = "ic", extra = "") => `<svg class="${cls}${extra ? " " + extra : ""}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${ICONS[n] || ""}</svg>`;
 
+/* ── State ── */
 /* ── State ── */
 const state = {
   profiles: [] as Profile[],
@@ -116,6 +135,12 @@ const state = {
   showHidden: true,
   fileQuery: "",
   fileLoading: false,
+  sort: { key: "name" as SortKey, desc: false },
+  /** File pane navigation history (back / forward), each step remembering selection and scroll offset. */
+  navBack: [] as NavStep[],
+  navFwd: [] as NavStep[],
+  /** True while the path bar shows its text input. */
+  pathEditing: false,
   transfers: new Map<string, TransferInfo>(),
   uploads: new Map<string, UploadJob>(),
   downloads: new Map<string, { info: TransferInfo; parts: Map<number, Uint8Array> }>(),
@@ -125,6 +150,10 @@ const state = {
   placement: "mainTab" as "mainTab" | "sidebar",
   layout: "wide" as "wide" | "medium" | "narrow",
   connecting: new Set<string>(),
+  /** Why the last connection attempt failed, per server: shown in the terminal card until the next attempt. */
+  lastError: {} as Record<string, { at: number; text: string }>,
+  /** When the user last disconnected a server by hand: the card offers "重新连接" instead of "连接". */
+  disconnectedAt: {} as Record<string, number>,
   lastActivityAt: 0,
   editingId: null as string | null,
   pendingHostKey: null as (HostKeyInfo & { profileId: string; after?: () => void }) | null,
@@ -132,7 +161,6 @@ const state = {
   aiShown: new Set<string>(),
   kbdPayload: null as { profileId: string; name: string; instructions: string; prompts: Array<{ prompt: string; echo: boolean }> } | null,
 };
-
 /* ── Host API & storage helpers ── */
 const hasMcode = () => typeof window !== "undefined" && Boolean(window.mcode);
 function log(level: "info" | "warn" | "error", msg: string) { try { window.mcode?.log?.[level]?.(msg); } catch { /* ignore */ } }
@@ -226,21 +254,44 @@ const joinPath = (dir: string, name: string) => (dir.endsWith("/") ? dir + name 
 const basename = (p: string) => p.split("/").filter(Boolean).pop() || p;
 
 /* ── Rendering: servers / header / overlay ── */
-function serverRow(p: Profile, cls: string) {
-  const live = isConnected(p.id);
-  const st = stateClass(p.id);
-  return `<${cls} class="${cls === "div" ? "nav-item" : "recent-item"} ${p.id === state.activeProfileId && cls === "div" ? "active" : ""}" data-srv="${esc(p.id)}" ${cls === "div" ? 'role="button" tabindex="0"' : 'type="button"'} title="${esc(p.username)}@${esc(p.host)}:${p.port} · ${ENV_LABEL[p.env]}">
-    <span class="srv-dot ${p.env}"></span><span class="${cls === "div" ? "label" : "nm"}">${esc(p.name)}</span>
+const sshCommand = (p: Profile) => `ssh -p ${p.port} ${p.username}@${p.host}`;
+const connLabel = (id: string) => (state.connecting.has(id) ? "连接中" : isConnected(id) ? "已连接" : "未连接");
+function serverRowInner(p: Profile, cls: string): string {
+  return `<span class="srv-dot ${p.env}"></span><span class="${cls === "div" ? "label" : "nm"}">${esc(p.name)}</span>
     ${p.jumpProfileId ? `<span class="jump-ic" title="经跳板机 ${esc(profileById(p.jumpProfileId)?.name || p.jumpProfileId)}">${icon("route", "ic-xs")}</span>` : ""}
     ${cls === "div" ? `<span class="env-tag ${p.env}">${ENV_LABEL[p.env]}</span>` : ""}
-    <span class="conn-state ${st}" title="${state.connecting.has(p.id) ? "连接中" : live ? "已连接" : "未连接"}"></span>
-    ${cls === "button" ? `<span class="addr">${esc(p.username)}@${esc(p.host)} · ${ENV_LABEL[p.env]}</span>` : ""}
-    ${cls === "div" ? `<span class="nav-actions"><button class="nav-mini-btn" data-act="edit" type="button" title="编辑">${icon("pencil", "ic-xs")}</button><button class="nav-mini-btn" data-act="copy" type="button" title="复制连接信息">${icon("copy", "ic-xs")}</button><button class="nav-mini-btn del" data-act="del" type="button" title="删除">${icon("trash", "ic-xs")}</button></span>` : ""}
-  </${cls}>`;
+    <span class="conn-state ${stateClass(p.id)}" title="${connLabel(p.id)}"></span>
+    ${cls === "button" ? `<span class="addr">${esc(p.username)}@${esc(p.host)} · ${ENV_LABEL[p.env]}</span>` : `<span class="nav-actions">${!isConnected(p.id) && !state.connecting.has(p.id) ? `<button class="nav-mini-btn go" data-act="connect" type="button" tabindex="-1" title="连接">${icon("plug", "ic-xs")}</button>` : ""}<button class="nav-mini-btn" data-act="edit" type="button" tabindex="-1" title="编辑">${icon("pencil", "ic-xs")}</button><button class="nav-mini-btn del" data-act="del" type="button" tabindex="-1" title="删除">${icon("trash", "ic-xs")}</button></span>`}`;
 }
+function serverRow(p: Profile, cls: string) {
+  const active = p.id === state.activeProfileId && cls === "div";
+  const tip = `${p.username}@${p.host}:${p.port} · ${ENV_LABEL[p.env]} · ${connLabel(p.id)}&#10;${cls === "div" ? "单击选中 · 双击连接" : "单击选中，再点击「连接」"}`;
+  return `<${cls} class="${cls === "div" ? "nav-item" : "recent-item"}${active ? " active" : ""}${state.connecting.has(p.id) ? " connecting" : ""}" data-srv="${esc(p.id)}" ${cls === "div" ? `role="button" tabindex="0" aria-selected="${active}"` : 'type="button"'} title="${tip}">${serverRowInner(p, cls)}</${cls}>`;
+}
+/** Row markup cache: lets renderServers() touch a row's children only when that server's state really changed. */
+const navSigs = new WeakMap<HTMLElement, string>();
 function renderServers() {
   const list = $("#srvList");
-  if (list) list.innerHTML = state.profiles.length ? state.profiles.map((p) => serverRow(p, "div")).join("") : `<div class="nav-empty">还没有服务器。点击右上角 <b>+</b> 新建一台 Linux 服务器。</div>`;
+  if (list) {
+    const ids = state.profiles.map((p) => p.id);
+    const rows = $$<HTMLElement>(".nav-item", list);
+    // Rebuild only when the set of servers changes. A re-render between the two clicks of a double-click would detach
+    // the row and the browser would never dispatch `dblclick`, so selection alone only toggles classes in place.
+    if (rows.length !== ids.length || rows.some((el, i) => el.dataset.srv !== ids[i])) list.innerHTML = state.profiles.length ? state.profiles.map((p) => serverRow(p, "div")).join("") : `<div class="nav-empty">还没有服务器。点击右上角 <b>+</b> 新建一台 Linux 服务器。</div>`;
+    for (const p of state.profiles) {
+      const row = list.querySelector<HTMLElement>(`.nav-item[data-srv="${CSS.escape(p.id)}"]`);
+      if (!row) continue;
+      const sig = `${isConnected(p.id)}|${state.connecting.has(p.id)}|${p.name}|${p.env}|${p.jumpProfileId || ""}|${p.username}|${p.host}|${p.port}`;
+      if (navSigs.get(row) !== sig) {
+        navSigs.set(row, sig);
+        row.innerHTML = serverRowInner(p, "div");
+        row.title = `${p.username}@${p.host}:${p.port} · ${ENV_LABEL[p.env]} · ${connLabel(p.id)}\n单击选中 · 双击连接`;
+        row.classList.toggle("connecting", state.connecting.has(p.id));
+      }
+      row.classList.toggle("active", p.id === state.activeProfileId);
+      row.setAttribute("aria-selected", String(p.id === state.activeProfileId));
+    }
+  }
   const recent = [...state.profiles].sort((a, b) => (b.lastConnectedAt || 0) - (a.lastConnectedAt || 0)).slice(0, 5);
   $("#recentList")!.innerHTML = recent.length ? recent.map((p) => serverRow(p, "button")).join("") : `<div class="nav-empty" style="text-align:left">暂无服务器，先新建一台吧</div>`;
   $("#pickerList")!.innerHTML = state.profiles.length ? state.profiles.map((p) => serverRow(p, "button")).join("") : `<div class="nav-empty">暂无服务器</div>`;
@@ -252,48 +303,75 @@ function renderHeader() {
   main.classList.toggle("is-prod", p?.env === "prod");
   main.classList.toggle("is-stage", p?.env === "stage");
   $("#pbEnv")!.textContent = p?.env === "prod" ? "生产环境" : "预发环境";
+  const live = p !== null && isConnected(p.id);
+  const busy = p !== null && state.connecting.has(p.id);
+  const connect = $<HTMLButtonElement>("#btnConnect")!;
+  // The connect action is always a deliberate click: labeled and primary while offline, hidden once connected.
+  connect.classList.toggle("show", Boolean(p) && !live);
+  connect.classList.toggle("busy", busy);
+  connect.disabled = busy;
+  connect.title = busy ? "正在连接…" : "连接到该服务器（双击左侧服务器同样可以连接）";
+  $("span", connect)!.textContent = busy ? "连接中…" : p && state.lastError[p.id] ? "重试" : "连接";
+  ($("svg", connect) as SVGSVGElement | null)?.classList.toggle("spin", busy);
   if (p) {
     $("#srvName")!.textContent = p.name; $("#pickerLabel")!.textContent = p.name; $("#pickerLabel")!.title = p.name;
     $("#srvAddr")!.textContent = `${p.username}@${p.host}:${p.port}`;
     const env = $("#srvEnv")!; env.textContent = ENV_LABEL[p.env]; env.className = `env-tag ${p.env}`;
     $("#pickerDot")!.className = `srv-dot ${p.env}`;
-    const st = $("#srvState")!; st.className = `conn-state ${stateClass(p.id)}`;
+    const st = $("#srvState")!; st.className = `conn-state ${stateClass(p.id)}`; st.title = connLabel(p.id);
     const s = state.sessions.get(p.id);
     const f = p.facts || {};
     $("#srvFacts")!.innerHTML = [
       f.os ? `${icon("globe", "ic-xs")}${esc(f.os)}` : "",
       f.arch ? `${icon("cpu", "ic-xs")}${esc(f.arch)}${f.cpu ? ` · ${esc(f.cpu)} 核` : ""}${f.mem ? ` · ${esc(f.mem)}` : ""}` : "",
-      s ? `${icon("activity", "ic-xs")}已连接 ${fmtClock(Date.now() - s.connectedAt)}` : state.connecting.has(p.id) ? `${icon("activity", "ic-xs")}连接中…` : "",
+      s ? `${icon("activity", "ic-xs")}已连接 ${fmtClock(Date.now() - s.connectedAt)}` : busy ? `${icon("activity", "ic-xs")}连接中…` : "",
     ].filter(Boolean).map((x) => `<span class="fact-chip">${x}</span>`).join("");
     $("#pbAiPolicy")!.textContent = POLICY_LABEL[p.aiPolicy];
     $("#pbConfirm")!.textContent = p.confirmDangerous ? "高危命令需二次确认" : "高危命令二次确认已关闭";
     $("#pbHostKey")!.textContent = s?.authMethod ? `(${s.authMethod})` : "";
     ($("#btnDisconnect") as HTMLButtonElement).disabled = !s;
-    ($("#btnReconnect") as HTMLButtonElement).disabled = state.connecting.has(p.id);
     ($("#btnSettings") as HTMLButtonElement).disabled = false;
   } else {
     $("#srvName")!.textContent = "—"; $("#pickerLabel")!.textContent = "选择服务器"; $("#srvAddr")!.textContent = ""; $("#srvEnv")!.textContent = ""; $("#srvFacts")!.innerHTML = "";
-    $("#srvState")!.className = "conn-state off"; $("#pickerDot")!.className = "srv-dot";
+    $("#srvState")!.className = "conn-state off"; $("#srvState")!.title = "未连接"; $("#pickerDot")!.className = "srv-dot";
   }
   renderStatus();
 }
-function showOverlay(text: string, kind: "" | "err" = "", connectLabel = "连接") {
+function showOverlay(text: string, kind: "" | "err" = "", connectLabel = "连接", sub = "") {
   const ov = $("#termOverlay")!; ov.classList.add("show");
-  $("#termOverlayText")!.textContent = text; $("#termOverlayText")!.className = kind;
-  ($("#btnConnectNow") as HTMLButtonElement).textContent = connectLabel;
+  const t = $("#termOverlayText")!; t.textContent = text; t.className = kind;
+  $("#termOverlaySub")!.textContent = sub;
+  const btn = $("#btnConnectNow") as HTMLButtonElement; btn.textContent = connectLabel; btn.disabled = false;
   $("#termOverlay")!.querySelector(".card")!.classList.toggle("no-connect", !connectLabel);
+  syncTermEmptyHint();
 }
-function hideOverlay() { $("#termOverlay")!.classList.remove("show"); }
+function hideOverlay() { $("#termOverlay")!.classList.remove("show"); syncTermEmptyHint(); }
 function refreshOverlay() {
   const p = activeProfile();
   if (!p) { hideOverlay(); return; }
   if (isConnected(p.id)) { hideOverlay(); return; }
-  if (state.connecting.has(p.id)) { showOverlay("正在连接…", "", ""); return; }
-  showOverlay("未连接 · 凭据仅在连接时解密使用", "", "连接");
+  if (isModalOpen("hostKeyModal") || isModalOpen("hostKeyChangedModal")) { showOverlay("连接已暂停", "", "", "请在弹窗中核对服务器指纹"); return; }
+  if (state.connecting.has(p.id)) { showOverlay("正在连接…", "", "", `${p.username}@${p.host}:${p.port}`); return; }
+  const how = state.layout === "wide" ? "双击左侧服务器，或点击「连接」" : "点击「连接」";
+  const hint = p.saveSecrets ? `${how} · 凭据仅在连接时解密` : `${how} · 未保存凭据，连接时需要输入`;
+  const err = state.lastError[p.id];
+  if (err && Date.now() - err.at < 30 * 60000) { showOverlay("连接失败", "err", "重试", err.text); return; }
+  if (state.disconnectedAt[p.id]) { showOverlay("已断开连接", "", "重新连接", hint); return; }
+  showOverlay("未连接", "", "连接", hint);
+}
+/** Briefly highlight the connect buttons: used when an action needs a connection the user has not opened yet. */
+function pulseConnect() {
+  for (const sel of ["#btnConnect", "#btnConnectNow"]) {
+    const el = $(sel); if (!el) continue;
+    el.classList.remove("pulse"); void el.offsetWidth; el.classList.add("pulse");
+    window.setTimeout(() => el.classList.remove("pulse"), 1600);
+  }
 }
 async function selectServer(id: string) {
   const p = profileById(id); if (!p) return;
+  if (state.activeProfileId === id) return;
   state.activeProfileId = id; state.sel = null; state.fileQuery = ""; ($<HTMLInputElement>("#fileSearch"))!.value = "";
+  state.cwd = ""; state.entries = []; state.fileLoading = false; state.navBack = []; state.navFwd = [];
   lsSet(KEY_ACTIVE, { id });
   renderServers(); renderHeader(); renderTabs(); renderFiles(); renderStatus();
   setDock(state.dock);
@@ -301,30 +379,47 @@ async function selectServer(id: string) {
   if (tab) setActiveTab(tab.id, false);
   refreshOverlay();
   if (isConnected(id)) { const paths = lsGet<Record<string, string>>("paths") || {}; void loadFiles(paths[id] || p.lastPath || ".", true); }
-  else state.entries = [];
 }
-
+async function disconnectProfile(id: string) {
+  const p = profileById(id); if (!p) return;
+  try { await req("ssh.disconnect", { profileId: id }); } catch { /* ignore */ }
+  state.sessions.delete(id); state.connecting.delete(id);
+  state.disconnectedAt[id] = Date.now(); delete state.lastError[id];
+  renderServers(); renderHeader(); renderTabs(); renderFiles(); renderStatus(); refreshOverlay();
+  showToast(`已断开 ${p.name}`, "ok");
+}
+async function forgetHostKey(p: Profile) {
+  try { await req("hostkey.forget", { host: p.host, port: p.port }); showToast(`已忘记 ${p.host} 的指纹，下次连接将重新确认`, "ok"); }
+  catch (err) { showToast(errText(err), "err"); }
+}
 /* ── Rendering: terminal tabs ── */
 function activeTab() { return state.tabs.find((t) => t.id === state.activeTabId) || null; }
 function renderTabs() {
   const host = $("#termTabs")!;
   host.innerHTML = state.tabs.map((t) => {
     const p = profileById(t.profileId);
-    return `<button class="term-tab ${t.id === state.activeTabId ? "active" : ""}" type="button" data-tab="${esc(t.id)}" title="${esc(p?.name || "")}${t.lastExit ? " · " + esc(t.lastExit) : ""}">
-      ${icon("terminal", "ic-xs")}<span class="tt-label">${esc(p ? shortName(p) : t.profileId)}${countLabel(t)}</span>${t.status === "exited" ? `<span class="exited" title="已退出">●</span>` : ""}<span class="tab-x" data-tabx="${esc(t.id)}" title="关闭">${icon("x", "ic-xs")}</span>
+    const label = t.label || `${p ? shortName(p) : t.profileId}${countLabel(t)}`;
+    return `<button class="term-tab ${t.id === state.activeTabId ? "active" : ""}${t.label ? " preview" : ""}" type="button" data-tab="${esc(t.id)}" title="${esc(t.label ? `${p?.name || ""} · 预览 ${t.label}` : p?.name || "")}${t.lastExit ? " · " + esc(t.lastExit) : ""}">
+      ${icon(t.label ? "scrollText" : "terminal", "ic-xs")}<span class="tt-label">${esc(label)}</span>${t.status === "exited" ? `<span class="exited" title="已退出">●</span>` : ""}<span class="tab-x" data-tabx="${esc(t.id)}" title="关闭">${icon("x", "ic-xs")}</span>
     </button>`;
   }).join("");
   for (const t of state.tabs) if (t.page) t.page.style.display = t.id === state.activeTabId ? "block" : "none";
-  const overlay = $("#termOverlay")!;
-  if (!state.tabs.length) {
-    if (!$("#termEmptyHint")) {
-      const hint = document.createElement("div"); hint.id = "termEmptyHint"; hint.className = "term-empty-hint";
-      hint.innerHTML = `${icon("terminal", "ic")}<span>按 <kbd>Ctrl+Shift+T</kbd> 或点击 <b>+</b> 新建终端</span>`;
-      $("#termWrap")!.insertBefore(hint, overlay);
-    }
-    $("#termEmptyHint")!.style.display = activeProfile() ? "block" : "none";
-  } else { const h = $("#termEmptyHint"); if (h) h.style.display = "none"; }
+  syncTermEmptyHint();
   $("#sbSize")!.textContent = activeTab() ? `${activeTab()!.term?.cols ?? "—"} × ${activeTab()!.term?.rows ?? "—"}` : "—";
+}
+/** "No terminals yet" hint: only an alternative to a connected-but-empty workbench, never something behind a card. */
+function syncTermEmptyHint() {
+  let hint = $("#termEmptyHint");
+  if (state.tabs.length) { if (hint) hint.style.display = "none"; return; }
+  if (!hint) {
+    hint = document.createElement("div"); hint.id = "termEmptyHint"; hint.className = "term-empty-hint";
+    hint.innerHTML = `${icon("terminal", "ic")}<span></span>`;
+    $("#termWrap")!.insertBefore(hint, $("#termOverlay"));
+  }
+  const p = activeProfile();
+  const show = p !== null && isConnected(p.id) && !$("#termOverlay")!.classList.contains("show");
+  hint.style.display = show ? "flex" : "none";
+  if (show) $("span", hint)!.innerHTML = `已连接，暂无终端 · 点击 <b>+</b> 或按 <kbd>Ctrl+Shift+T</kbd> 新建`;
 }
 const shortName = (p: Profile) => p.name.length > 16 ? p.name.slice(0, 15) + "…" : p.name;
 function countLabel(t: TermTab) { const same = state.tabs.filter((x) => x.profileId === t.profileId); return same.length > 1 ? ` ${same.indexOf(t) + 1}` : ""; }
@@ -339,58 +434,222 @@ function setActiveTab(id: string, focus = true) {
 }
 
 /* ── Rendering: remote files ── */
+type SortKey = "name" | "size" | "mtime";
+interface NavStep { path: string; sel: string | null; top: number }
+type ScrollMode = "keep" | "top" | "sel";
+const BINARY_EXT = /\.(zip|tar|gz|tgz|bz2|xz|7z|rar|jar|war|ear|class|deb|rpm|apk|iso|img|whl|exe|dll|so|dylib|bin|db|sqlite|png|jpe?g|gif|webp|ico|bmp|pdf|docx?|xlsx?|pptx?|woff2?|ttf|otf|mp[34]|mov|avi|mkv|wasm)$/i;
+const SORT_LABEL: Record<SortKey, string> = { name: "名称", size: "大小", mtime: "修改时间" };
+/** Symlinks that point at a directory behave like directories everywhere in the pane (grouped with folders, enterable). */
+const isDirEntry = (e: FileEntry) => e.type === "dir" || (e.type === "link" && e.linkTo === "dir");
+/** Double-clicking a small text-like file previews it with `tail`; anything large or binary is downloaded instead. */
+const canPreview = (e: FileEntry) => e.size <= 5 * 1024 * 1024 && !BINARY_EXT.test(e.name);
 function fileKind(e: FileEntry) { if (e.type !== "file") return ""; if (SECRET_FILE.test(e.name)) return "secret"; if (ARCHIVE_EXT.test(e.name)) return "archive"; if (CODE_EXT.test(e.name)) return "code"; return ""; }
-function renderFiles() {
-  const list = $("#fileList")!; const p = activeProfile();
-  if (!p) { list.innerHTML = `<div class="file-empty">${icon("server", "ic")}<div>选择服务器并连接后浏览远程文件</div></div>`; $("#pathCrumb")!.innerHTML = `<span class="sep">/</span><span class="cur">…</span>`; return; }
-  if (!isConnected(p.id) && !state.connecting.has(p.id)) { list.innerHTML = `<div class="file-empty">${icon("server", "ic")}<div>未连接<br /><span style="font-size:11px;color:var(--content-faint)">连接后自动打开${esc(p.facts?.shell ? " " + basename(p.facts.shell).replace(".exe", "") + " 的" : "")}家目录</span></div></div>`; return; }
-  if (state.fileLoading) { $("#pathCrumb")!.innerHTML = `<span class="loading">加载中…</span>`; }
+function fileOrder(a: FileEntry, b: FileEntry): number {
+  const m = state.sort.desc ? -1 : 1;
+  if (state.sort.key === "size") return m * ((a.size || 0) - (b.size || 0)) || a.name.localeCompare(b.name);
+  if (state.sort.key === "mtime") return m * ((a.mtime || 0) - (b.mtime || 0)) || a.name.localeCompare(b.name);
+  return m * a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }) || 0;
+}
+function visibleEntries(): FileEntry[] {
   const q = state.fileQuery.trim().toLowerCase();
   const items = state.entries.filter((e) => (state.showHidden || !e.name.startsWith(".")) && (!q || e.name.toLowerCase().includes(q)));
-  const dirs = items.filter((e) => e.type === "dir"), files = items.filter((e) => e.type !== "dir");
-  const row = (e: FileEntry) => {
-    const kind = fileKind(e);
-    const ic = e.type === "dir" ? icon("folder", "ic", "fi") : e.type === "link" ? icon("link", "ic", "fi link") : kind === "code" ? icon("fileCode", "ic", "fi code") : kind === "archive" ? icon("archive", "ic", "fi archive") : kind === "secret" ? icon("file", "ic", "fi secret") : icon("file", "ic", "fi");
-    return `<div class="file-row ${e.type} ${state.sel === e.name ? "selected" : ""}" data-name="${esc(e.name)}" data-type="${e.type}" data-linkto="${e.linkTo || ""}" title="${esc(e.name)} · ${e.perms} · ${esc(e.owner)}${e.group ? ":" + esc(e.group) : ""} · ${fmtMtime(e.mtime)}${e.target ? " → " + esc(e.target) : ""}">
+  return [...items.filter(isDirEntry).sort(fileOrder), ...items.filter((e) => !isDirEntry(e)).sort(fileOrder)];
+}
+function fmtMtimeFull(ms: number) { const d = new Date(ms); const p = (n: number) => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; }
+function fileRow(e: FileEntry): string {
+  const dir = isDirEntry(e);
+  const kind = fileKind(e);
+  const ic = e.type === "dir" ? icon("folder", "ic", "fi") : e.type === "link" ? icon("link", "ic", "fi link") : kind === "code" ? icon("fileCode", "ic", "fi code") : kind === "archive" ? icon("archive", "ic", "fi archive") : kind === "secret" ? icon("file", "ic", "fi secret") : icon("file", "ic", "fi");
+  const tip = `${e.name} · ${e.perms} · ${e.owner}${e.group ? ":" + e.group : ""}${dir ? "" : " · " + fmtSize(e.size)} · ${fmtMtimeFull(e.mtime)}${e.target ? "\n→ " + e.target : ""}\n${dir ? "双击或按 Enter 进入" : canPreview(e) ? "双击预览 · 可下载" : "双击下载"}`;
+  return `<div class="file-row ${dir ? "dir" : "file"}${state.sel === e.name ? " selected" : ""}" data-name="${esc(e.name)}" data-type="${e.type}" data-linkto="${e.linkTo || ""}" title="${esc(tip)}">
       ${ic}
       <span class="name"><span class="nm">${esc(e.name)}</span>${kind === "secret" ? `<span class="lock-ic" title="敏感文件：AI 工具不可读取">${icon("lock", "ic-xs")}</span>` : ""}${e.target ? `<span class="lk">→ ${esc(e.target)}</span>` : ""}</span>
-      <span class="size">${e.type === "dir" ? (e.linkTo === "file" ? fmtSize(e.size) : "—") : fmtSize(e.size)}</span>
-      <span class="mtime">${fmtMtime(e.mtime)}</span>
-      <span class="row-acts">
-        ${e.type !== "dir" ? `<button class="icon-btn" data-fact="download" type="button" title="下载">${icon("download", "ic-xs")}</button>` : ""}
-        <button class="icon-btn" data-fact="rename" type="button" title="重命名">${icon("pencil", "ic-xs")}</button>
-        <button class="icon-btn" data-fact="perm" type="button" title="修改权限">${icon("key", "ic-xs")}</button>
-        <button class="icon-btn danger" data-fact="delete" type="button" title="删除">${icon("trash", "ic-xs")}</button>
-      </span>
+      <span class="rmeta"><span class="nums"><span class="size">${dir ? "—" : fmtSize(e.size)}</span><span class="mtime">${fmtMtime(e.mtime)}</span></span><span class="row-acts">${dir ? `<button class="ra go" data-fact="open" type="button" tabindex="-1" title="进入">${icon("chevR", "ic-xs")}</button>` : ""}${!dir && e.type !== "link" ? `<button class="ra" data-fact="download" type="button" tabindex="-1" title="下载">${icon("download", "ic-xs")}</button>` : ""}<button class="ra" data-fact="rename" type="button" tabindex="-1" title="重命名（F2）">${icon("pencil", "ic-xs")}</button><button class="ra" data-fact="perm" type="button" tabindex="-1" title="修改权限">${icon("key", "ic-xs")}</button><button class="ra danger" data-fact="delete" type="button" tabindex="-1" title="删除（Delete）">${icon("trash", "ic-xs")}</button></span></span>
     </div>`;
-  };
-  list.innerHTML = (dirs.length ? `<div class="file-sub"><span>文件夹</span><span>${dirs.length}</span></div>` : "") + dirs.map(row).join("") + (files.length ? `<div class="file-sub"><span>文件</span><span>${files.length}</span></div>` : "") + files.map(row).join("") || (state.fileLoading ? "" : `<div class="file-empty">${q ? "没有匹配的文件" : "空目录"}</div>`);
+}
+function fileEmpty(ic: string, text: string, sub = ""): string {
+  return `<div class="file-empty">${icon(ic, "ic")}<div>${text}${sub ? `<br /><span>${sub}</span>` : ""}</div></div>`;
+}
+function renderCrumb() {
+  const crumb = $("#pathCrumb")!;
+  const p = activeProfile();
+  crumb.classList.toggle("ready", p !== null && isConnected(p.id));
+  if (!p || !isConnected(p.id)) { crumb.innerHTML = `<span class="ph">${p ? "连接后浏览远程文件" : "…"}</span>`; crumb.title = ""; return; }
+  if (state.cwd === "") { crumb.innerHTML = `<span class="loading">${state.fileLoading ? "加载中…" : "—"}</span>`; crumb.title = ""; return; }
+  crumb.title = `${state.cwd}\n点击路径段跳转 · 点击空白处输入路径（Ctrl+L）· Tab 补全`;
   const parts = state.cwd.split("/").filter(Boolean);
-  $("#pathCrumb")!.innerHTML = `<span class="sep" data-nav="/">${state.cwd === "/" ? "" : "/"}</span>` + (state.cwd === "/" ? `<span class="seg cur">/</span>` : parts.map((seg, i) => `<span class="seg ${i === parts.length - 1 ? "cur" : "click"}" data-nav="${esc("/" + parts.slice(0, i + 1).join("/"))}">${esc(seg)}</span><span class="sep" data-nav="${i === parts.length - 1 ? "" : esc("/" + parts.slice(0, i + 2).join("/"))}">/</span>`).join(""));
-  $("#pathCrumb")!.title = state.cwd;
+  const render = (n: number) => {
+    const start = parts.length - n;
+    const root = `<span class="seg root${parts.length ? "" : " cur"}" data-nav="/">/</span>`;
+    const ellip = start > 0 ? `<span class="sep">/</span><span class="seg ellip" data-more="1" title="显示全部上级目录">…</span>` : "";
+    const segs = parts.slice(start).map((seg, i) => { const idx = start + i; const last = idx === parts.length - 1; return `<span class="sep">/</span><span class="seg ${last ? "cur" : "click"}" data-nav="${esc("/" + parts.slice(0, idx + 1).join("/"))}">${esc(seg)}</span>`; }).join("");
+    return root + ellip + segs;
+  };
+  let n = parts.length;
+  crumb.innerHTML = render(n);
+  // Keep the deepest segments visible when the bar is too narrow (the pane is resizable): "/var/…/app/logs".
+  while (n > 1 && crumb.scrollWidth > crumb.clientWidth + 1) { n--; crumb.innerHTML = render(n); }
+}
+function renderFiles() {
+  const list = $("#fileList")!; const p = activeProfile();
+  const live = p !== null && isConnected(p.id);
+  const dis = (sel: string, d: boolean) => { const el = $<HTMLButtonElement>(sel); if (el) el.disabled = d; };
+  // Every control that talks to the server is disabled offline, so nothing fails with "请先连接" after the fact.
+  dis("#btnUpload", !live); dis("#btnUploadDir", !live); dis("#btnNewDir", !live); dis("#btnNewFile", !live); dis("#btnCdHere", !live);
+  dis("#btnRefresh", !live); dis("#btnHome", !live); dis("#btnUp", !live || state.cwd === "/");
+  dis("#btnBack", !live || !state.navBack.length); dis("#btnForward", !live || !state.navFwd.length);
+  dis("#fileSort", !live);
+  $("#fileCol")!.classList.toggle("is-offline", !live);
+  $("#btnRefresh")!.classList.toggle("spinning", state.fileLoading);
+  if (!state.pathEditing) renderCrumb();
+  $("#btnHidden")!.classList.toggle("active", state.showHidden);
+  $("#btnHidden")!.title = state.showHidden ? "隐藏隐藏文件" : "显示隐藏文件";
+  $("#dropPath")!.textContent = state.cwd || "";
+  if (!p || !live) {
+    list.innerHTML = !p ? "" : state.connecting.has(p.id) ? fileEmpty("activity", "正在连接…") : fileEmpty("server", "未连接", "连接后可浏览远程文件");
+    $("#fileSummary")!.textContent = ""; $("#fileSel")!.textContent = "";
+    return;
+  }
+  const items = visibleEntries();
+  const dirs = items.filter(isDirEntry), files = items.filter((e) => !isDirEntry(e));
+  if (state.cwd === "" && state.fileLoading) list.innerHTML = `<div class="file-loading">${icon("refresh", "ic", "spin")}加载中…</div>`;
+  else {
+    const top = list.scrollTop; // a plain refresh / filter change must not jump the list back to the top
+    list.innerHTML = (dirs.length ? `<div class="file-sub"><span>文件夹</span><span>${dirs.length}</span></div>` : "") + dirs.map(fileRow).join("") + (files.length ? `<div class="file-sub"><span>文件</span><span>${files.length}</span></div>` : "") + files.map(fileRow).join("") || fileEmpty("folder", state.fileQuery.trim() ? "没有匹配的文件" : "空目录");
+    list.scrollTop = top;
+  }
   $("#fileSummary")!.textContent = `${items.length} 项`;
   $("#fileSel")!.textContent = state.sel ? `已选：${state.sel}` : "";
-  ($("#btnHidden") as HTMLButtonElement).classList.toggle("active", state.showHidden);
-  ($("#btnHidden") as HTMLButtonElement).title = state.showHidden ? "隐藏隐藏文件" : "显示隐藏文件";
-  $("#dropPath")!.textContent = state.cwd || "";
-  ($("#btnUpload") as HTMLButtonElement).disabled = !isConnected(p.id);
+  const sortBtn = $("#fileSort")!;
+  sortBtn.textContent = `${SORT_LABEL[state.sort.key]} ${state.sort.desc ? "▾" : "▴"}`;
+  sortBtn.title = `排序：按${SORT_LABEL[state.sort.key]}${state.sort.desc ? "降序" : "升序"}（点击更改）`;
 }
-async function loadFiles(path: string, silent = false) {
+/** Selection only flips a class: re-rendering the list here would reset its scroll position and break double-click. */
+function updateFileSelection() {
+  for (const row of $$(".file-row", $("#fileList")!)) row.classList.toggle("selected", row.dataset.name === state.sel);
+  $("#fileSel")!.textContent = state.sel ? `已选：${state.sel}` : "";
+}
+function scrollSelIntoView() { $(".file-row.selected", $("#fileList")!)?.scrollIntoView({ block: "nearest" }); }
+function selectedEntry() { return state.entries.find((e) => e.name === state.sel) || null; }
+function moveSel(delta: number) {
+  const rows = $$(".file-row", $("#fileList")!); if (!rows.length) return;
+  let idx = rows.findIndex((r) => r.dataset.name === state.sel);
+  idx = idx < 0 ? (delta > 0 ? -1 : rows.length) : idx;
+  idx = Math.max(0, Math.min(rows.length - 1, idx + delta));
+  state.sel = rows[idx].dataset.name || null; updateFileSelection(); scrollSelIntoView();
+}
+function setSort(key: SortKey, desc: boolean) { state.sort = { key, desc }; renderFiles(); if (state.sel) scrollSelIntoView(); persistLayoutDebounced(); }
+let filesReq = 0;
+async function loadFiles(path: string, silent = false, opts: { sel?: string | null; scroll?: ScrollMode; top?: number } = {}) {
   const p = activeProfile(); if (!p || !isConnected(p.id)) { renderFiles(); return; }
+  const list = $("#fileList")!;
+  const keepSel = state.sel, keepTop = list.scrollTop, prevCwd = state.cwd;
+  const reqId = ++filesReq; // only the newest navigation may apply: a slow answer for a directory we left is dropped
   if (!silent) state.fileLoading = true;
+  cancelPathEdit();
   renderFiles();
   try {
     const r = await req<{ path: string; entries: FileEntry[] }>("sftp.list", { profileId: p.id, path });
-    if (state.activeProfileId !== p.id) return;
+    if (reqId !== filesReq || state.activeProfileId !== p.id) return;
+    const same = r.path === prevCwd;
     state.cwd = r.path; state.entries = r.entries; state.fileLoading = false;
+    if (opts.sel !== undefined) state.sel = opts.sel;
+    else state.sel = same && keepSel && r.entries.some((e) => e.name === keepSel) ? keepSel : null;
     const paths = lsGet<Record<string, string>>("paths") || {}; paths[p.id] = r.path; lsSet("paths", paths);
     renderFiles();
+    const mode: ScrollMode = opts.scroll || (same ? "keep" : "top");
+    if (mode === "sel" && state.sel) scrollSelIntoView();
+    else list.scrollTop = mode === "keep" ? (opts.top !== undefined ? opts.top : keepTop) : 0;
   } catch (err) {
+    if (reqId !== filesReq || state.activeProfileId !== p.id) return;
     state.fileLoading = false; renderFiles();
     if (!silent) showToast(`读取目录失败：${errText(err)}`, "err");
   }
 }
-
+/* Navigation: back / forward keep where you came from (directory, selection, scroll offset). */
+const navStep = (): NavStep => ({ path: state.cwd, sel: state.sel, top: $("#fileList")!.scrollTop });
+function goPath(path: string, opts: { sel?: string | null; scroll?: ScrollMode } = {}) {
+  if (path !== state.cwd && state.cwd) { state.navBack.push(navStep()); if (state.navBack.length > 60) state.navBack.shift(); state.navFwd = []; }
+  void loadFiles(path, false, { sel: opts.sel === undefined ? null : opts.sel, scroll: opts.scroll || "top" });
+}
+async function stepHistory(dir: "back" | "fwd") {
+  const from = dir === "back" ? state.navBack : state.navFwd, to = dir === "back" ? state.navFwd : state.navBack;
+  const step = from.pop(); if (!step) return;
+  to.push(navStep());
+  await loadFiles(step.path, false, { sel: step.sel, scroll: step.sel ? "sel" : "keep", top: step.top });
+}
+const goBack = () => stepHistory("back");
+const goForward = () => stepHistory("fwd");
+function goUp() { if (!state.cwd || state.cwd === "/") return; goPath(parentPath(state.cwd), { sel: basename(state.cwd), scroll: "sel" }); }
+const goHome = () => goPath(".", { sel: null, scroll: "top" });
+const refreshFiles = () => (isConnected(state.activeProfileId) ? loadFiles(state.cwd) : Promise.resolve());
+async function openEntry(e: FileEntry) {
+  const p = activeProfile(); if (!p || !isConnected(p.id)) return;
+  const full = joinPath(state.cwd, e.name);
+  if (e.type === "link" && !e.linkTo) {
+    // The worker only resolves the first few symlinks of a directory; look this one up before acting on it.
+    try {
+      const st = await req<FileEntry>("sftp.stat", { profileId: p.id, path: full });
+      e.linkTo = st.type === "dir" ? "dir" : st.type === "file" ? "file" : "other";
+      const cur = state.entries.find((x) => x.name === e.name); if (cur) cur.linkTo = e.linkTo;
+      renderFiles();
+    } catch (err) { showToast(`无法读取链接目标：${errText(err)}`, "err"); return; }
+  }
+  if (isDirEntry(e)) { goPath(full); return; }
+  if (canPreview(e)) void tailInTerminal(e); else void startDownload(e);
+}
+/* Click the path bar to type a path (Enter jumps, Tab completes against the remote directory). */
+const expandTilde = (v: string) => (v === "~" ? "." : v.startsWith("~/") ? v.slice(2) : v);
+function beginPathEdit() {
+  const p = activeProfile(); if (!p || !isConnected(p.id) || state.pathEditing) return;
+  state.pathEditing = true;
+  const crumb = $("#pathCrumb")!;
+  crumb.classList.add("editing");
+  crumb.innerHTML = `<input id="pathInput" class="path-input" spellcheck="false" autocomplete="off" placeholder="输入远程路径，Enter 跳转 · Tab 补全" value="${esc(state.cwd || "/")}" />`;
+  const inp = $<HTMLInputElement>("#pathInput")!;
+  inp.addEventListener("keydown", onPathKey);
+  inp.addEventListener("blur", () => { if (state.pathEditing) cancelPathEdit(); });
+  inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length);
+}
+function cancelPathEdit() {
+  if (!state.pathEditing) return;
+  state.pathEditing = false;
+  $("#pathCrumb")!.classList.remove("editing");
+  renderCrumb();
+}
+async function onPathKey(ev: KeyboardEvent) {
+  const inp = ev.target as HTMLInputElement;
+  if (ev.key === "Enter") {
+    ev.preventDefault();
+    const target = expandTilde(inp.value.trim()) || "/";
+    state.pathEditing = false;
+    goPath(target, { sel: null, scroll: "top" });
+  } else if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); cancelPathEdit(); $("#fileList")!.focus({ preventScroll: true }); }
+  else if (ev.key === "Tab") {
+    ev.preventDefault();
+    const at = inp.selectionStart ?? inp.value.length;
+    const head = inp.value.slice(0, at), tail = inp.value.slice(at);
+    const done = await completePath(head);
+    if (state.pathEditing && inp.isConnected) { inp.value = done + tail; const pos = done.length; inp.setSelectionRange(pos, pos); }
+  }
+}
+async function completePath(value: string): Promise<string> {
+  const p = activeProfile(); if (!p) return value;
+  const slash = value.lastIndexOf("/");
+  const dirPart = slash >= 0 ? value.slice(0, slash + 1) : "";
+  const prefix = slash >= 0 ? value.slice(slash + 1) : value;
+  const dir = expandTilde(dirPart || ".");
+  let entries: FileEntry[];
+  try {
+    entries = state.cwd && (dirPart === state.cwd + "/" || (state.cwd === "/" && dirPart === "/")) ? state.entries : (await req<{ entries: FileEntry[] }>("sftp.list", { profileId: p.id, path: dir })).entries;
+  } catch { return value; }
+  const names = entries.filter((e) => e.name.startsWith(prefix) && (prefix.startsWith(".") || !e.name.startsWith("."))).map((e) => e.name).sort((a, b) => a.localeCompare(b));
+  if (!names.length) return value;
+  let out = names[0];
+  if (names.length > 1) { let i = 0; while (i < out.length && names.every((n) => n[i] === out[i])) i++; out = out.slice(0, i); }
+  const hit = entries.find((e) => e.name === out);
+  return dirPart + out + (names.length === 1 && hit && (isDirEntry(hit) || (hit.type === "link" && !hit.linkTo)) ? "/" : "");
+}
 /* ── Rendering: transfers / history / dock / status ── */
 function allXferRows(): Array<TransferInfo & { queued?: boolean }> {
   const rows: Array<TransferInfo & { queued?: boolean }> = [];
@@ -606,14 +865,15 @@ function recordUserCommand(tab: TermTab, p: Profile, cmd: string, blocked = fals
   // Commands that touch the filesystem deserve a quiet file-list refresh (debounced, only for the active server)
   if (!blocked && p.id === state.activeProfileId && FS_TOUCHING.test(cmd)) scheduleFilesRefresh();
 }
-async function openNewTab(profileId = state.activeProfileId, opts: { cwd?: string; focus?: boolean } = {}): Promise<TermTab | null> {
+async function openNewTab(profileId = state.activeProfileId, opts: { cwd?: string; focus?: boolean; label?: string } = {}) {
   const p = profileById(profileId);
   if (!p) { showToast("请先选择一台服务器", "warn"); return null; }
-  if (!isConnected(profileId)) { const ok = await connectProfile(profileId, { openTerminal: false }); if (!ok) return null; }
+  // Connections are always the user's own call: the terminal buttons never dial out on their own.
+  if (!isConnected(profileId)) { showToast(`请先连接「${p.name}」（双击服务器或点击「连接」）`, "warn"); pulseConnect(); return null; }
   const page = document.createElement("div");
   page.className = "term-page";
   $("#termHost")!.appendChild(page);
-  const tab: TermTab = { id: uid("tab"), streamId: null, profileId, title: `shell-${state.tabs.filter((t) => t.profileId === profileId).length + 1}`, status: "opening", page, term: null, fit: null, search: null, openedAt: Date.now() };
+  const tab: TermTab = { id: uid("tab"), streamId: null, profileId, title: `shell-${state.tabs.filter((t) => t.profileId === profileId).length + 1}`, label: opts.label, status: "opening", page, term: null, fit: null, search: null, openedAt: Date.now() };
   state.tabs.push(tab);
   setActiveTab(tab.id, opts.focus !== false);
   const term = ensureTerminal(tab);
@@ -651,7 +911,8 @@ function cycleTab(dir: 1 | -1) {
   const next = state.tabs[(idx + dir + state.tabs.length) % state.tabs.length];
   setActiveTab(next.id);
 }
-function ensureTabFor(profileId: string) { const t = state.tabs.find((x) => x.profileId === profileId && x.status === "open"); if (t) setActiveTab(t.id); else void openNewTab(profileId); }
+/** Brings a real shell of that server to the front (preview tabs running `tail` don't count), opening one if needed. */
+function ensureTabFor(profileId: string) { const live = state.tabs.filter((x) => x.profileId === profileId && x.status === "open"); const t = live.find((x) => !x.label) || live[0]; if (t) setActiveTab(t.id); else void openNewTab(profileId); }
 function fitActive() { const t = activeTab(); if (!t || !t.term) return; try { t.fit?.fit(); } catch { /* ignore */ } }
 function tabForStream(streamId: string): TermTab | null { const id = streamToTab.get(streamId); return id ? state.tabs.find((t) => t.id === id) || null : null; }
 function writeTerm(tab: TermTab, bytes: Uint8Array) {
@@ -674,7 +935,7 @@ function appendScrollback(tab: TermTab, bytes: Uint8Array) {
 }
 function mergeTail(a: Uint8Array, b: Uint8Array, max: number) { const all = new Uint8Array(a.length + b.length); all.set(a, 0); all.set(b, a.length); return all.length > max ? all.slice(all.length - max) : all; }
 function persistTabs() {
-  lsSet("tabs", { activeTabId: state.activeTabId, bootId: state.bootId, tabs: state.tabs.slice(0, 12).map((t) => ({ id: t.id, streamId: t.streamId, lastStreamId: t.lastStreamId, profileId: t.profileId, title: t.title, status: t.status, openedAt: t.openedAt })) });
+  lsSet("tabs", { activeTabId: state.activeTabId, bootId: state.bootId, tabs: state.tabs.slice(0, 12).map((t) => ({ id: t.id, streamId: t.streamId, lastStreamId: t.lastStreamId, profileId: t.profileId, title: t.title, label: t.label, status: t.status, openedAt: t.openedAt })) });
 }
 async function restoreTabs() {
   const saved = lsGet<{ activeTabId?: string; tabs?: Array<Partial<TermTab>> }>("tabs");
@@ -682,7 +943,7 @@ async function restoreTabs() {
   for (const st of saved.tabs) {
     const p = profileById(st.profileId || ""); if (!p || !st.id) continue;
     const page = document.createElement("div"); page.className = "term-page"; $("#termHost")!.appendChild(page);
-    const tab: TermTab = { id: st.id, streamId: st.streamId || null, profileId: p.id, title: st.title || "shell", status: "exited", page, term: null, fit: null, search: null, openedAt: st.openedAt || Date.now() };
+    const tab: TermTab = { id: st.id, streamId: st.streamId || null, profileId: p.id, title: st.title || "shell", label: st.label, status: "exited", page, term: null, fit: null, search: null, openedAt: st.openedAt || Date.now() };
     const shell = tab.streamId ? state.shells.get(tab.streamId) : null;
     if (shell?.alive) { tab.status = "open"; tab.needsSnapshot = true; streamToTab.set(tab.streamId!, tab.id); }
     else { tab.lastStreamId = st.lastStreamId || st.streamId || undefined; tab.streamId = null; tab.lastExit = "会话已结束"; const cached = tab.lastStreamId ? lsGet<string>("scroll:" + tab.lastStreamId) : null; if (cached) tab.cachedScroll = cached; }
@@ -701,7 +962,7 @@ async function restoreTabs() {
 function explainRestored(tab: TermTab) {
   if (!tab.term) return;
   if (tab.cachedScroll) { try { tab.term.write(b64ToU8(tab.cachedScroll)); } catch { /* ignore */ } }
-  tab.term.write(`\r\n\x1b[90m[会话已结束：后台进程已回收或连接已断开。按 Ctrl+Shift+T 新建终端]\x1b[0m\r\n`);
+  tab.term.write(`\r\n\x1b[90m[会话已结束：面板关闭后连接会自动断开。双击服务器或点击「连接」重新连接]\x1b[0m\r\n`);
 }
 /* openSearch / closeSearch */
 function openSearch() { $("#termSearch")!.classList.add("open"); $("#termSearchInput")!.focus(); }
@@ -766,7 +1027,9 @@ async function connectProfile(profileId: string, opts: { password?: string; pass
   const p = profileById(profileId); if (!p) return false;
   if (isConnected(profileId)) { if (opts.openTerminal !== false) ensureTabFor(profileId); return true; }
   if (state.connecting.has(profileId)) return false;
-  state.connecting.add(profileId); renderServers(); renderHeader(); renderFiles(); refreshOverlay();
+  state.connecting.add(profileId);
+  delete state.lastError[profileId]; delete state.disconnectedAt[profileId];
+  renderServers(); renderHeader(); renderFiles(); refreshOverlay();
   const finish = () => { state.connecting.delete(profileId); renderServers(); renderHeader(); renderFiles(); refreshOverlay(); };
   try {
     const r = await req<{ ok: boolean; profile: Profile; session: SessionInfo }>("ssh.connect", { profileId, password: opts.password, passphrase: opts.passphrase, privateKey: opts.privateKey });
@@ -787,6 +1050,8 @@ async function connectProfile(profileId: string, opts: { password?: string; pass
       if (!values) return false;
       return await connectProfile(profileId, { ...opts, ...values });
     }
+    // Remember why it failed so the terminal card can show the reason next to its "重试" button.
+    if (e.code !== "HOSTKEY_UNKNOWN" && e.code !== "HOSTKEY_DENIED") state.lastError[profileId] = { at: Date.now(), text: e.message || "未知错误" };
     finish();
     if (e.code === "HOSTKEY_UNKNOWN" || e.code === "HOSTKEY_DENIED") { if (!isModalOpen("hostKeyModal") && !isModalOpen("hostKeyChangedModal")) showToast("服务器指纹校验未通过，连接已阻止", "err"); return false; }
     log("warn", `connect ${p.name}: ${e.raw}`);
@@ -894,6 +1159,9 @@ function openProfileModal(p?: Profile) {
   ($("#pfKeepalive") as HTMLInputElement).value = String(p?.keepaliveSec || 15);
   ($("#pfTimeout") as HTMLInputElement).value = String(p?.timeoutSec || 20);
   const tr = $("#pfTestResult")!; tr.className = "test-result"; tr.textContent = "";
+  // New server: "保存并连接" is the primary action. Editing an existing one: plain "保存" is.
+  $("#btnPfSave")!.classList.toggle("primary", !p);
+  $("#btnPfSaveOnly")!.classList.toggle("primary", Boolean(p));
   void loadSecretsMap().then((map) => { const s = map[p?.id || ""]; const ph = $("#pfPassword") as HTMLInputElement; ph.placeholder = s?.password ? "已保存（留空保持不变）" : "登录密码"; ($("#pfPassphrase") as HTMLInputElement).placeholder = s?.passphrase ? "已保存（留空保持不变）" : "私钥未加密则留空"; ($("#pfPrivateKey") as HTMLTextAreaElement).placeholder = s?.privateKey ? "已保存（留空保持不变）" : "-----BEGIN OPENSSH PRIVATE KEY-----"; });
   openModal("profileModal");
   setTimeout(() => { (p ? $<HTMLInputElement>("#pfName") : $<HTMLInputElement>("#pfQuick"))?.focus(); }, 40);
@@ -916,12 +1184,13 @@ function readProfileForm() {
   };
   return { profile, secrets };
 }
-async function saveProfileAndConnect() {
+async function saveProfileAndConnect(connectAfter: boolean) {
   const { profile, secrets } = readProfileForm();
   if (!profile.name) { showToast("请填写服务器名称", "warn"); $("#pfName")!.focus(); return; }
   if (!profile.host) { showToast("请填写主机地址", "warn"); $("#pfHost")!.focus(); return; }
   if (!profile.username) { showToast("请填写用户名", "warn"); $("#pfUser")!.focus(); return; }
-  const btn = $("#btnPfSave") as HTMLButtonElement; btn.disabled = true;
+  const btns = [$("#btnPfSave") as HTMLButtonElement, $("#btnPfSaveOnly") as HTMLButtonElement];
+  btns.forEach((b) => (b.disabled = true));
   try {
     const saved = await req<Profile>("ssh.saveProfile", { profile });
     const map = await loadSecretsMap();
@@ -935,12 +1204,15 @@ async function saveProfileAndConnect() {
     closeModal("profileModal");
     await refreshState();
     await selectServer(saved.id);
-    const overrides = saved.saveSecrets ? {} : { password: secrets.password, passphrase: secrets.passphrase, privateKey: secrets.privateKey };
-    void connectProfile(saved.id, { ...overrides, openTerminal: true });
-    showToast(saved.saveSecrets ? `已保存 ${saved.name}，正在连接…` : `已保存 ${saved.name}（凭据不落盘）`, "ok");
+    // Saving is not connecting: the server is only dialed when the user chose "保存并连接".
+    if (connectAfter) {
+      const overrides = saved.saveSecrets ? {} : { password: secrets.password, passphrase: secrets.passphrase, privateKey: secrets.privateKey };
+      void connectProfile(saved.id, { ...overrides, openTerminal: true });
+      showToast(saved.saveSecrets ? `已保存 ${saved.name}，正在连接…` : `已保存 ${saved.name}（凭据不落盘）`, "ok");
+    } else showToast(`已保存 ${saved.name}`, "ok");
   } catch (err) {
     showToast(`保存失败：${errText(err)}`, "err");
-  } finally { btn.disabled = false; }
+  } finally { btns.forEach((b) => (b.disabled = false)); }
 }
 async function testProfileFromForm() {
   const { profile, secrets } = readProfileForm();
@@ -974,7 +1246,8 @@ async function deleteProfileFlow(p: Profile) {
     const map = await loadSecretsMap(); delete map[p.id]; await saveSecretsMap(map);
     for (const t of state.tabs.filter((x) => x.profileId === p.id)) await closeTab(t.id);
     await refreshState();
-    if (state.activeProfileId === p.id) { const next = state.profiles[0]; if (next) await selectServer(next.id); else { state.activeProfileId = ""; renderServers(); renderHeader(); renderTabs(); renderFiles(); } }
+    delete state.lastError[p.id]; delete state.disconnectedAt[p.id];
+    if (state.activeProfileId === p.id) { const next = state.profiles[0]; if (next) await selectServer(next.id); else { state.activeProfileId = ""; renderServers(); renderHeader(); renderTabs(); renderFiles(); refreshOverlay(); renderStatus(); } }
     showToast(`已删除 ${p.name}`, "ok");
   } catch (err) { showToast(`删除失败：${errText(err)}`, "err"); }
 }
@@ -993,35 +1266,39 @@ async function refreshState() {
 }
 
 /* ── Files pane actions ── */
-function selectedEntry() { return state.entries.find((e) => e.name === state.sel) || null; }
-async function navigate(path: string) { await loadFiles(path); }
 async function fileAction(act: string, entry: FileEntry) {
   const p = activeProfile(); if (!p || !isConnected(p.id)) { showToast("请先连接服务器", "warn"); return; }
   const full = joinPath(state.cwd, entry.name);
   try {
+    if (act === "open") { await openEntry(entry); return; }
     if (act === "download") { await startDownload(entry); return; }
     if (act === "rename") {
       const name = await askText("重命名", "新名称", entry.name, full);
       if (!name || name === entry.name) return;
-      if (name.includes("/")) { showToast("名称不能包含 /", "warn"); return; }
+      if (name.includes("/") || name === "." || name === "..") { showToast("名称不能包含 /，也不能是 . 或 ..", "warn"); return; }
       await req("sftp.rename", { profileId: p.id, from: full, to: joinPath(state.cwd, name) });
-      state.sel = name; await loadFiles(state.cwd, true);
+      await loadFiles(state.cwd, true, { sel: name, scroll: "sel" });
     } else if (act === "perm") {
       openPermModal(entry);
     } else if (act === "delete") {
-      const isDir = entry.type === "dir" && entry.linkTo !== "file";
+      // Say exactly what will be removed: a symlink is only the link itself, a folder goes with all of its content.
+      const isLink = entry.type === "link";
       let recursive = false;
-      if (isDir) {
-        const choice = await askConfirm("删除文件夹", `<b>${esc(full)}</b>${entry.type === "link" ? "（符号链接本身）" : ""}：<ul style="margin:6px 0 0 16px"><li>「删除」仅删除空目录</li><li>需要连同内容一起删除时，请点击「递归删除」</li></ul>`, { okLabel: "递归删除", danger: true });
-        if (!choice) return;
-        recursive = true;
-        if (entry.type === "link") recursive = false;
+      if (isDirEntry(entry)) {
+        const body = isLink
+          ? `<b>${esc(full)}</b> 是一个符号链接，只会删除链接本身，不会影响它指向的目录。`
+          : `<b>${esc(full)}</b> 及其内的全部内容将从服务器删除，不可恢复。`;
+        if (!(await askConfirm(isLink ? "删除符号链接" : "删除文件夹", body, { okLabel: "删除", danger: true }))) return;
+        recursive = !isLink;
       } else {
-        if (!(await askConfirm("删除文件", `<b>${esc(full)}</b> 将从服务器删除（${fmtSize(entry.size)}），不可恢复。`, { okLabel: "删除", danger: true }))) return;
+        const body = isLink
+          ? `<b>${esc(full)}</b> 是一个符号链接，只会删除链接本身，不会影响它指向的文件。`
+          : `<b>${esc(full)}</b> 将从服务器删除（${fmtSize(entry.size)}），不可恢复。`;
+        if (!(await askConfirm(isLink ? "删除符号链接" : "删除文件", body, { okLabel: "删除", danger: true }))) return;
       }
       await req("sftp.delete", { profileId: p.id, path: full, recursive });
       if (state.sel === entry.name) state.sel = null;
-      await loadFiles(state.cwd, true);
+      await loadFiles(state.cwd, true, { sel: null });
       showToast(`已删除 ${entry.name}`, "ok");
     }
   } catch (err) { showToast(`操作失败：${errText(err)}`, "err"); }
@@ -1030,14 +1307,16 @@ async function createNew(kind: "dir" | "file") {
   const p = activeProfile(); if (!p || !isConnected(p.id)) { showToast("请先连接服务器", "warn"); return; }
   const name = await askText(kind === "dir" ? "新建文件夹" : "新建文件", "名称", "", `将创建在 ${state.cwd}`);
   if (!name) return;
-  if (name.includes("/")) { showToast("名称不能包含 /", "warn"); return; }
-  try { await req(kind === "dir" ? "sftp.mkdir" : "sftp.touch", { profileId: p.id, path: joinPath(state.cwd, name) }); state.sel = name; await loadFiles(state.cwd, true); }
-  catch (err) { showToast(`创建失败：${errText(err)}`, "err"); }
+  if (name.includes("/") || name === "." || name === "..") { showToast("名称不能包含 /，也不能是 . 或 ..", "warn"); return; }
+  try {
+    await req(kind === "dir" ? "sftp.mkdir" : "sftp.touch", { profileId: p.id, path: joinPath(state.cwd, name) });
+    await loadFiles(state.cwd, true, { sel: name, scroll: "sel" });
+  } catch (err) { showToast(`创建失败：${errText(err)}`, "err"); }
 }
 function openPermModal(entry: FileEntry) {
   const p = activeProfile(); if (!p) return;
   const full = joinPath(state.cwd, entry.name);
-  $("#permPath")!.textContent = `${full} · ${entry.perms} · ${entry.owner}${entry.group ? ":" + entry.group : ""}`;
+  $("#permPath")!.textContent = `${full} · ${entry.perms} · ${entry.owner}${entry.group ? ":" + entry.group : ""}${entry.type === "link" ? " · 符号链接：修改的是它指向的目标" : ""}`;
   ($("#permOct") as HTMLInputElement).value = "0" + (entry.mode & 0o777).toString(8).padStart(3, "0");
   ($("#permRecursive") as HTMLInputElement).checked = false;
   $("#permRecursive")!.closest("label")!.style.display = entry.type === "dir" ? "" : "none";
@@ -1061,15 +1340,16 @@ permInputs.forEach((c) => c.addEventListener("change", () => syncPerm(false)));
 $("#permOct")!.addEventListener("input", () => syncPerm(true));
 async function cdInTerminal(path: string) {
   const p = activeProfile(); if (!p || !isConnected(p.id)) return;
-  const tab = state.tabs.find((t) => t.profileId === p.id && t.status === "open") || (await openNewTab(p.id, { focus: true }));
+  // Reuse a real shell; a preview tab (running `tail`) is left alone.
+  const tab = state.tabs.find((t) => t.profileId === p.id && t.status === "open" && !t.label) || (await openNewTab(p.id, { focus: true }));
   if (tab?.streamId) { setActiveTab(tab.id); sendToTerm(tab, `cd -- ${shellQuote(path)}\n`); tab.term?.focus(); }
 }
-async function tailInTerminal(entry: FileEntry) {
+/** Preview a remote file in its own terminal tab (`tail`), or follow a log with `tail -f`. */
+async function tailInTerminal(entry: FileEntry, follow = false) {
   const p = activeProfile(); if (!p || !isConnected(p.id)) return;
-  const tab = await openNewTab(p.id, { focus: true });
-  if (tab?.streamId) sendToTerm(tab, `tail -n 200 -- ${shellQuote(joinPath(state.cwd, entry.name))}\n`);
+  const tab = await openNewTab(p.id, { focus: true, label: entry.name });
+  if (tab?.streamId) sendToTerm(tab, `${follow ? "tail -n 50 -f" : "tail -n 200"} -- ${shellQuote(joinPath(state.cwd, entry.name))}\n`);
 }
-
 /* ── Upload engine (chunked, 4-chunk ack window) ── */
 let conflictAllChoice: string | null = null;
 function enqueueUploads(items: Array<{ file: File; relPath: string }>) {
@@ -1230,7 +1510,8 @@ function scheduleHistoryReload() { window.clearTimeout(histReloadTimer); histRel
 let filesRefreshTimer = 0;
 function scheduleFilesRefresh() { window.clearTimeout(filesRefreshTimer); filesRefreshTimer = window.setTimeout(() => { if (state.activeProfileId && isConnected(state.activeProfileId)) void loadFiles(state.cwd, true); }, 800); }
 const grey = (s: string) => `\x1b[90m${String(s || "").replace(/\x1b/g, "").split("\n").slice(0, 40).join("\n").slice(0, 6000)}\x1b[0m`;
-function aiTabFor(profileId: string): TermTab | null { const a = activeTab(); return a && a.profileId === profileId && a.status === "open" ? a : state.tabs.find((t) => t.profileId === profileId && t.status === "open") || null; }
+/** AI activity is mirrored into a real shell of that server, never into a file preview tab. */
+function aiTabFor(profileId: string): TermTab | null { const live = state.tabs.filter((t) => t.profileId === profileId && t.status === "open" && !t.label); const a = activeTab(); return live.includes(a as TermTab) ? a : live[0] || null; }
 function onAiActivity(a: Record<string, any>) {
   scheduleHistoryReload();
   const tool = String(a.tool || ""), cmd = String(a.cmd || ""), reason = String(a.reason || "");
@@ -1301,21 +1582,23 @@ let layoutSaveTimer = 0;
 function persistLayoutDebounced() { window.clearTimeout(layoutSaveTimer); layoutSaveTimer = window.setTimeout(() => void persistLayout(), 400); }
 async function persistLayout() {
   const s = document.documentElement.style;
-  await storageSet(KEY_LAYOUT, { navW: s.getPropertyValue("--nav-w"), fileW: s.getPropertyValue("--file-w"), dockH: s.getPropertyValue("--dock-h"), filesHidden: document.documentElement.classList.contains("files-hidden"), filesOpen: document.documentElement.classList.contains("files-open"), showHidden: state.showHidden, dock: state.dock });
+  await storageSet(KEY_LAYOUT, { navW: s.getPropertyValue("--nav-w"), fileW: s.getPropertyValue("--file-w"), dockH: s.getPropertyValue("--dock-h"), filesHidden: document.documentElement.classList.contains("files-hidden"), filesOpen: document.documentElement.classList.contains("files-open"), showHidden: state.showHidden, dock: state.dock, sort: state.sort });
 }
 async function restoreLayout() {
-  const l = await storageGet<Record<string, string | boolean> | null>(KEY_LAYOUT, null);
+  const l = await storageGet<Record<string, unknown> | null>(KEY_LAYOUT, null);
   if (!l) return;
   const s = document.documentElement.style;
   if (l.navW) s.setProperty("--nav-w", String(l.navW)); if (l.fileW) s.setProperty("--file-w", String(l.fileW)); if (l.dockH) s.setProperty("--dock-h", String(l.dockH));
   document.documentElement.classList.toggle("files-hidden", Boolean(l.filesHidden)); document.documentElement.classList.toggle("files-open", Boolean(l.filesOpen));
   state.showHidden = l.showHidden !== false;
+  const sort = l.sort as { key?: string; desc?: boolean } | undefined;
+  if (sort && (sort.key === "name" || sort.key === "size" || sort.key === "mtime")) state.sort = { key: sort.key, desc: Boolean(sort.desc) };
   if (l.dock === "xfer" || l.dock === "hist" || l.dock === "none") setDock(l.dock);
 }
 function computeLayout() {
   const w = $("#appShell")?.clientWidth || window.innerWidth;
   const layout = w >= 1040 ? "wide" : w >= 700 ? "medium" : "narrow";
-  if (layout !== state.layout) { state.layout = layout; document.documentElement.dataset.layout = layout; if (layout === "wide") document.documentElement.classList.remove("files-open"); requestAnimationFrame(fitActive); }
+  if (layout !== state.layout) { state.layout = layout; document.documentElement.dataset.layout = layout; if (layout === "wide") document.documentElement.classList.remove("files-open"); refreshOverlay(); requestAnimationFrame(fitActive); }
 }
 function toggleFilesPane() {
   const h = document.documentElement;
@@ -1338,59 +1621,243 @@ function initResizers() {
   new ResizeObserver(() => { const h = dock.getBoundingClientRect().height; if (h > 60 && Math.abs(h - (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--dock-h")) || 0)) > 2) { document.documentElement.style.setProperty("--dock-h", `${Math.round(h)}px`); persistLayoutDebounced(); } }).observe(dock);
 }
 
+/* ── Context menus (servers, files, sort) ── */
+interface MenuItem { label: string; icon?: string; danger?: boolean; disabled?: boolean; checked?: boolean; hint?: string; on: () => void }
+type MenuRow = MenuItem | "-";
+let ctxMenuEl: HTMLDivElement | null = null;
+let ctxMenuCleanup: (() => void) | null = null;
+function closeMenu() { ctxMenuEl?.remove(); ctxMenuEl = null; ctxMenuCleanup?.(); ctxMenuCleanup = null; }
+/** Opens a small popup menu at a point, or flush with the bottom-right corner of an anchor element. */
+function openMenu(items: Array<MenuRow | null | undefined | false>, at: { x: number; y: number } | HTMLElement): void {
+  closeMenu();
+  const rows = items.filter(Boolean) as MenuRow[];
+  if (!rows.length) return;
+  const el = document.createElement("div");
+  el.className = "ctx-menu";
+  el.innerHTML = rows.map((it, i) => (it === "-" ? `<div class="sep"></div>` : `<button type="button" data-mi="${i}" class="${it.danger ? "danger" : ""}"${it.disabled ? " disabled" : ""}><span class="mi">${it.checked ? icon("check", "ic-xs") : it.icon ? icon(it.icon, "ic-xs") : ""}</span><span class="lb">${esc(it.label)}</span>${it.hint ? `<span class="hint">${esc(it.hint)}</span>` : ""}</button>`)).join("");
+  document.body.appendChild(el);
+  ctxMenuEl = el;
+  let x: number, y: number;
+  if (at instanceof HTMLElement) {
+    const r = at.getBoundingClientRect();
+    x = r.right - el.offsetWidth; y = r.bottom + 4;
+    if (y + el.offsetHeight > window.innerHeight - 6) y = r.top - el.offsetHeight - 4;
+  } else { x = at.x; y = at.y; }
+  el.style.left = `${Math.max(6, Math.min(x, window.innerWidth - el.offsetWidth - 6))}px`;
+  el.style.top = `${Math.max(6, Math.min(y, window.innerHeight - el.offsetHeight - 6))}px`;
+  el.addEventListener("click", (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>("[data-mi]");
+    if (!b) return;
+    const it = rows[Number(b.dataset.mi)];
+    closeMenu();
+    if (it && it !== "-" && !it.disabled) it.on();
+  });
+  const outside = (e: Event) => { if (!ctxMenuEl?.contains(e.target as Node)) closeMenu(); };
+  const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); closeMenu(); } };
+  const dismiss = () => closeMenu();
+  document.addEventListener("mousedown", outside, true);
+  document.addEventListener("keydown", onKey, true);
+  window.addEventListener("blur", dismiss);
+  window.addEventListener("resize", dismiss);
+  ctxMenuCleanup = () => { document.removeEventListener("mousedown", outside, true); document.removeEventListener("keydown", onKey, true); window.removeEventListener("blur", dismiss); window.removeEventListener("resize", dismiss); };
+}
+function serverMenu(p: Profile, at: { x: number; y: number } | HTMLElement) {
+  const live = isConnected(p.id);
+  openMenu([
+    live
+      ? { label: "断开连接", icon: "power", on: () => void disconnectProfile(p.id) }
+      : { label: p.autoTerminal ? "连接并打开终端" : "连接", icon: "plug", hint: "双击", disabled: state.connecting.has(p.id), on: () => void connectProfile(p.id, { openTerminal: true }) },
+    "-",
+    { label: "编辑服务器…", icon: "pencil", on: () => openProfileModal(p) },
+    { label: "复制 SSH 命令", icon: "copy", hint: sshCommand(p), on: () => copyText(sshCommand(p)) },
+    "-",
+    { label: "忘记主机指纹", icon: "shield", on: () => void forgetHostKey(p) },
+    { label: "删除服务器…", icon: "trash", danger: true, on: () => void deleteProfileFlow(p) },
+  ], at);
+}
+function fileMenu(e: FileEntry, at: { x: number; y: number } | HTMLElement) {
+  const p = activeProfile(); if (!p || !isConnected(p.id)) return;
+  const dir = isDirEntry(e);
+  openMenu([
+    dir ? { label: "进入", icon: "folderOpen", hint: "Enter", on: () => void openEntry(e) } : { label: "下载", icon: "download", on: () => void startDownload(e) },
+    !dir && e.type === "file" && canPreview(e) ? { label: "预览（tail 查看）", icon: "scrollText", on: () => void tailInTerminal(e) } : null,
+    !dir && e.type === "file" && /\.(log|out)$/i.test(e.name) ? { label: "tail -f 跟踪日志", icon: "terminal", on: () => void tailInTerminal(e, true) } : null,
+    "-",
+    { label: "重命名", icon: "pencil", hint: "F2", on: () => void fileAction("rename", e) },
+    { label: "修改权限", icon: "key", on: () => openPermModal(e) },
+    { label: "复制路径", icon: "copy", on: () => copyText(joinPath(state.cwd, e.name)) },
+    "-",
+    { label: dir ? "删除文件夹" : "删除", icon: "trash", danger: true, hint: "Del", on: () => void fileAction("delete", e) },
+  ], at);
+}
+const toggleHidden = () => { state.showHidden = !state.showHidden; renderFiles(); persistLayoutDebounced(); };
+const sortItems = (): Array<MenuRow> => [
+  ...(["name", "size", "mtime"] as SortKey[]).map((k) => ({ label: `按${SORT_LABEL[k]}排序`, checked: state.sort.key === k, on: () => setSort(k, state.sort.desc) })),
+  { label: state.sort.desc ? "切换为升序" : "切换为降序", icon: "sort", on: () => setSort(state.sort.key, !state.sort.desc) },
+];
+function fileListMenu(at: { x: number; y: number } | HTMLElement) {
+  const p = activeProfile(); if (!p || !isConnected(p.id)) return;
+  openMenu([
+    { label: "刷新", icon: "refresh", hint: "F5", on: () => void refreshFiles() },
+    "-",
+    { label: "上传文件到此目录…", icon: "upload", on: () => void pickAndUpload(false) },
+    { label: "上传文件夹到此目录…", icon: "folderOpen", on: () => void pickAndUpload(true) },
+    { label: "新建文件夹", icon: "folderPlus", on: () => void createNew("dir") },
+    { label: "新建文件", icon: "filePlus", on: () => void createNew("file") },
+    { label: "在终端中打开此目录", icon: "login", on: () => void cdInTerminal(state.cwd) },
+    "-",
+    { label: state.showHidden ? "隐藏隐藏文件" : "显示隐藏文件", icon: state.showHidden ? "eyeOff" : "eye", on: toggleHidden },
+    "-",
+    ...sortItems(),
+  ], at);
+}
+
 /* ── Event delegation ── */
 function bindStatic() {
+  /* Mouse back / forward buttons browse the file pane history. */
+  document.addEventListener("mousedown", (e) => {
+    if ((e.button === 3 || e.button === 4) && (e.target as HTMLElement).closest?.("#fileCol")) { e.preventDefault(); if (e.button === 3) void goBack(); else void goForward(); }
+  });
   document.addEventListener("click", (e) => {
     const t = e.target as HTMLElement;
+    if (t.closest(".ctx-menu")) return;
     const close = t.closest("[data-close]"); if (close) { closeModal(close.closest(".modal-backdrop")!.id); return; }
-    const srv = t.closest<HTMLElement>("[data-srv]"); if (srv) { const id = srv.dataset.srv!; if (t.closest("[data-act]")) return; void onServerClick(id); return; }
-    const act = t.closest<HTMLElement>("[data-act]"); if (act) { const p = profileById(act.closest<HTMLElement>("[data-srv]")!.dataset.srv!); if (!p) return; const a = act.dataset.act; if (a === "edit") openProfileModal(p); else if (a === "copy") copyText(`ssh -p ${p.port} ${p.username}@${p.host}`); else if (a === "del") void deleteProfileFlow(p); return; }
+    const srv = t.closest<HTMLElement>("[data-srv]");
+    if (srv) {
+      const id = srv.dataset.srv!;
+      const act = t.closest<HTMLElement>("[data-act]");
+      if (act) { const p = profileById(id); if (p) void onServerAction(act.dataset.act!, p); return; }
+      void onServerClick(id); // a single click only selects: connecting takes a double-click, Enter or the 连接 button
+      return;
+    }
     const tabx = t.closest<HTMLElement>("[data-tabx]"); if (tabx) { e.stopPropagation(); void closeTab(tabx.dataset.tabx!); return; }
     const tab = t.closest<HTMLElement>("[data-tab]"); if (tab) { setActiveTab(tab.dataset.tab!); return; }
     const docktab = t.closest<HTMLElement>("[data-docktab]"); if (docktab) { setDock(docktab.dataset.docktab as "none"); return; }
     if (t.closest("[data-dockswap]")) { setDock(state.dock === "xfer" ? "hist" : "xfer"); return; }
-    const nav = t.closest<HTMLElement>("#pathCrumb [data-nav]"); if (nav) { if (nav.dataset.nav !== undefined && nav.dataset.nav !== "" && nav.dataset.nav !== state.cwd) void navigate(nav.dataset.nav!); return; }
+    if (t.closest("#pathCrumb")) {
+      if (state.pathEditing) return;
+      const more = t.closest<HTMLElement>("[data-more]"), seg = t.closest<HTMLElement>(".seg[data-nav]");
+      if (more) {
+        const parts = state.cwd.split("/").filter(Boolean);
+        openMenu(parts.map((_, i) => ({ label: "/" + parts.slice(0, i + 1).join("/"), on: () => goPath("/" + parts.slice(0, i + 1).join("/")) })), seg!);
+      } else if (seg) { if (seg.dataset.nav !== state.cwd) goPath(seg.dataset.nav!); }
+      else beginPathEdit();
+      return;
+    }
     const fr = t.closest<HTMLElement>(".file-row");
     if (fr) {
-      const name = fr.dataset.name!; const entry = state.entries.find((x) => x.name === name); if (!entry) return;
+      const entry = state.entries.find((x) => x.name === fr.dataset.name); if (!entry) return;
       const fa = t.closest<HTMLElement>("[data-fact]");
-      if (fa) { e.stopPropagation(); void fileAction(fa.dataset.fact!, entry); return; }
-      state.sel = name; renderFiles(); return;
+      // The second click of a double-click that lands on a row button must not re-trigger the dialog it just opened.
+      if (fa) { if ((e as MouseEvent).detail >= 2) return; void fileAction(fa.dataset.fact!, entry); return; }
+      state.sel = fr.dataset.name || null; updateFileSelection();
+      return;
     }
     const hf = t.closest<HTMLElement>("[data-hfilter]"); if (hf) { state.hfilter = hf.dataset.hfilter as typeof state.hfilter; renderHist(); return; }
     if (t.closest("#histClear")) { void (async () => { if (await askConfirm("清空审计历史", "所有命令记录（含 AI 调用）将被删除。", { danger: true, okLabel: "清空" })) { await req("history.clear").catch(() => undefined); await loadHistory(); } })(); return; }
     const ha = t.closest<HTMLElement>("[data-hact]"); if (ha) { const rows = state.hist.filter((h) => (state.hfilter === "all" || h.source === state.hfilter) && (!state.histQuery.trim() || h.cmd.toLowerCase().includes(state.histQuery.trim().toLowerCase()))); const h = rows[Number(ha.dataset.hi)]; if (h) void onHistoryAction(ha.dataset.hact!, h); return; }
     const xa = t.closest<HTMLElement>("[data-xact]"); if (xa) { const row = xa.closest<HTMLElement>("[data-xid]"); if (row) void onXferAction(xa.dataset.xact!, row.dataset.xid!); return; }
-    if (!t.closest("#srvMenu") && !t.closest("#btnMenu")) $("#srvMenu")!.classList.remove("open");
   });
   document.addEventListener("dblclick", (e) => {
-    const fr = (e.target as HTMLElement).closest<HTMLElement>(".file-row"); if (!fr) return;
-    const entry = state.entries.find((x) => x.name === fr.dataset.name); if (!entry) return;
-    if (entry.type === "dir" && entry.linkTo !== "file") void navigate(joinPath(state.cwd, entry.name));
-    else if (entry.type === "file" || entry.linkTo === "file") { if (entry.size <= 5 * 1024 * 1024) void tailInTerminal(entry); else void startDownload(entry); }
+    const t = e.target as HTMLElement;
+    const fr = t.closest<HTMLElement>(".file-row");
+    if (fr) {
+      if (t.closest("[data-fact]")) return;
+      const entry = state.entries.find((x) => x.name === fr.dataset.name);
+      if (entry) void openEntry(entry);
+      return;
+    }
+    const srv = t.closest<HTMLElement>("[data-srv]");
+    if (srv && !t.closest("[data-act]")) void connectProfile(srv.dataset.srv!, { openTerminal: true });
   });
-  $$(".modal-backdrop").forEach((b) => b.addEventListener("mousedown", (ev) => { if (ev.target === b && b.id !== "dangerModal" && b.id !== "hostKeyChangedModal" && b.id !== "kbdModal") b.classList.remove("open"); }));
+  document.addEventListener("contextmenu", (e) => {
+    const t = e.target as HTMLElement;
+    if (anyModalOpen()) return;
+    const fr = t.closest<HTMLElement>(".file-row");
+    if (fr) {
+      e.preventDefault();
+      const entry = state.entries.find((x) => x.name === fr.dataset.name); if (!entry) return;
+      if (state.sel !== entry.name) { state.sel = entry.name; updateFileSelection(); }
+      fileMenu(entry, { x: e.clientX, y: e.clientY });
+      return;
+    }
+    if (t.closest("#fileList")) { e.preventDefault(); fileListMenu({ x: e.clientX, y: e.clientY }); return; }
+    const srv = t.closest<HTMLElement>("[data-srv]");
+    if (srv && !t.closest("[data-act]")) {
+      e.preventDefault();
+      const p = profileById(srv.dataset.srv!); if (!p) return;
+      void selectServer(p.id).then(() => serverMenu(p, srv.classList.contains("nav-item") ? srv : { x: e.clientX, y: e.clientY }));
+    }
+  });
+  $$(".modal-backdrop").forEach((b) => b.addEventListener("mousedown", (ev) => {
+    // `detail >= 2`: the second press of a double-click that opened this dialog must not close it again.
+    if (ev.target === b && ev.detail < 2 && b.id !== "dangerModal" && b.id !== "hostKeyChangedModal" && b.id !== "kbdModal") b.classList.remove("open");
+  }));
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") {
       const open = $$(".modal-backdrop.open").pop();
       if (open) { if (open.id === "dangerModal") { $("#dgCancel")!.click(); } else if (open.id === "kbdModal") { void answerKbd(true); } else open.classList.remove("open"); return; }
       if ($("#termSearch")!.classList.contains("open")) { closeSearch(); return; }
-      $("#srvMenu")!.classList.remove("open");
+      if (state.fileQuery) { state.fileQuery = ""; ($<HTMLInputElement>("#fileSearch"))!.value = ""; renderFiles(); return; }
       return;
     }
     const inTerm = (ev.target as HTMLElement)?.closest?.(".term-page");
     const inInput = /^(INPUT|TEXTAREA|SELECT)$/.test((ev.target as HTMLElement)?.tagName || "");
     if (ev.key === "Enter" && (ev.target as HTMLElement)?.id === "histSearch") { ev.preventDefault(); return; }
     if (ev.key === "Enter" && (ev.target as HTMLElement)?.id === "termSearchInput") { ev.preventDefault(); searchNext(ev.shiftKey ? -1 : 1); return; }
-    if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "t" && !inTerm && !inInput) { ev.preventDefault(); void openNewTab(); }
-    if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && ev.key.toLowerCase() === "f" && inTerm === undefined && !inInput && state.activeTabId && !anyModalOpen()) { ev.preventDefault(); openSearch(); }
+    const ctrl = ev.ctrlKey || ev.metaKey;
+    // Terminal tab shortcuts also work while the focus is outside the terminal (xterm handles them itself when focused).
+    if (ctrl && !inTerm && !inInput && !anyModalOpen()) {
+      const k = ev.key.toLowerCase();
+      if (ev.shiftKey && k === "t") { ev.preventDefault(); void openNewTab(); return; }
+      if (ev.key === "Tab") { if (state.tabs.length > 1) { ev.preventDefault(); cycleTab(ev.shiftKey ? -1 : 1); } return; }
+      if (ev.shiftKey && k === "w") { if (state.activeTabId) { ev.preventDefault(); void closeTab(state.activeTabId); } return; }
+      if (!ev.shiftKey && k === "f") { if (state.activeTabId) { ev.preventDefault(); openSearch(); } return; }
+    }
+  });
+  /* File list keyboard: arrows select, Enter opens, Backspace / Alt+↑ goes up, Alt+←/→ walk the history. */
+  $("#fileList")!.addEventListener("keydown", (e) => {
+    const k = e.key;
+    if ((k === "ArrowUp" || k === "ArrowLeft") && e.altKey) { e.preventDefault(); if (k === "ArrowUp") goUp(); else void goBack(); return; }
+    if (k === "ArrowRight" && e.altKey) { e.preventDefault(); void goForward(); return; }
+    if (k === "ArrowDown" || k === "ArrowUp") { e.preventDefault(); moveSel(k === "ArrowDown" ? 1 : -1); return; }
+    const entry = selectedEntry();
+    if (k === "Enter" && entry) { e.preventDefault(); void openEntry(entry); return; }
+    if (k === "Backspace") { e.preventDefault(); goUp(); return; }
+    if (k === "F5") { e.preventDefault(); void refreshFiles(); return; }
+    if (k === "F2" && entry) { e.preventDefault(); void fileAction("rename", entry); return; }
+    if (k === "Delete" && entry) { e.preventDefault(); void fileAction("delete", entry); return; }
+    if (k === "ContextMenu" || (k === "F10" && e.shiftKey)) { e.preventDefault(); if (entry) fileMenu(entry, $<HTMLElement>(".file-row.selected", $("#fileList")!)!); else fileListMenu($<HTMLElement>("#fileList")!); return; }
+    if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === "l") { e.preventDefault(); beginPathEdit(); return; }
+  });
+  /* Server list keyboard: ↑/↓ select, Enter connects, Delete removes. */
+  $("#srvList")!.addEventListener("keydown", (e) => {
+    const row = (e.target as HTMLElement).closest<HTMLElement>(".nav-item"); if (!row) return;
+    const rows = $$(".nav-item");
+    const k = e.key;
+    if (k === "ArrowDown" || k === "ArrowUp") {
+      e.preventDefault();
+      const next = rows[Math.max(0, Math.min(rows.length - 1, rows.indexOf(row) + (k === "ArrowDown" ? 1 : -1)))] || row;
+      next.focus(); void selectServer(next.dataset.srv!);
+      return;
+    }
+    const p = profileById(row.dataset.srv!); if (!p) return;
+    if (k === " " || k === "ArrowRight") { e.preventDefault(); void selectServer(p.id); return; }
+    if (k === "Enter") { e.preventDefault(); void connectProfile(p.id, { openTerminal: true }); return; }
+    if (k === "ContextMenu" || (k === "F10" && e.shiftKey)) { e.preventDefault(); void selectServer(p.id).then(() => serverMenu(p, row)); return; }
+    if (k === "F2") { e.preventDefault(); openProfileModal(p); return; }
+    if (k === "Delete") { e.preventDefault(); void deleteProfileFlow(p); return; }
   });
   $("#fileSearch")!.addEventListener("input", (e) => { state.fileQuery = (e.target as HTMLInputElement).value; renderFiles(); });
+  $("#btnFileSearchClear")!.addEventListener("click", () => { state.fileQuery = ""; ($<HTMLInputElement>("#fileSearch"))!.value = ""; renderFiles(); });
   $("#dockHist")!.addEventListener("input", (e) => { const inp = e.target as HTMLInputElement; if (inp.id !== "histSearch") return; state.histQuery = inp.value; const pos = inp.selectionStart; renderHist(); const next = $<HTMLInputElement>("#histSearch"); if (next) { next.focus(); next.setSelectionRange(pos, pos); } });
-  $("#btnHidden")!.addEventListener("click", () => { state.showHidden = !state.showHidden; renderFiles(); persistLayoutDebounced(); });
-  $("#btnUp")!.addEventListener("click", () => { if (state.cwd && state.cwd !== "/") void navigate(parentPath(state.cwd)); });
-  $("#btnHome")!.addEventListener("click", () => void navigate("."));
-  $("#btnRefresh")!.addEventListener("click", () => void loadFiles(state.cwd));
+  $("#btnHidden")!.addEventListener("click", toggleHidden);
+  $("#btnUp")!.addEventListener("click", goUp);
+  $("#btnHome")!.addEventListener("click", goHome);
+  $("#btnBack")!.addEventListener("click", () => void goBack());
+  $("#btnForward")!.addEventListener("click", () => void goForward());
+  $("#btnRefresh")!.addEventListener("click", () => void refreshFiles());
+  $("#fileSort")!.addEventListener("click", () => { if (isConnected(state.activeProfileId)) openMenu(sortItems(), $<HTMLButtonElement>("#fileSort")!); });
   $("#btnNewDir")!.addEventListener("click", () => void createNew("dir"));
   $("#btnNewFile")!.addEventListener("click", () => void createNew("file"));
   $("#btnUpload")!.addEventListener("click", () => void pickAndUpload(false));
@@ -1402,13 +1869,14 @@ function bindStatic() {
   $("#btnFilesToggle")!.addEventListener("click", toggleFilesPane);
   $("#btnNewTerm")!.addEventListener("click", () => void openNewTab());
   $("#btnNewTerm2")!.addEventListener("click", () => void openNewTab());
-  $("#btnReconnect")!.addEventListener("click", () => { if (state.activeProfileId) void connectProfile(state.activeProfileId, { openTerminal: true }); });
-  $("#btnConnectNow")!.addEventListener("click", () => { if (state.activeProfileId) void connectProfile(state.activeProfileId, { openTerminal: true }); });
-  $("#btnDisconnect")!.addEventListener("click", async () => { const p = activeProfile(); if (!p) return; try { await req("ssh.disconnect", { profileId: p.id }); } catch { /* ignore */ } state.sessions.delete(p.id); renderServers(); renderHeader(); renderFiles(); renderStatus(); refreshOverlay(); showToast(`已断开 ${p.name}`, "ok"); });
+  /* Every connect entry point is a deliberate click: this button, the card's button, a double-click or Enter on a server. */
+  const connectActive = () => { if (state.activeProfileId) void connectProfile(state.activeProfileId, { openTerminal: true }); };
+  $("#btnConnect")!.addEventListener("click", connectActive);
+  $("#btnConnectNow")!.addEventListener("click", connectActive);
+  $("#btnDisconnect")!.addEventListener("click", () => { if (state.activeProfileId) void disconnectProfile(state.activeProfileId); });
   $("#btnSettings")!.addEventListener("click", () => { const p = activeProfile(); if (p) openProfileModal(p); });
   $("#btnEditPolicy")!.addEventListener("click", () => { const p = activeProfile(); if (p) openProfileModal(p); });
-  $("#btnMenu")!.addEventListener("click", (e) => { e.stopPropagation(); $("#srvMenu")!.classList.toggle("open"); });
-  $("#srvMenu")!.addEventListener("click", (e) => { const b = (e.target as HTMLElement).closest<HTMLElement>("[data-menu]"); if (!b) return; const p = activeProfile(); $("#srvMenu")!.classList.remove("open"); if (!p) return; const m = b.dataset.menu; if (m === "edit") openProfileModal(p); else if (m === "copy") copyText(`ssh -p ${p.port} ${p.username}@${p.host}`); else if (m === "delete") void deleteProfileFlow(p); else if (m === "forget") void (async () => { try { await req("hostkey.forget", { host: p.host, port: p.port }); showToast(`已忘记 ${p.host} 的指纹，下次连接将重新确认`, "ok"); } catch (err) { showToast(errText(err), "err"); } })(); });
+  $("#btnMenu")!.addEventListener("click", () => { const p = activeProfile(); if (p) serverMenu(p, $<HTMLButtonElement>("#btnMenu")!); });
   $("#srvPicker")!.addEventListener("click", () => openModal("pickerModal"));
   $("#tabXfer")!.addEventListener("click", () => setDock(state.dock === "xfer" ? "none" : "xfer"));
   $("#tabHist")!.addEventListener("click", () => setDock(state.dock === "hist" ? "none" : "hist"));
@@ -1417,7 +1885,8 @@ function bindStatic() {
   $("#btnHkcTrust")!.addEventListener("click", () => void trustChangedHostKey());
   $("#btnKbdOk")!.addEventListener("click", () => void answerKbd(false));
   $("#btnKbdCancel")!.addEventListener("click", () => void answerKbd(true));
-  $("#btnPfSave")!.addEventListener("click", () => void saveProfileAndConnect());
+  $("#btnPfSave")!.addEventListener("click", () => void saveProfileAndConnect(true));
+  $("#btnPfSaveOnly")!.addEventListener("click", () => void saveProfileAndConnect(false));
   $("#btnPfTest")!.addEventListener("click", () => void testProfileFromForm());
   $("#pfQuick")!.addEventListener("change", (e) => { if (!parseQuick((e.target as HTMLInputElement).value)) showToast("格式示例：root@47.98.12.34:22 或 ssh://user@host", "warn"); });
   $$("#pfEnv button").forEach((b) => b.addEventListener("click", () => { segSelect($("#pfEnv")!, b); applyEnvDefaults(b.dataset.env as Env, false); }));
@@ -1440,23 +1909,29 @@ function bindStatic() {
 }
 async function onServerClick(id: string) {
   closeModal("pickerModal");
-  const p = profileById(id); if (!p) return;
+  if (!profileById(id)) return;
+  // Selecting a server never connects to it.
   await selectServer(id);
-  if (!isConnected(id) && !state.connecting.has(id) && p.saveSecrets) void connectProfile(id, { openTerminal: true });
+}
+function onServerAction(act: string, p: Profile) {
+  if (act === "connect") void connectProfile(p.id, { openTerminal: true });
+  else if (act === "edit") openProfileModal(p);
+  else if (act === "copy") copyText(sshCommand(p));
+  else if (act === "del") void deleteProfileFlow(p);
 }
 async function onHistoryAction(act: string, h: HistoryEntry) {
   if (act === "copy") { copyText(h.cmd); return; }
   const p = profileById(h.profileId); if (!p) { showToast("该服务器已删除", "warn"); return; }
   if (act === "fill") {
     if (!isConnected(p.id)) { showToast(`请先连接 ${p.name}`, "warn"); return; }
-    const tab = state.tabs.find((t) => t.profileId === p.id && t.status === "open") || (await openNewTab(p.id));
+    const tab = state.tabs.find((t) => t.profileId === p.id && t.status === "open" && !t.label) || (await openNewTab(p.id));
     if (tab?.streamId) { setActiveTab(tab.id); sendToTerm(tab, h.cmd); tab.term?.focus(); }
   } else if (act === "rollback") {
     const m = h.out.match(/backup (\S+)/);
     if (!m) return;
     if (!(await askConfirm("回滚文件", `将在终端中执行 <code>mv '${esc(m[1])}' '${esc(h.cmd.replace(/^write /, ""))}'</code> 以恢复写入前的备份。`, { danger: false, okLabel: "在终端执行回滚" }))) return;
     if (!isConnected(p.id)) { showToast(`请先连接 ${p.name}`, "warn"); return; }
-    const tab = state.tabs.find((t) => t.profileId === p.id && t.status === "open") || (await openNewTab(p.id));
+    const tab = state.tabs.find((t) => t.profileId === p.id && t.status === "open" && !t.label) || (await openNewTab(p.id));
     if (tab?.streamId) { setActiveTab(tab.id); sendToTerm(tab, `mv -- ${shellQuote(m[1])} ${shellQuote(h.cmd.replace(/^write /, ""))}\n`); tab.term?.focus(); }
   }
 }
@@ -1491,6 +1966,9 @@ async function init() {
       window.mcode.on("worker.event", (msg: { event?: string; payload?: any }) => {
         const ev = msg?.event; const p = msg?.payload || {};
         try {
+          // Panel presence heartbeat: the worker closes every SSH session shortly after a panel stops answering,
+          // so closing the panel always logs out, while a quick remount (sidebar ↔ main tab) keeps the terminals.
+          if (ev === "ssh.hb") { post("ssh.hbAck", { t: p.t }); return; }
           if (ev === "ssh.sessionChanged") applySessionPayload(p);
           else if (ev === "ssh.hostKeyUnknown") onHostKeyUnknown(p);
           else if (ev === "ssh.hostKeyChanged") onHostKeyChanged(p);
@@ -1519,6 +1997,7 @@ async function init() {
     } catch (err) { log("warn", `host init: ${String(err)}`); }
   }
   await refreshState();
+  void loadHistory(); // the history dock used to stay empty until the first new command arrived
   await restoreLayout();
   await restoreTabs();
   const last = lsGet<{ id: string }>(KEY_ACTIVE);
@@ -1527,7 +2006,7 @@ async function init() {
   if (target) {
     await selectServer(target.id);
     if (isConnected(target.id)) { const paths = lsGet<Record<string, string>>("paths") || {}; void loadFiles(paths[target.id] || target.lastPath || ".", true); }
-  } else { renderServers(); renderHeader(); renderTabs(); renderFiles(); renderStatus(); }
+  } else { renderServers(); renderHeader(); renderTabs(); renderFiles(); renderStatus(); refreshOverlay(); }
   new ResizeObserver(() => computeLayout()).observe($("#appShell")!);
   window.setInterval(() => renderStatus(), 1000);
   window.setInterval(() => { if (state.tabs.length && hasMcode()) void req("ping").catch(() => undefined); }, 60000);

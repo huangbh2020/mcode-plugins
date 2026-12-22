@@ -157,10 +157,15 @@ html[data-layout="narrow"] .sb-item.opt { display: none; }
 .nav-item .jump-ic { color: var(--content-faint); flex-shrink: 0; display: inline-flex; }
 .nav-item .nav-actions { display: none; align-items: center; gap: 2px; flex-shrink: 0; }
 .nav-item:hover .nav-actions { display: inline-flex; }
-.nav-item:hover .conn-state, .nav-item:hover .env-tag, .nav-item:hover .jump-ic { display: none; }
+/* On hover the env badge makes room for the row actions; a live connection dot stays, since a connected row has no 连接 button. */
+.nav-item:hover .env-tag, .nav-item:hover .jump-ic, .nav-item:hover .conn-state.off, .nav-item:hover .conn-state.busy { display: none; }
 .nav-mini-btn { width: 20px; height: 20px; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center; color: var(--content-subtle); }
 .nav-mini-btn:hover { background: var(--surface-card); color: var(--content); }
 .nav-mini-btn.del:hover { background: var(--danger-soft); color: var(--danger); }
+.nav-mini-btn.go { color: var(--accent); }
+.nav-mini-btn.go:hover { background: var(--accent-soft); color: var(--accent); }
+.nav-item.connecting .srv-dot, .conn-state.busy { animation: softPulse 1.1s ease-in-out infinite; }
+@keyframes softPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 .srv-dot { width: 8px; height: 8px; border-radius: 3px; flex-shrink: 0; background: var(--content-faint); }
 .srv-dot.prod { background: var(--danger); } .srv-dot.stage { background: var(--warning); }
 .srv-dot.test { background: var(--accent); } .srv-dot.local { background: var(--success); }
@@ -185,11 +190,24 @@ html[data-layout="narrow"] .sb-item.opt { display: none; }
 .path-crumb .seg.cur { color: var(--accent); font-weight: 600; }
 .path-crumb .sep { color: var(--content-faint); }
 .path-crumb .loading { color: var(--content-faint); font-size: 11px; }
+.path-crumb .ph { color: var(--content-faint); font-size: 11px; }
+.path-crumb .seg.root { font-weight: 600; color: var(--content-muted); }
+.path-crumb .seg.ellip { color: var(--content-subtle); letter-spacing: 1px; }
+.path-crumb.ready { cursor: text; }
+/* Typing a path: the crumb turns into a bare input that fills the same box */
+.path-crumb.editing { padding: 0; cursor: text; }
+.path-input { width: 100%; height: 100%; padding: 4px 8px; border: none; background: none; outline: none; font-family: var(--mono); font-size: 11.5px; color: var(--content); border-radius: 7px; }
 .icon-btn { width: 26px; height: 26px; border-radius: 7px; display: inline-flex; align-items: center; justify-content: center; color: var(--content-subtle); flex-shrink: 0; }
 .icon-btn:hover { background: var(--surface-hover); color: var(--content); }
 .icon-btn.danger:hover { background: var(--danger-soft); color: var(--danger); }
 .icon-btn.active { background: var(--surface-active); color: var(--accent); }
 .icon-btn:disabled { opacity: 0.4; cursor: default; pointer-events: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.spin, #btnRefresh.spinning svg { animation: spin 0.9s linear infinite; }
+.file-col.is-offline .path-crumb { opacity: 0.6; }
+.file-col.is-offline .file-list { cursor: default; }
+@keyframes pulseRing { 0% { box-shadow: 0 0 0 0 var(--accent-ring); } 40% { box-shadow: 0 0 0 8px var(--accent-ring); } 100% { box-shadow: 0 0 0 0 transparent; } }
+.pulse { animation: pulseRing 1.4s ease-out 1; }
 .file-tools { display: flex; align-items: center; gap: 4px; }
 .file-tools .spacer { flex: 1; }
 .btn-secondary-sm {
@@ -209,16 +227,23 @@ html[data-layout="narrow"] .sb-item.opt { display: none; }
 .file-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .file-search input { flex: 1; min-width: 0; background: none; border: none; font-size: 12px; color: var(--content); }
 .file-search input::placeholder { color: var(--content-subtle); }
-.file-list { flex: 1; overflow-y: auto; padding: 4px 6px 10px; }
+.fs-clear { display: none; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 5px; color: var(--content-faint); }
+.file-search:has(input:not(:placeholder-shown)) .fs-clear { display: inline-flex; }
+.fs-clear:hover { background: var(--surface-hover); color: var(--content); }
+.file-list { flex: 1; overflow-y: auto; padding: 4px 6px 10px; outline: none; }
+.file-list:focus-visible { box-shadow: inset 0 0 0 1px var(--edge-soft); }
 .file-row {
-  display: grid; grid-template-columns: 15px minmax(0, 1fr) 56px 76px; align-items: center; gap: 8px; padding: 4px 7px;
+  display: grid; grid-template-columns: 15px minmax(0, 1fr) 120px; align-items: center; gap: 7px; padding: 3px 7px;
   border-radius: 7px; font-size: 12px; color: var(--content-muted); cursor: pointer; position: relative;
 }
 .file-row:hover { background: var(--surface-hover); color: var(--content); }
 .file-row.selected { background: var(--surface-active); color: var(--accent); }
 .file-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 4px; min-width: 0; }
-.file-row .name .nm { overflow: hidden; text-overflow: ellipsis; }
-.file-row .name .lk { color: var(--content-faint); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+.file-row .name .nm { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The link target gives up its space first, so a file name is never truncated in favour of a long "→ target" */
+.file-row .name .lk { flex: 0 999999 auto; min-width: 0; color: var(--content-faint); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-row .rmeta { position: relative; height: 22px; display: flex; align-items: center; justify-content: flex-end; }
+.file-row .nums { display: grid; grid-template-columns: 50px minmax(0, 1fr); align-items: center; gap: 5px; width: 100%; transition: opacity 0.1s; }
 .file-row .size { text-align: right; font-variant-numeric: tabular-nums; color: var(--content-subtle); font-size: 11px; white-space: nowrap; }
 .file-row .mtime { color: var(--content-faint); font-size: 11px; text-align: right; white-space: nowrap; }
 .file-row .fi { color: var(--content-subtle); }
@@ -226,15 +251,42 @@ html[data-layout="narrow"] .sb-item.opt { display: none; }
 .file-row .fi.code { color: var(--purple); } .file-row .fi.archive { color: var(--warning); }
 .file-row .fi.secret { color: var(--danger); } .file-row .fi.link { color: var(--success); }
 .file-row .lock-ic { color: var(--danger); display: inline-flex; }
+/* Row actions: flat icon buttons that live in the row's own meta cell — no pill, no border, no shadow.
+   They simply take the place of size / time while the row is hovered. */
 .file-row .row-acts {
-  display: none; position: absolute; right: 5px; top: 50%; transform: translateY(-50%); gap: 1px;
-  background: var(--surface-card); border: 1px solid var(--edge-soft); border-radius: 7px; padding: 1px; box-shadow: var(--shadow-float);
+  position: absolute; inset: 0 0 0 auto; display: flex; align-items: center; justify-content: flex-end; gap: 1px;
+  opacity: 0; pointer-events: none; transition: opacity 0.1s;
 }
-.file-row:hover .row-acts, .file-row.selected .row-acts { display: inline-flex; }
-.file-row:hover .size, .file-row:hover .mtime, .file-row.selected .size, .file-row.selected .mtime { opacity: 0; }
-.file-row.selected:not(:hover) .size, .file-row.selected:not(:hover) .mtime { opacity: 1; }
+.file-row:hover .row-acts, .file-row:focus-within .row-acts { opacity: 1; pointer-events: auto; }
+.file-row:hover .nums, .file-row:focus-within .nums { opacity: 0; }
+.file-row .ra { width: 22px; height: 22px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; color: var(--content-subtle); flex-shrink: 0; }
+.file-row .ra:hover { background: color-mix(in srgb, var(--content) 13%, transparent); color: var(--content); }
+.file-row .ra.go { color: var(--accent); }
+.file-row .ra.go:hover { background: var(--accent-soft); color: var(--accent); }
+.file-row .ra.danger:hover { background: var(--danger-soft); color: var(--danger); }
 .file-sub { font-size: 10.5px; color: var(--content-faint); padding: 6px 8px 2px; display: flex; justify-content: space-between; }
-.file-empty { text-align: center; color: var(--content-faint); font-size: 12px; padding: 28px 10px; line-height: 1.6; }
+.file-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; color: var(--content-faint); font-size: 12px; padding: 34px 10px; line-height: 1.6; }
+.file-empty svg { width: 22px; height: 22px; opacity: 0.8; }
+.file-empty span { font-size: 11px; }
+.file-loading { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 28px 0; color: var(--content-faint); font-size: 12px; }
+.foot-btn { font-size: 10.5px; color: var(--content-faint); padding: 1px 6px; border-radius: 5px; flex-shrink: 0; }
+.foot-btn:hover:not(:disabled) { background: var(--surface-hover); color: var(--content); }
+.foot-btn:disabled { opacity: 0.45; cursor: default; }
+/* Popup context menu (servers / files / sort) */
+.ctx-menu {
+  position: fixed; z-index: 300; min-width: 188px; max-width: 330px; padding: 5px; display: flex; flex-direction: column; gap: 1px;
+  background: var(--surface-card); border: 1px solid var(--edge-soft); border-radius: 10px; box-shadow: var(--shadow-pop); animation: menuIn 0.1s ease-out;
+}
+@keyframes menuIn { from { opacity: 0; transform: translateY(-2px); } to { opacity: 1; transform: none; } }
+.ctx-menu button { display: flex; align-items: center; gap: 9px; width: 100%; text-align: left; padding: 6px 10px 6px 8px; border-radius: 7px; font-size: 12px; color: var(--content-muted); }
+.ctx-menu button:hover { background: var(--surface-hover); color: var(--content); }
+.ctx-menu button.danger { color: var(--danger); }
+.ctx-menu button.danger:hover { background: var(--danger-soft); }
+.ctx-menu button:disabled { opacity: 0.45; pointer-events: none; }
+.ctx-menu .mi { width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; color: var(--content-subtle); flex-shrink: 0; }
+.ctx-menu .lb { flex: 1; min-width: 0; }
+.ctx-menu .hint { font-size: 10.5px; color: var(--content-faint); font-family: var(--mono); max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-menu .sep { height: 1px; background: var(--edge-hair); margin: 4px 6px; }
 .file-foot { padding: 6px 10px; border-top: 1px solid var(--edge-hair); font-size: 10.5px; color: var(--content-faint); display: flex; justify-content: space-between; align-items: center; flex-shrink: 0; gap: 6px; }
 .file-foot .sel-info { color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-drop {
@@ -277,14 +329,14 @@ html[data-layout="narrow"] .sb-item.opt { display: none; }
 .fact-chip .ic-xs { color: var(--content-faint); }
 .srv-actions { margin-left: auto; display: flex; align-items: center; gap: 3px; }
 .srv-actions .divider { width: 1px; height: 16px; background: var(--edge-soft); margin: 0 4px; }
-.menu-pop {
-  position: absolute; right: 12px; top: 86px; z-index: 90; display: none; flex-direction: column; gap: 2px; padding: 5px;
-  background: var(--surface-card); border: 1px solid var(--edge-soft); border-radius: 10px; box-shadow: var(--shadow-pop); min-width: 180px;
+/* Labeled primary "连接" in the server header: the one place that dials a server, shown only while it is offline. */
+.btn-connect {
+  display: none; align-items: center; gap: 5px; height: 26px; padding: 0 11px 0 9px; border-radius: 7px; font-size: 12px; font-weight: 600;
+  color: #0b1220; background: var(--accent); white-space: nowrap; transition: background 0.14s;
 }
-.menu-pop.open { display: flex; }
-.menu-pop button { text-align: left; padding: 7px 10px; border-radius: 7px; font-size: 12px; color: var(--content-muted); display: flex; align-items: center; gap: 8px; }
-.menu-pop button:hover { background: var(--surface-hover); color: var(--content); }
-.menu-pop button.danger:hover { background: var(--danger-soft); color: var(--danger); }
+.btn-connect.show { display: inline-flex; }
+.btn-connect:hover { background: var(--accent-hover); }
+.btn-connect:disabled { cursor: default; }
 .tabbar { display: flex; align-items: flex-end; gap: 2px; padding: 0 8px; background: var(--surface-muted); border-bottom: 1px solid var(--edge); flex-shrink: 0; height: 36px; }
 .term-tabs { display: flex; align-items: flex-end; gap: 2px; min-width: 0; overflow: hidden; }
 .term-tab {
@@ -320,7 +372,11 @@ html[data-layout="narrow"] .term-host { padding: 4px 2px 4px 6px; }
 .term-overlay .card { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 22px 28px; border-radius: 14px; background: var(--surface-card); border: 1px solid var(--edge-soft); box-shadow: var(--shadow-pop); color: var(--content-subtle); font-size: 13px; text-align: center; max-width: 80%; }
 .term-overlay .card .t { width: 40px; height: 40px; border-radius: 12px; background: var(--accent-soft); color: var(--accent); display: flex; align-items: center; justify-content: center; }
 .term-overlay .card .t svg { width: 20px; height: 20px; }
-.term-overlay .card .err { color: var(--danger); font-size: 11.5px; word-break: break-all; }
+.term-overlay .card #termOverlayText { max-width: 460px; }
+.term-overlay .card #termOverlayText.err { color: var(--danger); font-size: 12px; word-break: break-all; }
+.term-overlay .card .sub { font-size: 11.5px; color: var(--content-faint); margin-top: -4px; max-width: 360px; line-height: 1.5; word-break: break-all; }
+.term-tab.preview > svg { color: var(--purple); }
+.term-tab.preview .tt-label { font-family: var(--mono); font-size: 11.5px; }
 .term-search {
   position: absolute; top: 6px; right: 26px; z-index: 8; display: none; align-items: center; gap: 6px; padding: 4px 6px 4px 9px;
   background: var(--surface-card); border: 1px solid var(--edge-soft); border-radius: 8px; box-shadow: var(--shadow-float); color: var(--content-subtle); width: min(420px, 70%);

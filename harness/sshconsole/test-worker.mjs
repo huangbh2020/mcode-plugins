@@ -17,6 +17,9 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BUILD = process.env.SSHC_BUILD_DIR || path.join(os.tmpdir(), "sshconsole-build");
 const SANDBOX = path.join(BUILD, "sandbox").split(path.sep).join("/"); // forward slashes: this string is also passed to bash as cwd
 const require = createRequire(path.join(BUILD, "package.json"));
+// Panel presence: the panel is considered gone after this long without answering the worker heartbeat (default 15 s).
+process.env.SSHC_PANEL_AWAY_MS = process.env.SSHC_PANEL_AWAY_MS || "7000"; // > 2 heartbeat ticks, so one missed beat is not "gone"
+const PANEL_AWAY_MS = Number(process.env.SSHC_PANEL_AWAY_MS);
 const { Server } = require("ssh2");
 const { Stats, STATUS_CODE, OPEN_MODE } = require("ssh2/lib/protocol/SFTP.js");
 const { activate } = await import("file:///" + path.resolve(HERE, "../../sshconsole/worker.mjs").split(path.sep).join("/"));
@@ -124,11 +127,16 @@ const emitted = [];
 const tools = {};
 let mention = null;
 const disposers = [];
+/** While true the mock panel answers the worker's `ssh.hb` heartbeat, i.e. "a panel is attached". */
+let ackPanel = true;
 const bridge = {
   panels: {
     handle: (m, fn) => handlers.set(m, fn),
     on: (ev, fn) => { if (!postHandlers.has(ev)) postHandlers.set(ev, []); postHandlers.get(ev).push(fn); return { dispose() {} }; },
-    emit: (ev, payload) => { emitted.push({ ev, payload }); },
+    emit: (ev, payload) => {
+      emitted.push({ ev, payload });
+      if (ev === "ssh.hb" && ackPanel) post("ssh.hbAck", payload);
+    },
     reveal: async () => {},
   },
   mentions: { register: (id, p) => { mention = p; return { dispose() {} }; } },
@@ -346,11 +354,97 @@ try {
   await call("history.clear");
   ok((await call("history.list")).length === 0, "history.clear");
 
+  /* symlinks: a link to a directory is listed as enterable; deleting a link never touches its target */
+  fs.mkdirSync(SANDBOX + "/home/tester/real-dir", { recursive: true });
+  fs.writeFileSync(SANDBOX + "/home/tester/real-dir/keep.txt", "keep");
+  fs.symlinkSync(SANDBOX + "/home/tester/real-dir", SANDBOX + "/home/tester/link-dir", "junction");
+  const home = await call("sftp.list", { profileId: pid, path: "/home/tester" });
+  const linkDir = home.entries.find((e) => e.name === "link-dir");
+  ok(linkDir && linkDir.type === "link" && linkDir.linkTo === "dir" && typeof linkDir.target === "string", "symlink → directory resolves to linkTo=dir + target", linkDir);
+  ok(linkDir && /^d[rwx-]{9}$/.test(linkDir.perms), "symlink row carries the target's permissions (not lrwxrwxrwx)", linkDir && linkDir.perms);
+  let fileLink = false;
+  try { fs.symlinkSync(SANDBOX + "/home/tester/a.txt", SANDBOX + "/home/tester/link-file.txt", "file"); fileLink = true; } catch { /* needs Developer Mode / admin on Windows */ }
+  if (fileLink) {
+    const lf = (await call("sftp.list", { profileId: pid, path: "/home/tester" })).entries.find((e) => e.name === "link-file.txt");
+    ok(lf && lf.linkTo === "file" && lf.size === 24, "symlink → file reports linkTo=file and the target's size", lf);
+    await call("sftp.delete", { profileId: pid, path: "/home/tester/link-file.txt" });
+    ok(!fs.existsSync(SANDBOX + "/home/tester/link-file.txt") && fs.existsSync(SANDBOX + "/home/tester/a.txt"), "deleting a file symlink keeps the target file");
+  }
+  await call("sftp.delete", { profileId: pid, path: "/home/tester/link-dir" });
+  ok(!fs.existsSync(SANDBOX + "/home/tester/link-dir") && fs.existsSync(SANDBOX + "/home/tester/real-dir/keep.txt"), "deleting a directory symlink removes only the link (target untouched)");
+  fs.rmSync(SANDBOX + "/home/tester/real-dir", { recursive: true, force: true });
+
   /* disconnect + delete */
   await call("ssh.disconnect", { profileId: pid });
   ok((await call("ssh.getState")).sessions.length === 0, "disconnect closes session");
   await call("ssh.deleteProfile", { profileId: pid });
   ok((await call("ssh.getState")).profiles.length === 0, "deleteProfile");
+
+  /* ── panel presence: SSH sessions live and die with the panel that opened them ──
+     Any panel RPC counts as "panel activity", so while the mock panel is supposed to be gone the worker is observed
+     through its own `ssh.sessionChanged` emits instead of through ssh.getState. */
+  console.log("\n[harness] panel presence");
+  const until = async (pred, ms = 20000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await pred()) return true; await sleep(100); } return false; };
+  const lastState = () => { const e = [...emitted].reverse().find((x) => x.ev === "ssh.sessionChanged"); return e ? e.payload : { sessions: [], shells: [] }; };
+  const liveCount = () => lastState().sessions.length;
+  // Waits for an event emitted from now on: the run has already emitted plenty of 'sessions: []' events earlier.
+  const nextEvent = (ev, pred, ms = 8000) => new Promise((resolve) => { const mark = emitted.length; const t0 = Date.now(); const tick = () => { const hit = emitted.slice(mark).find((e) => e.ev === ev && pred(e.payload)); if (hit) return resolve(hit.payload); if (Date.now() - t0 > ms) return resolve(null); setTimeout(tick, 50); }; tick(); });
+  const p3 = await call("ssh.saveProfile", { profile: { name: "在线机", host: "127.0.0.1", port: PORT, username: USER, env: "test", auth: { type: "password" }, saveSecrets: true, aiPolicy: "ask" } });
+  settings.connectionSecrets = JSON.stringify({ [p3.id]: { password: PASS } }); // AI tools connect with saved credentials only
+  ackPanel = true;
+  await call("ssh.connect", { profileId: p3.id, password: PASS });
+  const sh3 = await call("term.open", { profileId: p3.id, rows: 24, cols: 100 });
+  await call("ping"); // one more RPC so lastState() reflects the open shell
+  ok(liveCount() === 1 && lastState().shells.some((x) => x.streamId === sh3.streamId && x.alive), "session + shell open with a panel attached");
+  ok(await until(() => emitted.some((e) => e.ev === "ssh.hb"), 8000), "worker asks the panel for a heartbeat while a session exists");
+
+  ackPanel = false; await sleep(700); ackPanel = true; await call("ping");
+  const keptP = nextEvent("ssh.sessionChanged", (p) => p.sessions.length === 0, PANEL_AWAY_MS + 4000);
+  ok(!(await keptP) && liveCount() === 1, "panel silent for < PANEL_AWAY_MS then back (remount): session kept");
+
+  ackPanel = false;
+  const closedP2 = nextEvent("ssh.sessionChanged", (p) => p.sessions.length === 0, PANEL_AWAY_MS + 12000);
+  const shellClosedP = waitEvent("term.closed", (p) => p.streamId === sh3.streamId, PANEL_AWAY_MS + 12000).catch(() => null);
+  ok(Boolean(await closedP2), "panel silent for ≥ PANEL_AWAY_MS: its session is closed");
+  ok(Boolean(await shellClosedP), "…and the shell channel with it (term.closed)");
+  await sleep(PANEL_AWAY_MS + 3600);
+  const hbCount = emitted.filter((e) => e.ev === "ssh.hb").length;
+  await sleep(4500); // longer than one heartbeat tick
+  ok(emitted.filter((e) => e.ev === "ssh.hb").length === hbCount, "heartbeat stops once nothing is left to watch");
+
+  /* AI-only usage: with no panel attached, tool calls open a session that is NOT reaped */
+  ackPanel = false;
+  r = await tcall("exec_safe", { profileId: p3.id, cmd: "pwd" });
+  ok(!r.isError && liveCount() === 1, "AI tool call with no panel opens a session", r.content.slice(0, 80));
+  await sleep(PANEL_AWAY_MS + 3600);
+  ok(liveCount() === 1, "AI-only session is kept while no panel is involved");
+  ackPanel = true; await call("ping");
+  ok(liveCount() === 0, "a freshly opened panel never inherits that session (starts disconnected)");
+  /* a session busy with a command survives the fresh attach until the command returns.
+     Detaching takes PANEL_AWAY_MS of heartbeat silence, so the command must outlive that: sleep 12. */
+  ackPanel = false;
+  const slow = tcall("exec", { profileId: p3.id, cmd: "sleep 12" });
+  await until(() => liveCount() === 1, 5000);
+  await sleep(PANEL_AWAY_MS + 3600); // the worker flips to detached (session marked stale, skipped while busy)
+  ackPanel = true; await call("ping");
+  ok(liveCount() === 1, "fresh panel attach keeps a session whose command is still running");
+  r = await slow;
+  ok(!r.isError, "…and that command completes normally", r.content.slice(0, 80));
+  const reapedP = nextEvent("ssh.sessionChanged", (p) => p.sessions.length === 0, 12000);
+  ok(Boolean(await reapedP), "…then the stale session is closed once it is idle");
+
+  /* a transfer in flight fails (instead of hanging) when the panel goes away */
+  ackPanel = true;
+  await call("ssh.connect", { profileId: p3.id, password: PASS });
+  const upX = await call("xfer.start", { profileId: p3.id, remotePath: "/home/tester/orphan.bin", localName: "orphan.bin", size: 10, onConflict: "overwrite" });
+  const failedX = waitEvent("xfer.failed", (p) => p.transferId === upX.transferId, PANEL_AWAY_MS + 12000).catch(() => null);
+  ackPanel = false;
+  const failed = await failedX;
+  ok(failed && failed.state === "error", "panel gone: in-flight transfer is failed (not left active)", failed && failed.state);
+  ok(failed && /面板/.test(failed.error), "…with a reason that names the closed panel", failed && failed.error);
+  ackPanel = true; await call("ping");
+  ok(!(await call("xfer.list")).some((t) => t.transferId === upX.transferId), "a fresh panel does not inherit old transfer records");
+  await call("ssh.deleteProfile", { profileId: p3.id });
 } catch (err) {
   failed++;
   console.error("HARNESS CRASH", err);
