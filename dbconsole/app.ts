@@ -128,9 +128,18 @@ interface QueryTab {
   filterCol?: string;
   filterOp?: string;
   filterVal?: string;
+  filterOpen?: boolean;
   sortCol?: string;
   sortDir?: "ASC" | "DESC";
   page?: number;
+  sqlScrollTop?: number;
+  sqlScrollLeft?: number;
+  sqlSelStart?: number;
+  sqlSelEnd?: number;
+  gridScrollTop?: number;
+  gridScrollLeft?: number;
+  activeCellRef?: { rowIdx: number; col: string; jsonPretty?: boolean } | null;
+  cellPreviewOpen?: boolean;
   result?: QueryResultState | null;
   pendingEdits?: Record<number, Record<string, string | null>>;
 }
@@ -239,11 +248,15 @@ const state = {
   tables: [] as TableMeta[],
   views: [] as TableMeta[],
   expandedTables: new Set<string>(),
+  expandedTablesByScope: {} as Record<string, string[]>,
   connsGroupOpen: true,
   tablesGroupOpen: true,
   viewsGroupOpen: true,
   sidebarTab: "explorer" as "explorer" | "snippets",
   sideSnipFolder: "全部",
+  detailPanel: "struct" as "struct" | "idx" | "ddl",
+  detailOpenPref: false,
+  restoringSession: false,
   qsTab: "conns" as "conns" | "dbs" | "tables",
   ctxTableName: "" as string,
   preferredPlacement: "" as "" | "sidebar" | "mainTab",
@@ -257,8 +270,8 @@ const state = {
   ctxSeq: 0,
   /** Identifies the current worker process lifetime; gates session-snapshot restores across remounts. */
   workerBootId: "" as string,
-  /** Per-connection facts from the worker's live sessions: current db and the list of databases. */
-  sessionInfo: {} as Record<string, { currentDb: string; databases: { name: string; count: number | null }[] }>,
+  /** Per-connection facts from the worker's live sessions: current db, version and the list of databases. */
+  sessionInfo: {} as Record<string, { currentDb: string; version?: string; databases: { name: string; count: number | null }[] }>,
   rpanel: "result" as "result" | "msg" | "hist",
   sessionSaveTimer: null as number | null,
   snippets: [] as SnippetItem[],
@@ -541,13 +554,14 @@ function setTabSql(tab: QueryTab | undefined, sql: string) {
   tab.sqlRev = (tab.sqlRev || 0) + 1;
   tab.dirty = true;
   if (tab.id === state.activeTabId) persistLiveSql(tab);
+  scheduleSessionSave();
 }
 
 function persistLiveSql(tab: QueryTab) {
   try {
     window.localStorage.setItem(
       LOCAL_STORAGE_PREFIX + KEY_TABLIVE,
-      JSON.stringify({ id: tab.id, sql: tab.sql.slice(0, 8000), rev: tab.sqlRev || 0 }),
+      JSON.stringify({ id: tab.id, sql: tab.sql.slice(0, 128 * 1024), rev: tab.sqlRev || 0 }),
     );
   } catch {}
 }
@@ -1570,9 +1584,20 @@ function normalizeTab(raw: Partial<QueryTab>): QueryTab {
     filterCol: raw.filterCol,
     filterOp: raw.filterOp,
     filterVal: raw.filterVal,
+    filterOpen: Boolean(raw.filterOpen),
     sortCol: raw.sortCol,
     sortDir: raw.sortDir,
     page: raw.page,
+    sqlScrollTop: typeof raw.sqlScrollTop === "number" ? raw.sqlScrollTop : 0,
+    sqlScrollLeft: typeof raw.sqlScrollLeft === "number" ? raw.sqlScrollLeft : 0,
+    sqlSelStart: typeof raw.sqlSelStart === "number" ? raw.sqlSelStart : undefined,
+    sqlSelEnd: typeof raw.sqlSelEnd === "number" ? raw.sqlSelEnd : undefined,
+    gridScrollTop: typeof raw.gridScrollTop === "number" ? raw.gridScrollTop : 0,
+    gridScrollLeft: typeof raw.gridScrollLeft === "number" ? raw.gridScrollLeft : 0,
+    activeCellRef: raw.activeCellRef && typeof raw.activeCellRef.col === "string" && typeof raw.activeCellRef.rowIdx === "number"
+      ? { rowIdx: raw.activeCellRef.rowIdx, col: raw.activeCellRef.col, jsonPretty: Boolean(raw.activeCellRef.jsonPretty) }
+      : null,
+    cellPreviewOpen: Boolean(raw.cellPreviewOpen),
     result: raw.result || null,
     pendingEdits: raw.pendingEdits || undefined,
   };
@@ -1666,7 +1691,7 @@ function renderTabs() {
       <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
     </button>
     <span class="qtabs-spacer"></span>
-    <span class="draft-hint" title="草稿与查询结果在侧边栏 / 主区标签间切换时自动保留">草稿与结果自动保留</span>`;
+    <span class="draft-hint" title="切换其他标签页或布局时自动保持连接与页面状态">状态自动保持</span>`;
   strip.innerHTML = html;
 
   $$("[data-qtab]", strip).forEach((el) => {
@@ -1687,6 +1712,59 @@ function renderTabs() {
   });
 }
 
+function captureActiveTabUiState() {
+  const tab = getActiveTab();
+  if (!tab) return;
+  const sqlEl = $<HTMLTextAreaElement>("#sqlInput");
+  if (sqlEl) {
+    tab.sqlScrollTop = sqlEl.scrollTop;
+    tab.sqlScrollLeft = sqlEl.scrollLeft;
+    tab.sqlSelStart = sqlEl.selectionStart;
+    tab.sqlSelEnd = sqlEl.selectionEnd;
+  }
+  const gridEl = $("#gridScroll");
+  if (gridEl) {
+    tab.gridScrollTop = gridEl.scrollTop;
+    tab.gridScrollLeft = gridEl.scrollLeft;
+  }
+  if (tab.mode === "table") {
+    tab.filterOpen = $("#toggleFilterBtn").classList.contains("active");
+    const colSel = $<HTMLSelectElement>("#filterCol");
+    const opSel = $<HTMLSelectElement>("#filterOp");
+    const valInp = $<HTMLInputElement>("#filterVal");
+    if (colSel && colSel.options.length > 0 && colSel.value) tab.filterCol = colSel.value;
+    if (opSel && opSel.value) tab.filterOp = opSel.value;
+    if (valInp) tab.filterVal = valInp.value;
+  }
+  tab.activeCellRef = state.activeCell
+    ? { rowIdx: state.activeCell.rowIdx, col: state.activeCell.col, jsonPretty: state.jsonPretty }
+    : null;
+  tab.cellPreviewOpen = Boolean(state.activeCell && !$("#cellPreviewBar").classList.contains("hidden"));
+}
+
+function restoreTabActiveCell(tab: QueryTab) {
+  state.activeCell = null;
+  state.jsonPretty = false;
+  const ref = tab.activeCellRef;
+  const res = tab.result;
+  if (!ref || !res || !Array.isArray(res.rows) || ref.rowIdx < 0 || ref.rowIdx >= res.rows.length || !res.columns.includes(ref.col)) {
+    tab.activeCellRef = null;
+    tab.cellPreviewOpen = false;
+    return;
+  }
+  const origRow = res.rows[ref.rowIdx];
+  const isEditable = Boolean(res.tableName && res.pkCol) && tabIsLive(tab);
+  const effVal = isEditable ? getEffectiveCellValue(tab, ref.rowIdx, ref.col, origRow) : origRow[ref.col];
+  state.activeCell = {
+    col: ref.col,
+    type: res.columnTypes?.[ref.col] || "text",
+    raw: effVal,
+    rowIdx: ref.rowIdx,
+    rowObj: isEditable ? getRowDisplayObj(tab, ref.rowIdx, origRow) : origRow,
+  };
+  state.jsonPretty = Boolean(ref.jsonPretty);
+}
+
 function createNewTab(
   title: string,
   sql: string,
@@ -1695,6 +1773,7 @@ function createNewTab(
   snippetId?: string,
   binding?: { connId: string; db: string },
 ) {
+  captureActiveTabUiState();
   // A new tab inherits the active tab's database, the way a new console inherits its data source.
   const cur = getActiveTab();
   const connId = binding ? binding.connId : cur && cur.connId ? cur.connId : state.activeConnId;
@@ -1721,6 +1800,7 @@ function createNewTab(
 function switchTab(tabId: string) {
   if (state.activeTabId === tabId) return;
   if (state.activeInlineEditor) state.activeInlineEditor.commit();
+  captureActiveTabUiState();
   state.activeTabId = tabId;
   syncActiveTabToUI();
   saveTabsDraftDebounced();
@@ -1744,65 +1824,136 @@ async function closeTab(tabId: string) {
 function syncActiveTabToUI() {
   const tab = getActiveTab();
   if (!tab) return;
-  const sqlInput = $<HTMLTextAreaElement>("#sqlInput");
-  sqlInput.value = tab.sql;
+  const sqlInputEl = $<HTMLTextAreaElement>("#sqlInput");
+  sqlInputEl.value = tab.sql;
   syncEditorVisual();
+  if (typeof tab.sqlSelStart === "number" && typeof tab.sqlSelEnd === "number") {
+    const len = sqlInputEl.value.length;
+    try {
+      sqlInputEl.setSelectionRange(Math.min(tab.sqlSelStart, len), Math.min(tab.sqlSelEnd, len));
+    } catch {}
+  }
+  sqlInputEl.scrollTop = tab.sqlScrollTop || 0;
+  sqlInputEl.scrollLeft = tab.sqlScrollLeft || 0;
+  editorHighlight.scrollTop = sqlInputEl.scrollTop;
+  editorHighlight.scrollLeft = sqlInputEl.scrollLeft;
+  editorGutter.scrollTop = sqlInputEl.scrollTop;
   renderTabs();
+  // Restore this tab's own selected cell (never leaking another tab's selection).
+  state.activeInlineEditor = null;
+  restoreTabActiveCell(tab);
   renderGrid();
   syncFilterBarOptions(tab);
-  // The selected cell belongs to the grid it was clicked in, never to the tab shown next.
-  state.activeCell = null;
-  state.activeInlineEditor = null;
-  $("#cellPreviewBar").classList.add("hidden");
+  if (state.activeCell && tab.cellPreviewOpen) renderCellPreview();
+  else $("#cellPreviewBar").classList.add("hidden");
+  const gridEl = $("#gridScroll");
+  if (gridEl) {
+    gridEl.scrollTop = tab.gridScrollTop || 0;
+    gridEl.scrollLeft = tab.gridScrollLeft || 0;
+  }
   syncBindingUi();
   // Header, object tree and connection chrome follow the tab's own database.
   void activateTabContext(tab);
   scheduleSessionSave();
 }
-/* ── Workbench Session Snapshot (survives sidebar ↔ mainTab remounts) ──
- * The host keeps a plugin panel single-instance: moving DB Console between the right sidebar and a
- * main-editor tab (or closing and reopening it) destroys the guest webview and boots a fresh one.
- * Only host storage and the long-lived worker survive that, so everything that lives purely in this
- * webview's heap — result grids, per-tab grid state, pending inline edits, the message log — would be
- * lost. We mirror it into localStorage (both placements share one `persist:` partition) tagged
- * with the worker's bootId, and restore it on boot only while the same worker lifetime, i.e. the
- * same live DB sessions, is still running. Typing is tracked by `setTabSql` (revision-stamped draft +
- * a synchronous "live" copy); on restore the newest revision of the three wins. */
+/* ── Workbench Session Snapshot (survives host tab switches & sidebar ↔ mainTab remounts) ──
+ * When the user switches to another host tab or moves DB Console between the sidebar and a main tab,
+ * the host may unmount the guest webview and mount a fresh one when returning. Only host storage and
+ * the long-lived worker survive that, so everything that lives in this webview's heap — result grids,
+ * per-tab filter/sort/page/scroll/cursor/cell-preview state, pending inline edits, expanded tables,
+ * search inputs, detail drawer tab, and the message log — is mirrored into localStorage (shared
+ * `persist:` partition) tagged with the worker's bootId. On boot we restore it seamlessly whenever
+ * the same worker lifetime is still running; a fresh app launch or worker recycle gets a new bootId
+ * and starts disconnected with only the saved tab drafts. */
 interface SessionSnapshot {
   v: 1;
   bootId: string;
   savedAt: number;
   activeTabId: string;
+  tabSeq?: number;
   tabs: QueryTab[];
   messages: MessageItem[];
   selectedTable: string;
   expandedTables: string[];
+  expandedTablesByScope?: Record<string, string[]>;
   rpanel: "result" | "msg" | "hist";
   histFilter: "all" | "ok" | "err";
   sidebarTab: "explorer" | "snippets";
+  sideSnipFolder?: string;
+  treeSearch?: string;
+  histSearch?: string;
+  sideSnipSearch?: string;
+  detailOpen?: boolean;
+  detailPanel?: "struct" | "idx" | "ddl";
+  scroll?: {
+    conns?: number;
+    tree?: number;
+    sideSnip?: number;
+    msg?: number;
+    hist?: number;
+    detailCols?: number;
+    detailIdx?: number;
+    detailDdl?: number;
+  };
   /** Per-connection temporary write unlock (ms timestamp). */
   unlockedUntil: Record<string, number>;
 }
 
+function scopeKeyOf(connId: string, db: string): string {
+  return connId ? `${connId}\u0001${db || ""}` : "";
+}
+
+function saveCurrentScopeExpandedTables() {
+  const key = scopeKeyOf(state.activeConnId, state.currentDb);
+  if (!key) return;
+  if (state.expandedTables.size > 0) state.expandedTablesByScope[key] = [...state.expandedTables];
+  else delete state.expandedTablesByScope[key];
+}
+
 function buildSessionSnapshot(): SessionSnapshot {
+  captureActiveTabUiState();
+  saveCurrentScopeExpandedTables();
+  const scrollOf = (sel: string) => {
+    const el = $(sel);
+    return el ? el.scrollTop : 0;
+  };
   return {
     v: 1,
     bootId: state.workerBootId,
     savedAt: Date.now(),
     activeTabId: state.activeTabId,
-    tabs: state.tabs.slice(0, 12).map((t) => ({ ...t, running: null })),
+    tabSeq: state.tabSeq,
+    tabs: state.tabs.slice(0, 24).map((t) => ({ ...t, running: null })),
     messages: state.messages.slice(),
     selectedTable: state.selectedTable,
     expandedTables: [...state.expandedTables],
+    expandedTablesByScope: { ...state.expandedTablesByScope },
     rpanel: state.rpanel,
     histFilter: state.histFilter,
     sidebarTab: state.sidebarTab,
+    sideSnipFolder: state.sideSnipFolder,
+    treeSearch: $<HTMLInputElement>("#treeSearchInput")?.value || "",
+    histSearch: $<HTMLInputElement>("#histSearchInput")?.value || "",
+    sideSnipSearch: $<HTMLInputElement>("#sideSnipSearch")?.value || "",
+    detailOpen: $("#appShell")?.classList.contains("detail-open") || false,
+    detailPanel: state.detailPanel,
+    scroll: {
+      conns: scrollOf("#connsGroupBody"),
+      tree: scrollOf("#treeScroll"),
+      sideSnip: scrollOf("#sideSnipList"),
+      msg: scrollOf("#msgList"),
+      hist: scrollOf("#histList"),
+      detailCols: scrollOf("#detailColsList"),
+      detailIdx: scrollOf("#dpanelIdx"),
+      detailDdl: scrollOf("#dpanelDDL"),
+    },
     unlockedUntil: { ...state.unlockedUntil },
   };
 }
 
 /** Synchronously persist the snapshot; sheds background result grids first if it exceeds the budget. */
 function writeSessionSnapshot(snap: SessionSnapshot): boolean {
+  if (state.restoringSession) return false;
   if (!snap.bootId) return false; // no worker lifetime to tag → nothing worth restoring later
   let json = JSON.stringify(snap);
   if (json.length > MAX_SESSION_BYTES) {
@@ -1825,6 +1976,7 @@ function writeSessionSnapshot(snap: SessionSnapshot): boolean {
 }
 
 function saveSessionSnapshot() {
+  if (state.restoringSession) return;
   if (state.sessionSaveTimer) {
     window.clearTimeout(state.sessionSaveTimer);
     state.sessionSaveTimer = null;
@@ -1838,6 +1990,7 @@ function saveSessionSnapshot() {
  * on every character; discrete actions are additionally flushed synchronously where results are born.
  */
 function scheduleSessionSave() {
+  if (state.restoringSession) return;
   if (state.sessionSaveTimer) window.clearTimeout(state.sessionSaveTimer);
   state.sessionSaveTimer = window.setTimeout(() => {
     state.sessionSaveTimer = null;
@@ -1878,7 +2031,15 @@ function syncSidebarTabUI() {
   $("#sbPaneSnippets").classList.toggle("hidden", target !== "snippets");
 }
 
-/** Restore the heap-only workbench state recorded by the previous webview instance, if still valid. */
+function syncDetailPanelUI(panel: "struct" | "idx" | "ddl") {
+  state.detailPanel = panel;
+  $$("[data-dpanel]").forEach((x) => x.classList.toggle("active", x.dataset.dpanel === panel));
+  $("#dpanelStruct").classList.toggle("hidden", panel !== "struct");
+  $("#dpanelIdx").classList.toggle("hidden", panel !== "idx");
+  $("#dpanelDDL").classList.toggle("hidden", panel !== "ddl");
+}
+
+/** Restore the workbench state recorded by the previous webview instance, if the worker is still the same. */
 async function restoreSessionSnapshot(): Promise<boolean> {
   const snap = readSessionSnapshot();
   if (!snap) return false;
@@ -1889,83 +2050,144 @@ async function restoreSessionSnapshot(): Promise<boolean> {
     return false;
   }
 
-  const draftById = new Map(state.tabs.map((t) => [t.id, t]));
-  const live = readLiveSql();
-  const restoredTabs = snap.tabs
-    .filter((t) => t && typeof t.id === "string")
-    .map((raw) => {
-      const tab = normalizeTab(raw);
-      // The draft follows typing; the snapshot follows discrete actions. Neither is always newer,
-      // so the highest SQL revision wins instead of blindly overlaying the (debounced) draft.
-      const draft = draftById.get(tab.id);
-      if (draft && (draft.sqlRev || 0) > (tab.sqlRev || 0)) {
-        tab.sql = draft.sql;
-        tab.sqlRev = draft.sqlRev;
-        tab.dirty = draft.dirty;
-      }
-      if (live && live.id === tab.id && live.rev > (tab.sqlRev || 0)) {
-        tab.sql = live.sql;
-        tab.sqlRev = live.rev;
-        tab.dirty = true;
-      }
-      tab.running = null; // a query in flight when the frame died has no handle to re-attach
-      if (tab.connId && !state.connections.some((c) => c.id === tab.connId)) tab.connId = "";
-      return tab;
-    });
-  if (restoredTabs.length > 0) state.tabs = restoredTabs;
-  state.tabSeq = Math.max(state.tabSeq, state.tabs.length);
-  const stillValid = (id?: string) => Boolean(id) && state.tabs.some((t) => t.id === id);
-  state.activeTabId = stillValid(snap.activeTabId)
-    ? snap.activeTabId
-    : stillValid(state.activeTabId)
-      ? state.activeTabId
-      : state.tabs[0]?.id || "";
-  ensureDefaultTab();
+  state.restoringSession = true;
+  try {
+    const draftById = new Map(state.tabs.map((t) => [t.id, t]));
+    const live = readLiveSql();
+    const restoredTabs = snap.tabs
+      .filter((t) => t && typeof t.id === "string")
+      .map((raw) => {
+        const tab = normalizeTab(raw);
+        // The draft follows typing; the snapshot follows discrete actions. Neither is always newer,
+        // so the highest SQL revision wins instead of blindly overlaying the (debounced) draft.
+        const draft = draftById.get(tab.id);
+        if (draft && (draft.sqlRev || 0) > (tab.sqlRev || 0)) {
+          tab.sql = draft.sql;
+          tab.sqlRev = draft.sqlRev;
+          tab.dirty = draft.dirty;
+        }
+        if (live && live.id === tab.id && live.rev > (tab.sqlRev || 0)) {
+          tab.sql = live.sql;
+          tab.sqlRev = live.rev;
+          tab.dirty = true;
+        }
+        tab.running = null; // a query in flight when the frame died has no handle to re-attach
+        if (tab.connId && !state.connections.some((c) => c.id === tab.connId)) tab.connId = "";
+        return tab;
+      });
+    if (restoredTabs.length > 0) state.tabs = restoredTabs;
+    state.tabSeq = Math.max(state.tabSeq, Number(snap.tabSeq) || 0, state.tabs.length);
+    const stillValid = (id?: string) => Boolean(id) && state.tabs.some((t) => t.id === id);
+    state.activeTabId = stillValid(snap.activeTabId)
+      ? snap.activeTabId
+      : stillValid(state.activeTabId)
+        ? state.activeTabId
+        : state.tabs[0]?.id || "";
+    ensureDefaultTab();
 
-  state.messages = Array.isArray(snap.messages) ? snap.messages.slice(0, 60) : [];
-  state.rpanel = snap.rpanel === "msg" || snap.rpanel === "hist" ? snap.rpanel : "result";
-  state.histFilter = snap.histFilter === "ok" || snap.histFilter === "err" ? snap.histFilter : "all";
-  state.sidebarTab = snap.sidebarTab === "snippets" ? "snippets" : "explorer";
-  state.unlockedUntil = {};
-  // (Pre-1.5 snapshots stored one global unlock timestamp; it had no owner, so it is not carried over.)
-  if (snap.unlockedUntil && typeof snap.unlockedUntil === "object") {
-    const now = Date.now();
-    for (const [connId, until] of Object.entries(snap.unlockedUntil)) {
-      if (Number(until) > now) state.unlockedUntil[connId] = Number(until);
+    state.messages = Array.isArray(snap.messages) ? snap.messages.slice(0, 60) : [];
+    state.rpanel = snap.rpanel === "msg" || snap.rpanel === "hist" ? snap.rpanel : "result";
+    state.histFilter = snap.histFilter === "ok" || snap.histFilter === "err" ? snap.histFilter : "all";
+    state.sidebarTab = snap.sidebarTab === "snippets" ? "snippets" : "explorer";
+    state.sideSnipFolder = typeof snap.sideSnipFolder === "string" && snap.sideSnipFolder ? snap.sideSnipFolder : "全部";
+    state.detailPanel = snap.detailPanel === "idx" || snap.detailPanel === "ddl" ? snap.detailPanel : "struct";
+    state.expandedTablesByScope = {};
+    if (snap.expandedTablesByScope && typeof snap.expandedTablesByScope === "object") {
+      for (const [k, v] of Object.entries(snap.expandedTablesByScope)) {
+        if (Array.isArray(v)) state.expandedTablesByScope[k] = v.filter((x) => typeof x === "string");
+      }
     }
-  }
+    state.unlockedUntil = {};
+    // (Pre-1.5 snapshots stored one global unlock timestamp; it had no owner, so it is not carried over.)
+    if (snap.unlockedUntil && typeof snap.unlockedUntil === "object") {
+      const now = Date.now();
+      for (const [connId, until] of Object.entries(snap.unlockedUntil)) {
+        if (Number(until) > now) state.unlockedUntil[connId] = Number(until);
+      }
+    }
 
-  syncSidebarTabUI();
-  if (state.sidebarTab === "snippets") renderSideSnippets();
-  syncHistFilterUI();
-  switchRpanel(state.rpanel);
-  syncActiveTabToUI();
-  // Tree objects for the active tab's database must be in place before its selection is validated.
-  await activeContextReady;
-  const knownObjects = [...state.tables, ...state.views];
-  state.selectedTable =
-    typeof snap.selectedTable === "string" && knownObjects.some((o) => o.name === snap.selectedTable)
-      ? snap.selectedTable
-      : state.selectedTable;
-  state.expandedTables = new Set(
-    Array.isArray(snap.expandedTables)
-      ? snap.expandedTables.filter((x) => typeof x === "string" && knownObjects.some((o) => o.name === x))
-      : [],
-  );
-  renderMessages();
-  renderHistory();
-  renderObjectTree();
-  updateReadonlyBadge();
-  if (state.unlockedUntil && Object.keys(state.unlockedUntil).length > 0) startUnlockCountdown();
-  if ($("#appShell").classList.contains("detail-open") && state.selectedTable) {
-    void inspectTable(state.selectedTable, false);
-  }
+    if (typeof snap.treeSearch === "string") $<HTMLInputElement>("#treeSearchInput").value = snap.treeSearch;
+    if (typeof snap.histSearch === "string") $<HTMLInputElement>("#histSearchInput").value = snap.histSearch;
+    if (typeof snap.sideSnipSearch === "string") $<HTMLInputElement>("#sideSnipSearch").value = snap.sideSnipSearch;
+    if (typeof snap.selectedTable === "string") state.selectedTable = snap.selectedTable;
 
-  const withResults = state.tabs.filter((t) => t.result).length;
-  if (withResults > 0 || state.messages.length > 0) {
-    showToast(`已恢复查询现场 · ${withResults} 个结果标签 · ${state.messages.length} 条消息`);
+    syncSidebarTabUI();
+    renderSideSnippets();
+    syncHistFilterUI();
+    syncDetailPanelUI(state.detailPanel);
+    switchRpanel(state.rpanel);
+    syncActiveTabToUI();
+    // Tree objects for the active tab's database must be in place before its selection is validated.
+    await activeContextReady;
+
+    const activeTab = getActiveTab();
+    const knownObjects = [...state.tables, ...state.views];
+    state.selectedTable =
+      typeof snap.selectedTable === "string" && knownObjects.some((o) => o.name === snap.selectedTable)
+        ? snap.selectedTable
+        : state.selectedTable;
+    state.expandedTables = new Set(
+      Array.isArray(snap.expandedTables)
+        ? snap.expandedTables.filter((x) => typeof x === "string" && knownObjects.some((o) => o.name === x))
+        : [],
+    );
+    saveCurrentScopeExpandedTables();
+    renderMessages();
+    renderHistory();
+    renderObjectTree();
+    updateReadonlyBadge();
+    if (Object.keys(state.unlockedUntil).length > 0) startUnlockCountdown();
+
+    // Restore the active tab's filter bar options after state.tables is populated.
+    if (activeTab) syncFilterBarOptions(activeTab);
+
+    const shouldOpenDetail =
+      (typeof snap.detailOpen === "boolean" ? snap.detailOpen : state.detailOpenPref) &&
+      Boolean(state.selectedTable) &&
+      tabIsLive(activeTab);
+    $("#appShell").classList.toggle("detail-open", shouldOpenDetail);
+    $("#toggleDetailBtn").classList.toggle("active", shouldOpenDetail);
+    if (shouldOpenDetail) {
+      await inspectTable(state.selectedTable, false);
+    }
+
+    // Restore scroll positions once layout has painted.
+    const sc = snap.scroll || {};
+    requestAnimationFrame(() => {
+      const setTop = (sel: string, top?: number) => {
+        if (typeof top === "number" && top > 0) {
+          const el = $(sel);
+          if (el) el.scrollTop = top;
+        }
+      };
+      setTop("#connsGroupBody", sc.conns);
+      setTop("#treeScroll", sc.tree);
+      setTop("#sideSnipList", sc.sideSnip);
+      setTop("#msgList", sc.msg);
+      setTop("#histList", sc.hist);
+      setTop("#detailColsList", sc.detailCols);
+      setTop("#dpanelIdx", sc.detailIdx);
+      setTop("#dpanelDDL", sc.detailDdl);
+      if (activeTab) {
+        const gs = $("#gridScroll");
+        if (gs) {
+          if (activeTab.gridScrollTop) gs.scrollTop = activeTab.gridScrollTop;
+          if (activeTab.gridScrollLeft) gs.scrollLeft = activeTab.gridScrollLeft;
+        }
+        const si = $<HTMLTextAreaElement>("#sqlInput");
+        if (si) {
+          if (activeTab.sqlScrollTop) si.scrollTop = activeTab.sqlScrollTop;
+          if (activeTab.sqlScrollLeft) si.scrollLeft = activeTab.sqlScrollLeft;
+          editorHighlight.scrollTop = si.scrollTop;
+          editorHighlight.scrollLeft = si.scrollLeft;
+          editorGutter.scrollTop = si.scrollTop;
+        }
+      }
+    });
+    return true;
+  } finally {
+    state.restoringSession = false;
   }
-  return true;
 }
 /* ── Editor & Context-Aware Autocomplete ── */
 const sqlInput = $<HTMLTextAreaElement>("#sqlInput");
@@ -2706,6 +2928,9 @@ async function inspectTable(tableName: string, openDrawer: boolean) {
   if (openDrawer) {
     $("#appShell").classList.add("detail-open");
     $("#toggleDetailBtn").classList.add("active");
+    state.detailOpenPref = true;
+    saveLayoutPrefs();
+    scheduleSessionSave();
   }
   const conn = getActiveConn();
   if (!conn) return;
@@ -2794,11 +3019,12 @@ let activeContextReady: Promise<void> = Promise.resolve();
 
 function rememberSession(
   connId: string,
-  info: { currentDb?: string; databases?: { name: string; count: number | null }[] },
+  info: { currentDb?: string; version?: string; databases?: { name: string; count: number | null }[] },
 ) {
   const prev = state.sessionInfo[connId] || { currentDb: "", databases: [] };
   state.sessionInfo[connId] = {
     currentDb: info.currentDb ?? prev.currentDb,
+    version: info.version ?? prev.version,
     databases: Array.isArray(info.databases) ? info.databases : prev.databases,
   };
 }
@@ -2812,7 +3038,8 @@ function setConnectedChrome(conn: ConnConfig) {
   $("#toggleDetailBtn").classList.remove("hidden");
   $("#mainCrumbIc").className = `crumb-ic ${conn.type}`;
   $("#mainTitlePath").textContent = state.currentDb ? `${conn.name} / ${state.currentDb}` : conn.name;
-  $("#mainSubtitle").textContent = `${state.version || conn.type} · ${state.tables.length} 表 · ${state.views.length} 视图`;
+  const ver = state.sessionInfo[conn.id]?.version || state.version || conn.type;
+  $("#mainSubtitle").textContent = `${ver} · ${state.tables.length} 表 · ${state.views.length} 视图`;
   updateReadonlyBadge();
   syncBodyState();
 }
@@ -2886,13 +3113,15 @@ async function applyTabContext(tab?: QueryTab, force = false) {
   const connChanged = connId !== state.activeConnId;
   const changed = connChanged || db !== state.currentDb;
   if (changed) {
+    saveCurrentScopeExpandedTables();
     if (connChanged) {
       state.tableDetailCache.clear();
-      state.expandedTables.clear();
     }
     state.activeConnId = connId;
     state.currentDb = db;
     state.databases = connId ? state.sessionInfo[connId]?.databases || [] : [];
+    const nextScope = scopeKeyOf(connId, db);
+    state.expandedTables = new Set(nextScope ? state.expandedTablesByScope[nextScope] || [] : []);
   }
   if (!conn) {
     setContextlessChrome(tab);
@@ -2945,6 +3174,7 @@ function refreshEditableDetection(tab?: QueryTab) {
  */
 async function applyActiveSessionsPayload(
   payload: { activeConnId?: string; bootId?: string; sessions?: Array<{ connId: string; config?: ConnConfig; version?: string; currentDb?: string; databases?: { name: string; count: number | null }[] }> } | null,
+  skipApply = false,
 ) {
   if (!payload || !Array.isArray(payload.sessions)) return;
   if (typeof payload.bootId === "string" && payload.bootId) state.workerBootId = payload.bootId;
@@ -2969,14 +3199,14 @@ async function applyActiveSessionsPayload(
   if (needConnSave) {
     await storageSet(KEY_CONNS, state.connections);
   }
-  await applyTabContext(getActiveTab());
+  if (!skipApply) await applyTabContext(getActiveTab());
 }
 
-async function syncActiveSessionsFromWorker() {
+async function syncActiveSessionsFromWorker(skipApply = false) {
   if (!hasMcode()) return;
   try {
     const res = await workerReq<{ activeConnId: string; sessions: any[] }>("db.getActiveSessions");
-    await applyActiveSessionsPayload(res);
+    await applyActiveSessionsPayload(res, skipApply);
   } catch {
     // Worker may not be initialized yet
   }
@@ -3050,7 +3280,7 @@ async function connectTo(
     state.version = res.version;
     state.tableDetailCache.clear();
     if (!forceWritable) delete state.unlockedUntil[conn.id];
-    rememberSession(conn.id, { currentDb: res.currentDb, databases: res.databases });
+    rememberSession(conn.id, { currentDb: res.currentDb, version: res.version, databases: res.databases });
     if (!reuseIfAlive) {
       conn.lastUsedAt = Date.now();
       storageSet(KEY_CONNS, state.connections);
@@ -3358,44 +3588,7 @@ async function connectFromPrompt() {
   }
 }
 
-/* ── Frame liveness ──
- * The host destroys a plugin webview without firing unload events, so a frame cannot say goodbye.
- * It stamps an "alive" marker instead (shared localStorage partition): { when, where }. A successor
- * frame continues the same visit only if the previous frame was alive moments ago AND lived in the
- * other placement — i.e. the panel was just moved between the sidebar and a main tab, which is the
- * one remount the host performs mid-visit. Anything else (marker stale, or same placement) is the
- * panel being opened, and it starts disconnected. */
-const FRAME_ALIVE_KEY = "frame.alive";
-const FRAME_ALIVE_REMOUNT_MS = 4000;
-
-function consumeFrameAliveMarker(placement: string): boolean {
-  try {
-    const raw = window.localStorage.getItem(LOCAL_STORAGE_PREFIX + FRAME_ALIVE_KEY);
-    const prev = raw ? JSON.parse(raw) : null;
-    window.localStorage.removeItem(LOCAL_STORAGE_PREFIX + FRAME_ALIVE_KEY);
-    return Boolean(
-      prev &&
-        typeof prev.at === "number" &&
-        Date.now() - prev.at < FRAME_ALIVE_REMOUNT_MS &&
-        typeof prev.placement === "string" &&
-        prev.placement !== placement,
-    );
-  } catch {
-    return false;
-  }
-}
-
-function startFrameAliveMarker(placement: string) {
-  const stamp = () => {
-    try {
-      window.localStorage.setItem(LOCAL_STORAGE_PREFIX + FRAME_ALIVE_KEY, JSON.stringify({ at: Date.now(), placement }));
-    } catch {}
-  };
-  stamp();
-  window.setInterval(stamp, 500);
-}
-
-/** Tell the worker this frame is alive every 30 s: keeps its sessions, and lets it release them once we are gone. */
+/** Tell the worker this frame is alive every 30 s so the host does not idle-recycle live DB sessions while open. */
 function startHeartbeat() {
   if (!hasMcode()) return;
   const ping = () => {
@@ -3438,6 +3631,7 @@ async function openTableData(tableName: string) {
   const existing = state.tabs.find(
     (t) => t.mode === "table" && t.tableName === tableName && `${t.connId}\u0001${t.db}` === scope,
   );
+  if (existing && existing.id !== state.activeTabId) captureActiveTabUiState();
   const tab = existing || createNewTab(tableName, "", "table", tableName, undefined, { connId: conn.id, db: state.currentDb });
   tab.page = 1;
   setTabSql(tab, buildTableQuerySql(tab));
@@ -4404,9 +4598,10 @@ function renderGrid() {
   modeTag.className = `mode-tag${isEditable ? "" : " ro"}`;
   addRowBtn.classList.toggle("hidden", !isEditable);
   delRowsBtn.classList.toggle("hidden", !isEditable);
+  const showFilter = isTableBrowse && Boolean(tab?.filterOpen);
   toggleFilterBtn.classList.toggle("hidden", !isTableBrowse);
-  if (!isTableBrowse) filterBar.classList.add("hidden");
-  else if (toggleFilterBtn.classList.contains("active")) filterBar.classList.remove("hidden");
+  toggleFilterBtn.classList.toggle("active", showFilter);
+  filterBar.classList.toggle("hidden", !showFilter);
 
   if (res.rowCount === 0) {
     gridScroll.innerHTML = `<div class="grid-empty">查询完成，返回 0 行结果</div>`;
@@ -4489,7 +4684,8 @@ function renderGrid() {
       hideGridColTooltip();
       if (tab.sortCol === col) tab.sortDir = tab.sortDir === "ASC" ? "DESC" : "ASC";
       else { tab.sortCol = col; tab.sortDir = "ASC"; }
-      tab.sql = buildTableQuerySql(tab);
+      setTabSql(tab, buildTableQuerySql(tab));
+      saveTabsDraftDebounced();
       sqlInput.value = tab.sql;
       syncEditorVisual();
       executeSqlWithGuards(tab.sql, { tab, tableName: tab.tableName, isTableMode: true });
@@ -4514,7 +4710,12 @@ function renderGrid() {
         rowObj: isEditable ? getRowDisplayObj(tab, rIdx, origRow) : origRow,
       };
       state.jsonPretty = false;
+      if (tab) {
+        tab.activeCellRef = { rowIdx: rIdx, col, jsonPretty: false };
+        tab.cellPreviewOpen = true;
+      }
       renderCellPreview();
+      scheduleSessionSave();
     });
     td.addEventListener("dblclick", (e) => {
       if ((e.target as HTMLElement).closest(".inline-edit-wrap")) return;
@@ -4562,7 +4763,8 @@ function renderGrid() {
     $("#pgPrevBtn")?.addEventListener("click", () => {
       if (!tab || curPage <= 1) return;
       tab.page = curPage - 1;
-      tab.sql = buildTableQuerySql(tab);
+      setTabSql(tab, buildTableQuerySql(tab));
+      saveTabsDraftDebounced();
       sqlInput.value = tab.sql;
       syncEditorVisual();
       executeSqlWithGuards(tab.sql, { tab, tableName: tab.tableName, isTableMode: true });
@@ -4570,7 +4772,8 @@ function renderGrid() {
     $("#pgNextBtn")?.addEventListener("click", () => {
       if (!tab || !hasNext) return;
       tab.page = curPage + 1;
-      tab.sql = buildTableQuerySql(tab);
+      setTabSql(tab, buildTableQuerySql(tab));
+      saveTabsDraftDebounced();
       sqlInput.value = tab.sql;
       syncEditorVisual();
       executeSqlWithGuards(tab.sql, { tab, tableName: tab.tableName, isTableMode: true });
@@ -5021,6 +5224,7 @@ function renderSideSnippets() {
     b.addEventListener("click", () => {
       state.sideSnipFolder = b.dataset.sfolder!;
       renderSideSnippets();
+      scheduleSessionSave();
     });
   });
 
@@ -5311,15 +5515,44 @@ function autoLayout() {
 
 /* ── Event Binding ── */
 function bindEvents() {
-  // Hide column tooltip when scrolling the results grid
-  $("#gridScroll").addEventListener("scroll", () => hideGridColTooltip(), { passive: true });
+  // Hide column tooltip & track scroll position when scrolling the results grid
+  $("#gridScroll").addEventListener("scroll", () => {
+    hideGridColTooltip();
+    const tab = getActiveTab();
+    if (tab) {
+      const gs = $("#gridScroll");
+      tab.gridScrollTop = gs.scrollTop;
+      tab.gridScrollLeft = gs.scrollLeft;
+    }
+    scheduleSessionSave();
+  }, { passive: true });
+
+  // Track scroll positions across sidebars / message / history / detail panes so remounts stay put
+  ["#connsGroupBody", "#treeScroll", "#sideSnipList", "#msgList", "#histList", "#detailColsList", "#dpanelIdx", "#dpanelDDL"].forEach((sel) => {
+    $(sel)?.addEventListener("scroll", () => scheduleSessionSave(), { passive: true });
+  });
 
   // Editor sync & keys
+  const captureSqlCursor = () => {
+    const tab = getActiveTab();
+    if (!tab) return;
+    tab.sqlSelStart = sqlInput.selectionStart;
+    tab.sqlSelEnd = sqlInput.selectionEnd;
+    scheduleSessionSave();
+  };
   sqlInput.addEventListener("scroll", () => {
     editorHighlight.scrollTop = sqlInput.scrollTop;
     editorHighlight.scrollLeft = sqlInput.scrollLeft;
     editorGutter.scrollTop = sqlInput.scrollTop;
+    const tab = getActiveTab();
+    if (tab) {
+      tab.sqlScrollTop = sqlInput.scrollTop;
+      tab.sqlScrollLeft = sqlInput.scrollLeft;
+    }
+    scheduleSessionSave();
   });
+  sqlInput.addEventListener("keyup", captureSqlCursor);
+  sqlInput.addEventListener("mouseup", captureSqlCursor);
   sqlInput.addEventListener("input", () => {
     setTabSql(getActiveTab(), sqlInput.value);
     saveTabsDraftDebounced();
@@ -5462,7 +5695,10 @@ function bindEvents() {
       if (state.sidebarTab === "snippets") renderSideSnippets();
     });
   });
-  $("#sideSnipSearch").addEventListener("input", renderSideSnippets);
+  $("#sideSnipSearch").addEventListener("input", () => {
+    renderSideSnippets();
+    scheduleSessionSave();
+  });
 
   // Collapsible Connections section header
   $("#toggleConnsGroupBtn").addEventListener("click", () => {
@@ -5529,6 +5765,7 @@ function bindEvents() {
     // Tabs bound to this connection are kept (with their SQL and results); they just stop being live.
     setDisconnectedUI();
     renderConnections();
+    saveSessionSnapshot();
     showToast(`已断开 ${esc(name)}，相关标签已保留`);
   });
   $("#toggleLeftBtn").addEventListener("click", () => {
@@ -5537,10 +5774,12 @@ function bindEvents() {
     saveLayoutPrefs();
   });
   const setDetailOpen = (open: boolean) => {
+    state.detailOpenPref = open;
     $("#appShell").classList.toggle("detail-open", open);
     $("#toggleDetailBtn").classList.toggle("active", open);
     if (open && state.selectedTable) inspectTable(state.selectedTable, false);
     saveLayoutPrefs();
+    scheduleSessionSave();
   };
   $("#toggleDetailBtn").addEventListener("click", () => setDetailOpen(!$("#appShell").classList.contains("detail-open")));
   $("#closeDetailBtn").addEventListener("click", () => setDetailOpen(false));
@@ -5615,9 +5854,24 @@ function bindEvents() {
   $("#narrowSnipBtn").addEventListener("click", () => { renderSnippetLibrary(); $("#snippetLibModal").classList.add("open"); });
 
   $("#toggleFilterBtn").addEventListener("click", () => {
-    $("#toggleFilterBtn").classList.toggle("active");
-    $("#filterBar").classList.toggle("hidden");
+    const tab = getActiveTab();
+    const next = !$("#toggleFilterBtn").classList.contains("active");
+    if (tab) tab.filterOpen = next;
+    $("#toggleFilterBtn").classList.toggle("active", next);
+    $("#filterBar").classList.toggle("hidden", !next);
+    scheduleSessionSave();
   });
+  const syncFilterDraft = () => {
+    const tab = getActiveTab();
+    if (!tab || tab.mode !== "table") return;
+    tab.filterCol = $<HTMLSelectElement>("#filterCol").value;
+    tab.filterOp = $<HTMLSelectElement>("#filterOp").value;
+    tab.filterVal = $<HTMLInputElement>("#filterVal").value;
+    scheduleSessionSave();
+  };
+  $("#filterCol").addEventListener("change", syncFilterDraft);
+  $("#filterOp").addEventListener("change", syncFilterDraft);
+  $("#filterVal").addEventListener("input", syncFilterDraft);
   const applyFilter = () => {
     const tab = getActiveTab();
     if (!tab || tab.mode !== "table") return;
@@ -5625,7 +5879,8 @@ function bindEvents() {
     tab.filterOp = $<HTMLSelectElement>("#filterOp").value;
     tab.filterVal = $<HTMLInputElement>("#filterVal").value;
     tab.page = 1;
-    tab.sql = buildTableQuerySql(tab);
+    setTabSql(tab, buildTableQuerySql(tab));
+    saveTabsDraftDebounced();
     sqlInput.value = tab.sql;
     syncEditorVisual();
     executeSqlWithGuards(tab.sql, { tab, tableName: tab.tableName, isTableMode: true });
@@ -5638,7 +5893,8 @@ function bindEvents() {
     tab.filterVal = "";
     tab.page = 1;
     $<HTMLInputElement>("#filterVal").value = "";
-    tab.sql = buildTableQuerySql(tab);
+    setTabSql(tab, buildTableQuerySql(tab));
+    saveTabsDraftDebounced();
     sqlInput.value = tab.sql;
     syncEditorVisual();
     executeSqlWithGuards(tab.sql, { tab, tableName: tab.tableName, isTableMode: true });
@@ -5700,11 +5956,22 @@ function bindEvents() {
   });
 
   // Cell preview
-  $("#cpFormatJsonBtn").addEventListener("click", () => { state.jsonPretty = !state.jsonPretty; renderCellPreview(); });
+  $("#cpFormatJsonBtn").addEventListener("click", () => {
+    state.jsonPretty = !state.jsonPretty;
+    const tab = getActiveTab();
+    if (tab?.activeCellRef) tab.activeCellRef.jsonPretty = state.jsonPretty;
+    renderCellPreview();
+    scheduleSessionSave();
+  });
   $("#cpCopyBtn").addEventListener("click", () => {
     if (state.activeCell) copyText(String(state.activeCell.raw ?? "NULL"), "单元格值");
   });
-  $("#cpCloseBtn").addEventListener("click", () => $("#cellPreviewBar").classList.add("hidden"));
+  $("#cpCloseBtn").addEventListener("click", () => {
+    $("#cellPreviewBar").classList.add("hidden");
+    const tab = getActiveTab();
+    if (tab) tab.cellPreviewOpen = false;
+    scheduleSessionSave();
+  });
 
   // Context menu
   $$("[data-ctx]", $("#gridCtxMenu")).forEach((item) => {
@@ -5767,11 +6034,9 @@ function bindEvents() {
   // Detail pane segmented switch
   $$("[data-dpanel]").forEach((b) => {
     b.addEventListener("click", () => {
-      $$("[data-dpanel]").forEach((x) => x.classList.toggle("active", x === b));
-      const p = b.dataset.dpanel!;
-      $("#dpanelStruct").classList.toggle("hidden", p !== "struct");
-      $("#dpanelIdx").classList.toggle("hidden", p !== "idx");
-      $("#dpanelDDL").classList.toggle("hidden", p !== "ddl");
+      const p = b.dataset.dpanel === "idx" || b.dataset.dpanel === "ddl" ? b.dataset.dpanel : "struct";
+      syncDetailPanelUI(p);
+      scheduleSessionSave();
     });
   });
 
@@ -6098,7 +6363,11 @@ async function init() {
     if (layout.detailW) s.setProperty("--detail-w", layout.detailW);
     if (layout.editorH) s.setProperty("--editor-h", layout.editorH);
     if (layout.leftCollapsed) { $("#appShell").classList.add("left-collapsed"); $("#toggleLeftBtn").classList.add("active"); }
-    if (layout.detailOpen) { $("#appShell").classList.add("detail-open"); $("#toggleDetailBtn").classList.add("active"); }
+    if (layout.detailOpen) {
+      state.detailOpenPref = true;
+      $("#appShell").classList.add("detail-open");
+      $("#toggleDetailBtn").classList.add("active");
+    }
     if (typeof layout.connsGroupOpen === "boolean") state.connsGroupOpen = layout.connsGroupOpen;
     if (typeof layout.tablesGroupOpen === "boolean") state.tablesGroupOpen = layout.tablesGroupOpen;
     if (typeof layout.viewsGroupOpen === "boolean") state.viewsGroupOpen = layout.viewsGroupOpen;
@@ -6118,35 +6387,36 @@ async function init() {
   state.tabSeq = Math.max(state.tabSeq, state.tabs.length);
 
   bindEvents();
+  autoLayout();
+
+  // Flush the session snapshot whenever the frame is about to lose visibility/focus or reload.
+  // Because the host may also tear down an inactive tab's webview without firing unload events,
+  // interactive state changes additionally persist via the coalesced + synchronous saves above.
+  window.addEventListener("pagehide", saveSessionSnapshot);
+  window.addEventListener("beforeunload", saveSessionSnapshot);
+  window.addEventListener("blur", saveSessionSnapshot);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") saveSessionSnapshot();
+  });
+
+  // Sync saved connections and live worker sessions BEFORE the first workbench paint so returning
+  // from another host tab (or switching sidebar ↔ mainTab) restores the exact previous state with
+  // no flash of disconnected/empty chrome and without dropping live DB connections.
+  // On a fresh app launch / worker restart, `bootId` is new and `sessions` is empty, so stale
+  // snapshots are discarded and no connection is ever opened until the user clicks.
+  await syncConnectionsToWorker();
+  await syncActiveSessionsFromWorker(true);
+  startHeartbeat();
+
   renderConnections();
   renderPinnedSnippets();
   renderMessages();
   renderHistory();
-  syncActiveTabToUI();
-  autoLayout();
 
-  // Flush on reload paths (dev hot-reload). Note: the host's sidebar ↔ mainTab teardown is an
-  // abrupt webview destroy that fires no unload event (verified in Electron), so that path relies
-  // solely on the coalesced + synchronous saves above, not on these listeners.
-  window.addEventListener("pagehide", saveSessionSnapshot);
-  window.addEventListener("beforeunload", saveSessionSnapshot);
-
-  // Sync saved connections to the worker, then work out what kind of boot this is. When the panel
-  // moves between the sidebar and a main tab the host destroys and recreates the webview: that is
-  // the same visit, and it continues with its live sessions. Anything else is the panel being
-  // opened, and it opens disconnected — no database is connected until the user clicks one.
-  await syncConnectionsToWorker();
-  const isRemount = consumeFrameAliveMarker(state.preferredPlacement);
-  if (!isRemount) {
-    await workerReq("db.releaseUiSessions", {}).catch(() => {});
-    clearSessionSnapshot();
+  const restored = await restoreSessionSnapshot();
+  if (!restored) {
+    syncActiveTabToUI();
   }
-  await syncActiveSessionsFromWorker();
-  startFrameAliveMarker(state.preferredPlacement);
-  startHeartbeat();
-  // Then bring back what only lived in the previous webview's heap: result grids, grid state,
-  // pending edits, messages. Must run after the sessions sync so `state.tables` is populated.
-  await restoreSessionSnapshot();
   await takePendingAiProposal();
 }
 

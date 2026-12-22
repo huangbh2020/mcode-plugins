@@ -199,25 +199,59 @@ const test = (tag, title, fn) => scenarios.push({ tag, title, fn });
       ok(b[0]?.name !== "EDITED-FROM-A-GRID", "editing a cell shown while on 库A did not UPDATE 库B.users", { editing, b });
     });
 
-    test("bug", "B3 打开面板不自动连接：必须由用户点击连接", async () => {
+    test("bug", "B3 冷启动打开面板不自动连接：必须由用户点击连接", async () => {
+      // Simulate a fresh worker start where saved drafts exist from a previous run, but no live sessions exist.
       await connect("conn_a");
-      ok((await liveIds()).includes("conn_a"), "precondition: 库A is connected after the click");
-      await closePanel(); await sleep(1500); await open(); await sleep(1500);
+      await setSql("SELECT id, name FROM users");
+      await sleep(700);
+      await handlers.get("db.releaseUiSessions")({});
+      await js(`localStorage.removeItem("mcode.dbconsole.session.v1")`);
+      await closePanel(); await sleep(400); await open(); await sleep(1200);
       const st = await js(`({ state: document.body.dataset.state, pill: document.querySelector('#connPillText')?.textContent })`);
-      ok(st && st.state !== "connected", "reopened panel is NOT connected until the user clicks", st);
-      ok(!(await liveIds()).includes("conn_a"), "worker released the 库A session when the panel was closed");
+      ok(st && st.state !== "connected", "freshly opened panel is NOT connected until the user clicks", st);
+      ok(!(await liveIds()).includes("conn_a"), "no connection was opened behind the user's back");
     });
 
-    test("bug", "B3b 侧边栏 ↔ 主区标签互切（webview 重建）保持已连接的会话", async () => {
+    test("bug", "B3b 切换其他宿主标签页或侧边栏 ↔ 主区互切（webview 重建）保持已连接会话与完整页面状态", async () => {
       await connect("conn_a");
-      await setSql("SELECT id, name FROM users ORDER BY id"); await runClick(); await waitIdle();
-      await waitFor(`document.querySelectorAll('#gridScroll table.grid tbody tr').length === 2`, 10000, "rows");
-      nextPlacement = "sidebar";
+      await openUsersGrid();
+      await click("#toggleFilterBtn");
+      await js(`(() => { const f = document.querySelector('#filterVal'); f.value = 'alice'; f.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      await click('#gridScroll td[data-ridx="0"][data-col="name"]');
+      await js(`document.querySelector('.tree-node[data-tbl="users"] > .tree-row > .tree-chev-btn').click()`);
+      await js(`(() => { const s = document.querySelector('#treeSearchInput'); s.value = 'user'; s.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      await click('.tree-node[data-tbl="users"] [data-inspect="users"]');
+      await waitFor(`document.querySelector('#appShell').classList.contains('detail-open')`, 5000, "detail open");
+      await click('[data-dpanel="ddl"]');
+      await sleep(400);
+
+      // 1) Switch away to another host mainTab for > 4.5s, then switch back to DB Console (same placement "mainTab")
+      await closePanel(); await sleep(4600); await open("mainTab");
+      await waitFor(`document.querySelector('#connList [data-conn-id="conn_a"] .conn-state.on') !== null`, 15000, "still connected after tab switch");
+      await waitFor(`document.querySelectorAll('#gridScroll table.grid tbody tr').length === 2`, 10000, "restored rows after tab switch");
+      const samePlacement = await js(`({
+        state: document.body.dataset.state,
+        sql: document.querySelector('#sqlInput').value,
+        filterVisible: !document.querySelector('#filterBar').classList.contains('hidden'),
+        filterVal: document.querySelector('#filterVal').value,
+        previewVisible: !document.querySelector('#cellPreviewBar').classList.contains('hidden'),
+        previewVal: document.querySelector('#cpVal').textContent,
+        treeSearch: document.querySelector('#treeSearchInput').value,
+        usersExpanded: document.querySelector('.tree-node[data-tbl="users"]')?.classList.contains('open') || false,
+        detailOpen: document.querySelector('#appShell').classList.contains('detail-open'),
+        ddlVisible: !document.querySelector('#dpanelDDL').classList.contains('hidden'),
+      })`);
+      ok(samePlacement.state === "connected" && samePlacement.sql.includes("users"), "same-placement tab switch kept connection, SQL, and grid", samePlacement);
+      ok(samePlacement.filterVisible && samePlacement.filterVal === "alice", "filter bar visibility and input preserved across tab switch", samePlacement);
+      ok(samePlacement.previewVisible && samePlacement.previewVal === "alice-A", "selected cell and preview bar preserved across tab switch", samePlacement);
+      ok(samePlacement.treeSearch === "user" && samePlacement.usersExpanded, "object tree search and expanded nodes preserved across tab switch", samePlacement);
+      ok(samePlacement.detailOpen && samePlacement.ddlVisible, "right detail drawer and active DDL sub-tab preserved across tab switch", samePlacement);
+
+      // 2) Move to sidebar placement as well — still preserves everything
       await closePanel(); await open("sidebar");
-      await waitFor(`document.querySelector('#connList [data-conn-id="conn_a"] .conn-state.on') !== null`, 15000, "re-attached");
-      ok(true, "session re-attached after a placement move (no click needed)");
-      await waitFor(`document.querySelectorAll('#gridScroll table.grid tbody tr').length === 2`, 10000, "restored rows");
-      ok((await js(`document.querySelector('#sqlInput').value`)).includes("FROM users"), "restored SQL text + result grid after the move");
+      await waitFor(`document.querySelector('#connList [data-conn-id="conn_a"] .conn-state.on') !== null`, 15000, "re-attached in sidebar");
+      await waitFor(`document.querySelectorAll('#gridScroll table.grid tbody tr').length === 2`, 10000, "restored rows in sidebar");
+      ok((await js(`document.querySelector('#sqlInput').value`)).includes("users"), "restored SQL text + result grid after sidebar move");
     });
 
     test("bug", "B4 显式断开后，点「运行」不会静默重连", async () => {
@@ -269,8 +303,10 @@ const test = (tag, title, fn) => scenarios.push({ tag, title, fn });
     const confirmDanger = async () => {
       await click("#confirmOkBtn"); await sleep(700);
     };
-    /** Close the frame, change the saved connections, open again (scenario-specific connection setups). */
+    /** Close the frame, reset snapshot/sessions, change the saved connections, open again (scenario-specific connection setups). */
     const rebootWithConns = async (mutate) => {
+      await handlers.get("db.releaseUiSessions")({}).catch(() => {});
+      if (win && !win.isDestroyed()) await js(`localStorage.removeItem("mcode.dbconsole.session.v1")`).catch(() => {});
       await closePanel();
       const list = kv.get("connections.meta");
       mutate(list);
@@ -335,18 +371,32 @@ const test = (tag, title, fn) => scenarios.push({ tag, title, fn });
       ok(await js(`document.querySelector('#connPrompt').classList.contains('hidden')`), "prompt disappears once connected");
     });
 
-    test("feat", "F5 重新打开面板：草稿标签和绑定都在，但处于未连接状态", async () => {
+    test("feat", "F5 冷重启打开面板：草稿标签和绑定都在，但处于未连接状态；切回原标签保留连接与每标签状态", async () => {
       await connect("conn_a");
       await setSql("SELECT id, name FROM users");
       await sleep(700);
-      await closePanel(); await sleep(600); await open(); await sleep(1500);
+      // 1) Simulate a cold restart (worker recycled -> sessions released & old bootId snapshot invalid)
+      await handlers.get("db.releaseUiSessions")({});
+      await js(`localStorage.removeItem("mcode.dbconsole.session.v1")`);
+      await closePanel(); await sleep(400); await open(); await sleep(1200);
       const st = await js(`({ state: document.body.dataset.state, bind: document.querySelector('#tabBindingText').textContent, sql: document.querySelector('#sqlInput').value, prompt: !document.querySelector('#connPrompt').classList.contains('hidden'), heroVisible: getComputedStyle(document.querySelector('#emptyHero')).display !== 'none' })`);
-      ok(st.state === "idle" && st.bind.includes("库A"), "reopened: tab keeps its binding and is NOT connected", st);
+      ok(st.state === "idle" && st.bind.includes("库A"), "reopened after cold restart: tab keeps its binding and is NOT connected", st);
       ok(st.sql.includes("FROM users") && !st.heroVisible, "SQL draft restored, editor visible (no hero covering it)");
       ok(st.prompt, "connect prompt offered");
       await click("#connPromptBtn");
       await waitFor(`document.querySelector('#connList [data-conn-id="conn_a"] .conn-state.on') !== null`, 15000, "reconnected");
       ok((await stateNow()) === "connected", "one click reconnects the bound database");
+
+      // 2) Internal query-tab switch keeps per-tab filterBar & cellPreview state isolated
+      await openUsersGrid();
+      await click("#toggleFilterBtn");
+      await click('#gridScroll td[data-ridx="0"][data-col="name"]');
+      await click("#newTabBtn"); await sleep(300);
+      const onNewTab = await js(`({ filterHidden: document.querySelector('#filterBar').classList.contains('hidden'), previewHidden: document.querySelector('#cellPreviewBar').classList.contains('hidden') })`);
+      ok(onNewTab.filterHidden && onNewTab.previewHidden, "new query tab does not inherit previous tab's filter bar or cell preview", onNewTab);
+      await clickTab(`[...document.querySelectorAll('#qtabsStrip .qtab')].find((t) => t.querySelector('.q-tag'))`);
+      const backToTable = await js(`({ filterVisible: !document.querySelector('#filterBar').classList.contains('hidden'), previewVisible: !document.querySelector('#cellPreviewBar').classList.contains('hidden'), previewVal: document.querySelector('#cpVal').textContent })`);
+      ok(backToTable.filterVisible && backToTable.previewVisible && backToTable.previewVal === "alice-A", "switching back to table tab restored its filter bar and cell preview", backToTable);
     });
 
     test("feat", "F6 两个连接可并行执行，结果各归各的标签", async () => {
@@ -494,17 +544,18 @@ const test = (tag, title, fn) => scenarios.push({ tag, title, fn });
       ok((await firstCell("seven")) === "7", "clicking 连接并执行 reconnected and ran the statement");
     });
 
-    test("feat", "F15 面板关闭后 worker 释放其数据库会话；AI 的会话不受影响", async () => {
+    test("feat", "F15 db.releaseUiSessions 释放面板会话；AI 的会话不受影响", async () => {
       await connect("conn_a");
       await tools.db_query.fn({ connId: "conn_b", sql: "SELECT 1 AS x" }, { sessionId: "s1", signal: new AbortController().signal });
       await sleep(300);
       const l1 = (await liveIds()).sort();
       ok(l1.join() === "conn_a,conn_b", "precondition: one panel session + one AI session", l1);
-      await closePanel(); await sleep(600); await open(); await sleep(1500);
+      await handlers.get("db.releaseUiSessions")({});
       const l2 = (await liveIds()).sort();
-      ok(l2.join() === "conn_b", "fresh open released the panel-owned session and left the AI session", l2);
+      ok(l2.join() === "conn_b", "db.releaseUiSessions released the panel-owned session and left the AI session", l2);
+      await sleep(400);
       const st = await js(`({ state: document.body.dataset.state, onB: !!document.querySelector('#connList [data-conn-id="conn_b"] .conn-state.on') })`);
-      ok(st.state !== "connected" && st.onB, "panel is not connected by itself; the AI session shows as live in the list", st);
+      ok(st.state !== "connected" && st.onB, "panel reflects the released UI session while the AI session stays live in the list", st);
     });
 
     test("feat", "F16 heartbeat：面板存活期间向 worker 报活", async () => {

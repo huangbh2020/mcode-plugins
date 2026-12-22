@@ -59,22 +59,11 @@ const objectsCache = new Map();
 const userConnected = new Set();
 const userDisconnected = new Set();
 /**
- * Last `ui.heartbeat` from a panel frame. Frames cannot report their own teardown (the host destroys
- * the webview without unload events), so a frame pings while it is alive and the reaper below closes
- * panel-owned sessions once no frame has pinged for a while — i.e. the panel was closed, not moved.
+ * Last `ui.heartbeat` from a panel frame. Switching to another host tab may unmount or throttle the
+ * plugin webview for minutes at a time, so live UI sessions stay alive for the worker's lifetime
+ * (until the user clicks Disconnect or the host disposes/recycles the worker).
  */
 let lastPanelHeartbeatAt = 0;
-const PANEL_HEARTBEAT_TIMEOUT_MS = 120 * 1000;
-const panelReaper = setInterval(() => {
-  if (Date.now() - lastPanelHeartbeatAt < PANEL_HEARTBEAT_TIMEOUT_MS) return;
-  for (const [id, s] of sessions.entries()) {
-    if (s?.origin !== "ui" || s.dead) continue;
-    userConnected.delete(id);
-    userDisconnected.add(id);
-    void closeSession(id).finally(() => emitSessionChanged());
-  }
-}, 30 * 1000);
-panelReaper.unref?.();
 /** Tracks the most recently focused/active connected session across panel remounts (mainTab <-> sidebar). */
 let lastActiveConnId = "";
 /** In-memory mirror of saved connections pushed by UI as fallback when host storage.get is unavailable. */
@@ -2304,8 +2293,7 @@ export async function activate(bridge) {
     return { ok: true, bootId: WORKER_BOOT_ID };
   });
 
-  // The panel was opened fresh (not remounted by a placement move): it must start disconnected, so drop
-  // every session it owns. Sessions the chat AI opened are none of the panel's business and stay up.
+  // Explicitly release every session owned by the panel UI. Sessions opened by the chat AI stay up.
   bridge.panels.handle("db.releaseUiSessions", async () => {
     const ids = [];
     const closing = [];
@@ -3254,7 +3242,6 @@ export async function activate(bridge) {
     activeBridge = null;
     lastActiveConnId = "";
     pendingProposeWrite = null;
-    clearInterval(panelReaper);
     userConnected.clear();
     userDisconnected.clear();
     const running = Array.from(activeQueries.values());
