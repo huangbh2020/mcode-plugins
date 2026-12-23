@@ -92,10 +92,14 @@ export function coerceDate(input) {
   return `${m[1]}-${String(m[2]).padStart(2, "0")}-${String(m[3]).padStart(2, "0")}`;
 }
 
-/** Normalize a loose time input (H:mm, HH:mm, HH:mm:ss) to HH:mm or "". */
+/** Normalize a time input (H:mm, HH:mm, HH:mm:ss, "am"/"上午", "pm"/"下午") or "". */
 export function coerceTime(input) {
   if (input === undefined || input === null || input === "") return "";
-  const m = /^(\d{1,2}):(\d{2})/.exec(String(input).trim());
+  const s = String(input).trim();
+  const lower = s.toLowerCase();
+  if (lower === "am" || s === "上午") return "am";
+  if (lower === "pm" || s === "下午") return "pm";
+  const m = /^(\d{1,2}):(\d{2})/.exec(s);
   if (!m) return "";
   return `${String(m[1]).padStart(2, "0")}:${m[2]}`;
 }
@@ -685,7 +689,7 @@ export function isOverdue(node, today) {
   if (end < today) return true;
   if (end === today) {
     const time = node.dueDate ? node.dueTime : node.startTime;
-    if (time) {
+    if (time && /^\d{2}:\d{2}$/.test(time)) {
       const now = new Date();
       const nowHM = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
       return time < nowHM;
@@ -759,12 +763,33 @@ function checkbox(node) {
   return "[ ]";
 }
 
-function scheduleLabel(node) {
-  if (node.startDate && node.dueDate) {
-    if (node.startDate === node.dueDate) return node.dueDate;
-    return `${node.startDate} ~ ${node.dueDate}`;
+function formatTimeLabel(t, locale = "zh") {
+  if (t === "am") return locale === "en" ? "AM" : "上午";
+  if (t === "pm") return locale === "en" ? "PM" : "下午";
+  return t || "";
+}
+
+function scheduleLabel(node, locale = "zh") {
+  const st = formatTimeLabel(node.startTime, locale);
+  const dt = formatTimeLabel(node.dueTime, locale);
+  const dailyWord = locale === "en" ? "Daily" : "每天";
+  if (node.repeat === "daily" && !node.startDate && !node.dueDate) {
+    return dt ? `${dailyWord} ${dt}` : dailyWord;
   }
-  return node.dueDate || node.startDate || "";
+  if (node.startDate && node.dueDate) {
+    if (node.startDate === node.dueDate) {
+      const d = node.dueDate;
+      if (st && dt) return st === dt ? `${d} ${st}` : `${d} ${st}~${dt}`;
+      if (st || dt) return `${d} ${st || dt}`;
+      return d;
+    }
+    const left = st ? `${node.startDate} ${st}` : node.startDate;
+    const right = dt ? `${node.dueDate} ${dt}` : node.dueDate;
+    return `${left} ~ ${right}`;
+  }
+  const d = node.dueDate || node.startDate || "";
+  const t = node.dueDate ? dt : st;
+  return d ? (t ? `${d} ${t}` : d) : "";
 }
 
 /**
@@ -858,7 +883,7 @@ export function buildSummary({ tasks, lists, range, today, noteExcerptChars = 24
   const line = (t, withNotes) => {
     const bits = [`${checkbox(t)} ${t.title}`];
     const meta = [];
-    const sl = scheduleLabel(t);
+    const sl = scheduleLabel(t, locale);
     if (sl) meta.push(sl);
     if (t.priority === 0) meta.push(T.high);
     if (t.tags.length) meta.push(t.tags.map((x) => `#${x}`).join(" "));

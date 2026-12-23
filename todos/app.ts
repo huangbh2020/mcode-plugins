@@ -218,6 +218,10 @@ const COPY = {
     allDayLabel: "全天",
     amLabel: "上午",
     pmLabel: "下午",
+    exactTimeLabel: "具体时间",
+    timePointLabel: "时间点",
+    timeRangeLabel: "时间段",
+    dailyLabel: "每天",
     hourLabel: "时",
     minuteLabel: "分",
     customTimePlaceholder: "HH:mm",
@@ -363,6 +367,10 @@ const COPY = {
     allDayLabel: "All day",
     amLabel: "AM",
     pmLabel: "PM",
+    exactTimeLabel: "Exact",
+    timePointLabel: "Point",
+    timeRangeLabel: "Range",
+    dailyLabel: "Daily",
     hourLabel: "Hr",
     minuteLabel: "Min",
     customTimePlaceholder: "HH:mm",
@@ -838,26 +846,43 @@ function formatDayShort(dateStr: string): string {
   return L().formatMD(Number(m), Number(d));
 }
 
-function formatScheduleLabel(s: Pick<ScheduleFields, "startDate" | "startTime" | "dueDate" | "dueTime">): string {
-  const { startDate, startTime, dueDate, dueTime } = s;
-  if (!startDate && !dueDate) return "";
+function formatTimeToken(t: string): string {
+  if (t === "am") return L().amLabel;
+  if (t === "pm") return L().pmLabel;
+  return t || "";
+}
+
+function formatScheduleLabel(s: ScheduleFields): string {
+  const { startDate, startTime, dueDate, dueTime, repeat } = s;
+  const st = formatTimeToken(startTime);
+  const dt = formatTimeToken(dueTime);
+  const today = todayYMD();
+
+  if (!startDate && !dueDate) {
+    if (repeat === "daily") return dt ? `${L().dailyLabel} ${dt}` : L().dailyLabel;
+    return dt || st || "";
+  }
 
   // Range with both start & end
   if (startDate && dueDate) {
     if (startDate === dueDate) {
-      const d = formatDayShort(startDate);
-      if (startTime && dueTime) return `${d} ${startTime}~${dueTime}`;
-      if (startTime || dueTime) return `${d} ${startTime || dueTime}`;
-      return d;
+      const d = repeat === "daily" && dueDate === today ? L().dailyLabel : formatDayShort(startDate);
+      if (st && dt) return st === dt ? `${d} ${st}` : `${d} ${st}~${dt}`;
+      if (st || dt) return `${d} ${st || dt}`;
+      return repeat === "daily" && dueDate !== today ? `${formatDayShort(dueDate)} ${L().dailyLabel}` : d;
     }
-    const left = startTime ? `${formatDayShort(startDate)} ${startTime}` : formatDayShort(startDate);
-    const right = dueTime ? `${formatDayShort(dueDate)} ${dueTime}` : formatDayShort(dueDate);
+    const left = st ? `${formatDayShort(startDate)} ${st}` : formatDayShort(startDate);
+    const right = dt ? `${formatDayShort(dueDate)} ${dt}` : formatDayShort(dueDate);
     return `${left} ~ ${right}`;
   }
 
   // Only dueDate or only startDate
-  const d = formatDayShort(dueDate || startDate);
-  const t = dueDate ? dueTime : startTime;
+  const singleDate = dueDate || startDate;
+  const d = repeat === "daily" && singleDate === today ? L().dailyLabel : formatDayShort(singleDate);
+  const t = dueDate ? dt : st;
+  if (repeat === "daily" && singleDate !== today) {
+    return t ? `${formatDayShort(singleDate)} ${t}` : `${formatDayShort(singleDate)} · ${L().dailyLabel}`;
+  }
   return t ? `${d} ${t}` : d;
 }
 
@@ -1570,10 +1595,16 @@ function getProjectScopedTasks(): TodoNode[] {
   return state.tasks.filter((t) => t.projectId === state.filterProjectId);
 }
 
+function timeSortToken(t: string): string {
+  if (t === "am") return "08:00";
+  if (t === "pm") return "13:00";
+  return t || "99:99";
+}
+
 function sortKeyDate(t: TodoNode): string {
-  const d = t.startDate || t.dueDate;
+  const d = t.startDate || t.dueDate || (t.repeat === "daily" ? todayYMD() : "");
   if (!d) return "9999-99-99 99:99";
-  const tm = t.startDate ? (t.startTime || "99:99") : (t.dueTime || "99:99");
+  const tm = t.startDate ? timeSortToken(t.startTime) : timeSortToken(t.dueTime);
   return `${d} ${tm}`;
 }
 
@@ -2545,9 +2576,14 @@ let datePickerAnchor: HTMLElement | null = null;
 let pickerMode: "single" | "range" = "single";
 let activeEndpoint: "start" | "end" = "start";
 let activeTimeEndpoint: "start" | "end" = "start";
-let timePeriod: "am" | "pm" = "am";
+let exactTimePanelOpen = false;
+let singleTimeRangeMode: "point" | "range" = "point";
 let calYear = new Date().getFullYear();
 let calMonth = new Date().getMonth();
+
+function isClockTimeStr(t: string): boolean {
+  return /^\d{2}:\d{2}$/.test(t);
+}
 
 function parseHM(hm: string): { h: number; m: number } | null {
   const m = /^(\d{1,2}):(\d{2})$/.exec(String(hm ?? "").trim());
@@ -2565,6 +2601,9 @@ function fmtHM(h: number, m: number): string {
 function coerceTimeInput(raw: string): string | null {
   const s = raw.trim().replace("：", ":");
   if (!s) return "";
+  const lower = s.toLowerCase();
+  if (lower === "am" || s === "上午") return "am";
+  if (lower === "pm" || s === "下午") return "pm";
   const colonMatch = /^(\d{1,2}):(\d{1,2})$/.exec(s);
   if (colonMatch) {
     const h = Number(colonMatch[1]);
@@ -2587,62 +2626,95 @@ function coerceTimeInput(raw: string): string | null {
   return null;
 }
 
-function formatTimeWithPeriod(hm: string): string {
-  const parsed = parseHM(hm);
-  if (!parsed) return L().allDayLabel;
-  const periodLabel = parsed.h < 12 ? L().amLabel : L().pmLabel;
-  return `${periodLabel} ${fmtHM(parsed.h, parsed.m)}`;
+function formatTimeDisplay(val: string): string {
+  if (!val) return L().allDayLabel;
+  if (val === "am") return L().amLabel;
+  if (val === "pm") return L().pmLabel;
+  return val;
+}
+
+function isEditingStartTime(): boolean {
+  if (pickerMode === "range") return activeTimeEndpoint === "start";
+  return singleTimeRangeMode === "range" && activeTimeEndpoint === "start";
 }
 
 function getActiveTimeValue(cur: ScheduleFields): string {
-  return pickerMode === "range" && activeTimeEndpoint === "start" ? cur.startTime : cur.dueTime;
+  return isEditingStartTime() ? cur.startTime : cur.dueTime;
 }
 
-function setActiveTimeValue(hm: string): void {
+function ensureDatesPatch(cur: ScheduleFields, wantRangeDate: boolean): Partial<ScheduleFields> {
+  const today = todayYMD();
+  if (wantRangeDate) {
+    const base = cur.startDate || cur.dueDate || today;
+    const end = cur.dueDate && cur.dueDate >= base ? cur.dueDate : base;
+    return { startDate: cur.startDate || base, dueDate: cur.dueDate || end };
+  }
+  if (!cur.dueDate && !cur.startDate) return { dueDate: today };
+  return {};
+}
+
+function setActiveTimeValue(val: string): void {
   const cur = getDateTargetValue();
   const patch: Partial<ScheduleFields> = {};
+  const isPeriod = val === "am" || val === "pm";
+
   if (pickerMode === "range") {
-    if (hm) {
-      if (!cur.startDate && !cur.dueDate) {
-        const today = todayYMD();
-        patch.startDate = today;
-        patch.dueDate = today;
-      } else if (!cur.startDate) {
-        patch.startDate = cur.dueDate;
-      } else if (!cur.dueDate) {
-        patch.dueDate = cur.startDate;
+    if (val) Object.assign(patch, ensureDatesPatch(cur, true));
+    if (activeTimeEndpoint === "start") patch.startTime = val;
+    else patch.dueTime = val;
+  } else if (singleTimeRangeMode === "range" && !isPeriod && val) {
+    const d = cur.dueDate || cur.startDate || todayYMD();
+    patch.startDate = d;
+    patch.dueDate = d;
+    if (activeTimeEndpoint === "start") {
+      patch.startTime = val;
+      if (isClockTimeStr(cur.dueTime) && val > cur.dueTime) {
+        const p = parseHM(val);
+        patch.dueTime = p ? fmtHM(Math.min(23, p.h + 1), p.m) : val;
+      } else if (!isClockTimeStr(cur.dueTime)) {
+        const p = parseHM(val);
+        patch.dueTime = p ? fmtHM(Math.min(23, p.h + 1), p.m) : "";
+      }
+    } else {
+      patch.dueTime = val;
+      if (isClockTimeStr(cur.startTime) && val < cur.startTime) {
+        patch.startTime = val;
       }
     }
-    if (activeTimeEndpoint === "start") patch.startTime = hm;
-    else patch.dueTime = hm;
   } else {
-    if (hm && !cur.dueDate && !cur.startDate) {
-      patch.dueDate = todayYMD();
-    }
-    patch.dueTime = hm;
+    if (val) Object.assign(patch, ensureDatesPatch(cur, false));
+    patch.startDate = "";
+    patch.startTime = "";
+    patch.dueTime = val;
   }
-  const parsed = parseHM(hm);
-  if (parsed) timePeriod = parsed.h < 12 ? "am" : "pm";
+
+  if (isPeriod || !val) {
+    exactTimePanelOpen = false;
+    if (pickerMode === "single") singleTimeRangeMode = "point";
+  } else if (isClockTimeStr(val)) {
+    exactTimePanelOpen = true;
+  }
   applySchedulePatch(patch);
 }
 
-function syncPeriodFromCurrentTime(): void {
-  const cur = getDateTargetValue();
-  const t = getActiveTimeValue(cur);
-  const parsed = parseHM(t);
-  if (parsed) {
-    timePeriod = parsed.h < 12 ? "am" : "pm";
-  } else {
-    timePeriod = new Date().getHours() < 12 ? "am" : "pm";
+function getTimeModeTab(cur: ScheduleFields): "allday" | "am" | "pm" | "exact" {
+  if (exactTimePanelOpen) return "exact";
+  if (pickerMode === "single" && singleTimeRangeMode === "range" && (isClockTimeStr(cur.startTime) || isClockTimeStr(cur.dueTime))) {
+    return "exact";
   }
+  const active = getActiveTimeValue(cur);
+  if (active === "am") return "am";
+  if (active === "pm") return "pm";
+  if (isClockTimeStr(active)) return "exact";
+  return "allday";
 }
 
 function positionDatePopover(): void {
   const pop = document.getElementById("datePopover");
   if (!pop || !datePickerAnchor) return;
   const rect = datePickerAnchor.getBoundingClientRect();
-  const popW = pop.offsetWidth || 328;
-  const popH = Math.min(pop.offsetHeight || 480, window.innerHeight - 20);
+  const popW = pop.offsetWidth || 332;
+  const popH = Math.min(pop.offsetHeight || 420, window.innerHeight - 20);
   const left = Math.min(window.innerWidth - popW - 10, Math.max(8, rect.left));
   const spaceBelow = window.innerHeight - rect.bottom - 10;
   const spaceAbove = rect.top - 10;
@@ -2698,10 +2770,13 @@ function openDatePopover(anchor: HTMLElement, target: DatePickerTarget): void {
   datePickerTarget = target;
   datePickerAnchor = anchor;
   const cur = getDateTargetValue();
-  pickerMode = cur.startDate ? "range" : "single";
+  const isMultiDay = Boolean(cur.startDate && cur.dueDate && cur.startDate !== cur.dueDate);
+  pickerMode = isMultiDay ? "range" : "single";
+  const isSingleTimeRange = !isMultiDay && Boolean(cur.startTime);
+  singleTimeRangeMode = isSingleTimeRange ? "range" : "point";
   activeEndpoint = cur.startDate && !cur.dueDate ? "end" : "start";
-  activeTimeEndpoint = cur.startDate ? "start" : "end";
-  syncPeriodFromCurrentTime();
+  activeTimeEndpoint = isMultiDay || isSingleTimeRange ? "start" : "end";
+  exactTimePanelOpen = isSingleTimeRange || isClockTimeStr(getActiveTimeValue(cur));
 
   const refDate = cur.startDate || cur.dueDate;
   if (refDate) {
@@ -2763,7 +2838,12 @@ function applySchedulePatch(patch: Partial<ScheduleFields>): void {
 
 function handleCalendarDayPick(ymd: string): void {
   if (pickerMode === "single") {
-    applySchedulePatch({ startDate: "", startTime: "", dueDate: ymd });
+    const cur = getDateTargetValue();
+    if (singleTimeRangeMode === "range" && cur.startTime) {
+      applySchedulePatch({ startDate: ymd, dueDate: ymd });
+    } else {
+      applySchedulePatch({ startDate: "", startTime: "", dueDate: ymd });
+    }
     return;
   }
   const cur = getDateTargetValue();
@@ -2813,18 +2893,21 @@ function renderDatePopover(): void {
     cells.push(`<button class="${cls.join(" ")}" type="button" data-pick-date="${ymd}">${d}</button>`);
   }
 
+  const isDaily = cur.repeat === "daily";
+  const singleDateVal = cur.dueDate || cur.startDate;
   const quickBarHtml =
     pickerMode === "range"
       ? `<div class="quick-date-grid">
-          <button class="qd-btn" type="button" data-qr-start="${today}" data-qr-end="${today}">${escapeHtml(c.quickToday)}</button>
-          <button class="qd-btn" type="button" data-qr-start="${today}" data-qr-end="${tomorrow}">${escapeHtml(c.quick2Days)}</button>
-          <button class="qd-btn" type="button" data-qr-start="${today}" data-qr-end="${plus2}">${escapeHtml(c.quick3Days)}</button>
+          <button class="qd-btn ${cur.startDate === today && cur.dueDate === today ? "active" : ""}" type="button" data-qr-start="${today}" data-qr-end="${today}">${escapeHtml(c.quickToday)}</button>
+          <button class="qd-btn ${cur.startDate === today && cur.dueDate === tomorrow ? "active" : ""}" type="button" data-qr-start="${today}" data-qr-end="${tomorrow}">${escapeHtml(c.quick2Days)}</button>
+          <button class="qd-btn ${cur.startDate === today && cur.dueDate === plus2 ? "active" : ""}" type="button" data-qr-start="${today}" data-qr-end="${plus2}">${escapeHtml(c.quick3Days)}</button>
           <button class="qd-btn" type="button" data-qr-clear="1">${escapeHtml(c.quickClear)}</button>
         </div>`
-      : `<div class="quick-date-grid">
-          <button class="qd-btn" type="button" data-qd="${today}">${escapeHtml(c.quickToday)}</button>
-          <button class="qd-btn" type="button" data-qd="${tomorrow}">${escapeHtml(c.quickTomorrow)}</button>
-          <button class="qd-btn" type="button" data-qd="${nextWeek}">${escapeHtml(c.quickNextWeek)}</button>
+      : `<div class="quick-date-grid qdg-5">
+          <button class="qd-btn ${!isDaily && singleDateVal === today ? "active" : ""}" type="button" data-qd="${today}">${escapeHtml(c.quickToday)}</button>
+          <button class="qd-btn ${!isDaily && singleDateVal === tomorrow ? "active" : ""}" type="button" data-qd="${tomorrow}">${escapeHtml(c.quickTomorrow)}</button>
+          <button class="qd-btn ${isDaily ? "active" : ""}" type="button" data-qd-daily="1">${escapeHtml(c.dailyLabel)}</button>
+          <button class="qd-btn ${!isDaily && singleDateVal === nextWeek ? "active" : ""}" type="button" data-qd="${nextWeek}">${escapeHtml(c.quickNextWeek)}</button>
           <button class="qd-btn" type="button" data-qr-clear="1">${escapeHtml(c.quickClear)}</button>
         </div>`;
 
@@ -2843,28 +2926,103 @@ function renderDatePopover(): void {
         </div>`
       : "";
 
+  const timeModeTab = getTimeModeTab(cur);
   const activeTimeVal = getActiveTimeValue(cur);
   const parsedTime = parseHM(activeTimeVal);
   const selectedHour = parsedTime ? parsedTime.h : null;
   const selectedMin = parsedTime ? parsedTime.m : null;
-  const isAmActive = parsedTime ? parsedTime.h < 12 : timePeriod === "am";
-  const presets = isAmActive ? ["08:00", "09:00", "10:00", "11:00"] : ["12:00", "14:00", "16:00", "18:00", "20:00"];
-  const hours = isAmActive
-    ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-    : [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23];
+  const showSingleTimeRange = pickerMode === "single" && singleTimeRangeMode === "range";
+
+  const timeSummaryText =
+    showSingleTimeRange && (cur.startTime || cur.dueTime)
+      ? `${formatTimeDisplay(cur.startTime)} ~ ${formatTimeDisplay(cur.dueTime)}`
+      : formatTimeDisplay(activeTimeVal);
+
+  const pointPresets = ["09:00", "10:00", "14:00", "16:00", "18:00", "20:00"];
+  const rangePresets: Array<{ start: string; end: string; label: string }> = [
+    { start: "09:00", end: "12:00", label: "09:00~12:00" },
+    { start: "14:00", end: "18:00", label: "14:00~18:00" },
+    { start: "09:00", end: "18:00", label: "09:00~18:00" },
+    { start: "19:00", end: "21:00", label: "19:00~21:00" },
+  ];
+  const allHours = Array.from({ length: 24 }, (_, h) => h);
   const minutes = [0, 15, 30, 45];
 
-  const rangeTimeTabsHtml =
+  const exactTimeTabsHtml =
     pickerMode === "range"
       ? `<div class="time-ep-tabs">
           <button class="time-ep-tab ${activeTimeEndpoint === "start" ? "active" : ""}" type="button" data-time-ep="start">
             <span>${escapeHtml(c.startTimeLabel)}</span>
-            <strong>${escapeHtml(cur.startTime ? formatTimeWithPeriod(cur.startTime) : c.allDayLabel)}</strong>
+            <strong>${escapeHtml(formatTimeDisplay(cur.startTime))}</strong>
           </button>
           <button class="time-ep-tab ${activeTimeEndpoint === "end" ? "active" : ""}" type="button" data-time-ep="end">
             <span>${escapeHtml(c.endTimeLabel)}</span>
-            <strong>${escapeHtml(cur.dueTime ? formatTimeWithPeriod(cur.dueTime) : c.allDayLabel)}</strong>
+            <strong>${escapeHtml(formatTimeDisplay(cur.dueTime))}</strong>
           </button>
+        </div>`
+      : showSingleTimeRange
+        ? `<div class="time-ep-tabs">
+            <button class="time-ep-tab ${activeTimeEndpoint === "start" ? "active" : ""}" type="button" data-time-ep="start">
+              <span>${escapeHtml(c.startTimeLabel)}</span>
+              <strong>${escapeHtml(cur.startTime || "--:--")}</strong>
+            </button>
+            <button class="time-ep-tab ${activeTimeEndpoint === "end" ? "active" : ""}" type="button" data-time-ep="end">
+              <span>${escapeHtml(c.endTimeLabel)}</span>
+              <strong>${escapeHtml(cur.dueTime || "--:--")}</strong>
+            </button>
+          </div>`
+        : "";
+
+  const exactPanelHtml =
+    timeModeTab === "exact"
+      ? `<div class="exact-time-panel">
+          ${
+            pickerMode === "single"
+              ? `<div class="time-submode-seg">
+                  <button class="${singleTimeRangeMode === "point" ? "active" : ""}" type="button" data-time-submode="point">${escapeHtml(c.timePointLabel)}</button>
+                  <button class="${singleTimeRangeMode === "range" ? "active" : ""}" type="button" data-time-submode="range">${escapeHtml(c.timeRangeLabel)}</button>
+                </div>`
+              : ""
+          }
+          ${exactTimeTabsHtml}
+          ${
+            showSingleTimeRange
+              ? `<div class="time-preset-row">
+                  ${rangePresets
+                    .map(
+                      (rp) =>
+                        `<button class="tp-chip ${cur.startTime === rp.start && cur.dueTime === rp.end ? "active" : ""}" type="button" data-time-range-preset="${rp.start}-${rp.end}">${rp.label}</button>`,
+                    )
+                    .join("")}
+                </div>`
+              : `<div class="time-preset-row">
+                  ${pointPresets
+                    .map(
+                      (hm) =>
+                        `<button class="tp-chip ${activeTimeVal === hm ? "active" : ""}" type="button" data-time-preset="${hm}">${hm}</button>`,
+                    )
+                    .join("")}
+                </div>`
+          }
+          <div class="time-hour-grid">
+            ${allHours
+              .map(
+                (h) =>
+                  `<button class="tp-cell ${selectedHour === h ? "active" : ""}" type="button" data-time-hour="${h}">${String(h).padStart(2, "0")}</button>`,
+              )
+              .join("")}
+          </div>
+          <div class="time-min-row">
+            <div class="tp-min-chips">
+              ${minutes
+                .map(
+                  (m) =>
+                    `<button class="tp-cell ${selectedMin === m ? "active" : ""}" type="button" data-time-min="${m}">:${String(m).padStart(2, "0")}</button>`,
+                )
+                .join("")}
+            </div>
+            <input type="text" id="calCustomTimeInput" class="tp-custom-input" inputmode="numeric" maxlength="5" placeholder="${escapeHtml(c.customTimePlaceholder)}" value="${escapeHtml(isClockTimeStr(activeTimeVal) ? activeTimeVal : "")}" />
+          </div>
         </div>`
       : "";
 
@@ -2879,41 +3037,15 @@ function renderDatePopover(): void {
     <div class="time-picker-box">
       <div class="time-picker-head">
         <span class="tp-label">${escapeHtml(c.timeLabel)}</span>
-        <span class="tp-current ${parsedTime ? "has-val" : ""}">${escapeHtml(formatTimeWithPeriod(activeTimeVal))}</span>
+        <span class="tp-current ${timeModeTab !== "allday" ? "has-val" : ""}">${escapeHtml(timeModeTab === "exact" && !parsedTime && !(showSingleTimeRange && (cur.startTime || cur.dueTime)) ? c.exactTimeLabel : timeSummaryText)}</span>
       </div>
-      ${rangeTimeTabsHtml}
-      <div class="time-period-seg">
-        <button class="${!parsedTime ? "active" : ""}" type="button" data-time-period="allday">${escapeHtml(c.allDayLabel)}</button>
-        <button class="${timePeriod === "am" && Boolean(parsedTime) ? "active" : timePeriod === "am" ? "soft-active" : ""}" type="button" data-time-period="am">${escapeHtml(c.amLabel)}</button>
-        <button class="${timePeriod === "pm" && Boolean(parsedTime) ? "active" : timePeriod === "pm" ? "soft-active" : ""}" type="button" data-time-period="pm">${escapeHtml(c.pmLabel)}</button>
+      <div class="time-period-seg tp-seg-4">
+        <button class="${timeModeTab === "allday" ? "active" : ""}" type="button" data-time-mode="allday">${escapeHtml(c.allDayLabel)}</button>
+        <button class="${timeModeTab === "am" ? "active" : ""}" type="button" data-time-mode="am">${escapeHtml(c.amLabel)}</button>
+        <button class="${timeModeTab === "pm" ? "active" : ""}" type="button" data-time-mode="pm">${escapeHtml(c.pmLabel)}</button>
+        <button class="${timeModeTab === "exact" ? "active" : ""}" type="button" data-time-mode="exact">${escapeHtml(c.exactTimeLabel)}</button>
       </div>
-      <div class="time-preset-row">
-        ${presets
-          .map(
-            (hm) =>
-              `<button class="tp-chip ${activeTimeVal === hm ? "active" : ""}" type="button" data-time-preset="${hm}">${hm}</button>`,
-          )
-          .join("")}
-      </div>
-      <div class="time-hour-grid">
-        ${hours
-          .map(
-            (h) =>
-              `<button class="tp-cell ${selectedHour === h ? "active" : ""}" type="button" data-time-hour="${h}">${String(h).padStart(2, "0")}</button>`,
-          )
-          .join("")}
-      </div>
-      <div class="time-min-row">
-        <div class="tp-min-chips">
-          ${minutes
-            .map(
-              (m) =>
-                `<button class="tp-cell ${selectedMin === m ? "active" : ""}" type="button" data-time-min="${m}">:${String(m).padStart(2, "0")}</button>`,
-            )
-            .join("")}
-        </div>
-        <input type="text" id="calCustomTimeInput" class="tp-custom-input" inputmode="numeric" maxlength="5" placeholder="${escapeHtml(c.customTimePlaceholder)}" value="${escapeHtml(activeTimeVal)}" />
-      </div>
+      ${exactPanelHtml}
     </div>
     <div class="cal-footer-row">
       <div class="cal-repeat-inline">
@@ -4542,6 +4674,9 @@ function bindEvents(): void {
       pickerMode = modeBtn.dataset.pickerMode;
       const cur = getDateTargetValue();
       if (pickerMode === "single") {
+        singleTimeRangeMode = "point";
+        activeTimeEndpoint = "end";
+        exactTimePanelOpen = isClockTimeStr(cur.dueTime);
         applySchedulePatch({
           startDate: "",
           startTime: "",
@@ -4549,8 +4684,10 @@ function bindEvents(): void {
         });
       } else {
         const base = cur.startDate || cur.dueDate || todayYMD();
-        const end = cur.dueDate && cur.dueDate >= base ? cur.dueDate : addDaysYMD(base, 1);
+        const end = cur.dueDate && cur.dueDate > base ? cur.dueDate : addDaysYMD(base, 1);
         activeEndpoint = "start";
+        activeTimeEndpoint = "start";
+        exactTimePanelOpen = isClockTimeStr(cur.startTime);
         applySchedulePatch({ startDate: base, dueDate: end });
       }
       return;
@@ -4559,7 +4696,7 @@ function bindEvents(): void {
     if (epBtn && (epBtn.dataset.ep === "start" || epBtn.dataset.ep === "end")) {
       activeEndpoint = epBtn.dataset.ep;
       activeTimeEndpoint = epBtn.dataset.ep;
-      syncPeriodFromCurrentTime();
+      exactTimePanelOpen = isClockTimeStr(getActiveTimeValue(getDateTargetValue()));
       renderDatePopover();
       positionDatePopover();
       return;
@@ -4567,34 +4704,61 @@ function bindEvents(): void {
     const timeEpBtn = target.closest<HTMLElement>("[data-time-ep]");
     if (timeEpBtn && (timeEpBtn.dataset.timeEp === "start" || timeEpBtn.dataset.timeEp === "end")) {
       activeTimeEndpoint = timeEpBtn.dataset.timeEp;
-      syncPeriodFromCurrentTime();
+      exactTimePanelOpen = true;
       renderDatePopover();
       positionDatePopover();
       return;
     }
-    const periodBtn = target.closest<HTMLElement>("[data-time-period]");
-    if (periodBtn && periodBtn.dataset.timePeriod) {
-      const p = periodBtn.dataset.timePeriod;
-      if (p === "allday") {
+    const timeModeBtn = target.closest<HTMLElement>("[data-time-mode]");
+    if (timeModeBtn && timeModeBtn.dataset.timeMode) {
+      const m = timeModeBtn.dataset.timeMode;
+      if (m === "allday") {
         setActiveTimeValue("");
-      } else if (p === "am" || p === "pm") {
-        timePeriod = p;
-        const cur = getDateTargetValue();
-        const curTime = parseHM(getActiveTimeValue(cur));
-        if (curTime) {
-          if (p === "am" && curTime.h >= 12) {
-            setActiveTimeValue(fmtHM(curTime.h - 12, curTime.m));
-          } else if (p === "pm" && curTime.h < 12) {
-            setActiveTimeValue(fmtHM(curTime.h + 12, curTime.m));
-          } else {
-            renderDatePopover();
-            positionDatePopover();
-          }
-        } else {
-          renderDatePopover();
-          positionDatePopover();
+      } else if (m === "am") {
+        setActiveTimeValue("am");
+      } else if (m === "pm") {
+        setActiveTimeValue("pm");
+      } else if (m === "exact") {
+        exactTimePanelOpen = true;
+        if (pickerMode === "single" && singleTimeRangeMode === "point") {
+          activeTimeEndpoint = "end";
         }
+        renderDatePopover();
+        positionDatePopover();
       }
+      return;
+    }
+    const subModeBtn = target.closest<HTMLElement>("[data-time-submode]");
+    if (subModeBtn && (subModeBtn.dataset.timeSubmode === "point" || subModeBtn.dataset.timeSubmode === "range")) {
+      const nextSub = subModeBtn.dataset.timeSubmode;
+      const cur = getDateTargetValue();
+      singleTimeRangeMode = nextSub;
+      exactTimePanelOpen = true;
+      if (nextSub === "range") {
+        const d = cur.dueDate || cur.startDate || todayYMD();
+        activeTimeEndpoint = "start";
+        const startT = isClockTimeStr(cur.startTime) ? cur.startTime : isClockTimeStr(cur.dueTime) ? cur.dueTime : "09:00";
+        let endT = isClockTimeStr(cur.dueTime) && cur.dueTime > startT ? cur.dueTime : "";
+        if (!endT) {
+          const p = parseHM(startT);
+          endT = p ? fmtHM(Math.min(23, p.h + 1), p.m) : "10:00";
+        }
+        applySchedulePatch({ startDate: d, dueDate: d, startTime: startT, dueTime: endT });
+      } else {
+        activeTimeEndpoint = "end";
+        const pointT = isClockTimeStr(cur.startTime) ? cur.startTime : isClockTimeStr(cur.dueTime) ? cur.dueTime : "";
+        applySchedulePatch({ startDate: "", startTime: "", dueTime: pointT });
+      }
+      return;
+    }
+    const rangePresetBtn = target.closest<HTMLElement>("[data-time-range-preset]");
+    if (rangePresetBtn && rangePresetBtn.dataset.timeRangePreset) {
+      const [startT, endT] = rangePresetBtn.dataset.timeRangePreset.split("-");
+      const cur = getDateTargetValue();
+      const d = cur.dueDate || cur.startDate || todayYMD();
+      exactTimePanelOpen = true;
+      singleTimeRangeMode = "range";
+      applySchedulePatch({ startDate: d, dueDate: d, startTime: startT, dueTime: endT });
       return;
     }
     const presetTimeBtn = target.closest<HTMLElement>("[data-time-preset]");
@@ -4614,11 +4778,13 @@ function bindEvents(): void {
     if (minBtn && minBtn.dataset.timeMin !== undefined) {
       const m = Number(minBtn.dataset.timeMin);
       const cur = parseHM(getActiveTimeValue(getDateTargetValue()));
-      const h = cur ? cur.h : timePeriod === "pm" ? 14 : 9;
+      const h = cur ? cur.h : 9;
       setActiveTimeValue(fmtHM(h, m));
       return;
     }
     if (target.closest("[data-qr-clear]")) {
+      exactTimePanelOpen = false;
+      singleTimeRangeMode = "point";
       applySchedulePatch({ startDate: "", startTime: "", dueDate: "", dueTime: "", repeat: "none" });
       return;
     }
@@ -4630,9 +4796,26 @@ function bindEvents(): void {
       });
       return;
     }
+    if (target.closest("[data-qd-daily]")) {
+      const cur = getDateTargetValue();
+      const nextRepeat: RepeatRule = cur.repeat === "daily" ? "none" : "daily";
+      const patch: Partial<ScheduleFields> = { repeat: nextRepeat };
+      if (nextRepeat === "daily" && !cur.dueDate && !cur.startDate) {
+        patch.dueDate = todayYMD();
+      }
+      applySchedulePatch(patch);
+      return;
+    }
     const qdBtn = target.closest<HTMLElement>("[data-qd]");
     if (qdBtn) {
-      applySchedulePatch({ startDate: "", startTime: "", dueDate: qdBtn.dataset.qd ?? "" });
+      const ymd = qdBtn.dataset.qd ?? "";
+      const cur = getDateTargetValue();
+      const nextRepeat: RepeatRule = cur.repeat === "daily" ? "none" : cur.repeat;
+      if (singleTimeRangeMode === "range" && cur.startTime) {
+        applySchedulePatch({ startDate: ymd, dueDate: ymd, repeat: nextRepeat });
+      } else {
+        applySchedulePatch({ startDate: "", startTime: "", dueDate: ymd, repeat: nextRepeat });
+      }
       return;
     }
     const pickDateBtn = target.closest<HTMLElement>("[data-pick-date]");

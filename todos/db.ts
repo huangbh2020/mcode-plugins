@@ -28,9 +28,9 @@ export interface TodoNode {
   done: boolean;
   status: TaskStatus;
   startDate: string; // YYYY-MM-DD or ""
-  startTime: string; // HH:mm or ""
+  startTime: string; // HH:mm, "am", "pm", or ""
   dueDate: string; // YYYY-MM-DD or ""
-  dueTime: string; // HH:mm or ""
+  dueTime: string; // HH:mm, "am", "pm", or ""
   repeat: RepeatRule;
   tags: string[];
   notes: string;
@@ -409,12 +409,16 @@ export function addDaysYMD(baseYmd: string, delta: number): string {
   return fmtYMD(dt);
 }
 
+export function isClockTime(t: string): boolean {
+  return /^\d{2}:\d{2}$/.test(t);
+}
+
 export function isOverdue(task: TodoNode, today: string): boolean {
   const endDate = task.dueDate || task.startDate;
   if (!endDate || task.done) return false;
   if (endDate < today) return true;
   const endTime = task.dueDate ? task.dueTime : task.startTime;
-  if (endDate === today && endTime) {
+  if (endDate === today && isClockTime(endTime)) {
     const now = new Date();
     const nowHM = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
     return endTime < nowHM;
@@ -423,10 +427,11 @@ export function isOverdue(task: TodoNode, today: string): boolean {
 }
 
 export function hasAnySchedule(task: TodoNode): boolean {
-  return Boolean(task.startDate || task.dueDate);
+  return Boolean(task.startDate || task.dueDate || task.repeat !== "none");
 }
 
 export function isActiveToday(task: TodoNode, today: string): boolean {
+  if (!task.startDate && !task.dueDate && task.repeat === "daily") return true;
   if (task.startDate && task.dueDate) {
     return task.startDate <= today && today <= task.dueDate;
   }
