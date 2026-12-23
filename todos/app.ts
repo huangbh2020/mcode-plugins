@@ -434,6 +434,7 @@ interface AppState {
   panelWidths: { nav: number; detail: number };
   notesMode: "preview" | "edit";
   expandedIds: Set<string>;
+  expandedDoneSubIds: Set<string>;
   inlineSubParentId: string | null;
   addingTag: boolean;
   addingList: boolean;
@@ -751,6 +752,7 @@ const state: AppState = {
   panelWidths: loadCachedPanelWidths(),
   notesMode: "preview",
   expandedIds: new Set<string>(),
+  expandedDoneSubIds: new Set<string>(),
   inlineSubParentId: null,
   addingTag: false,
   addingList: false,
@@ -2000,10 +2002,23 @@ function renderTaskNode(task: TodoNode, depth: number, today: string): string {
     imgCount > 0 ||
     hasTags;
 
+  const q = state.search.trim();
+  const openKids = task.children.filter((kid) => !kid.done);
+  const doneKids = task.children.filter((kid) => kid.done);
+  const doneSubsOpen =
+    state.expandedDoneSubIds.has(task.id) || Boolean(q && doneKids.some((k) => matchesSearch(k, q)));
+
   const childrenHtml =
     (hasKids || isAddingHere) && isExpanded
       ? `<div class="task-children">
-          ${task.children.map((kid) => renderTaskNode(kid, depth + 1, today)).join("")}
+          ${openKids.map((kid) => renderTaskNode(kid, depth + 1, today)).join("")}
+          ${
+            doneKids.length > 0
+              ? `${renderDoneSubToggle(task.id, doneKids.length, doneSubsOpen)}${
+                  doneSubsOpen ? doneKids.map((kid) => renderTaskNode(kid, depth + 1, today)).join("") : ""
+                }`
+              : ""
+          }
           ${
             isAddingHere
               ? `<div class="inline-sub-composer">
@@ -2216,33 +2231,48 @@ function renderTaskList(): void {
 
 /* ── Column 3: Detail Workbench ── */
 
-function renderDetailSubTree(children: TodoNode[]): string {
+function renderDoneSubToggle(parentId: string, count: number, isOpen: boolean): string {
+  const c = L();
+  return `<button class="collapse-done-sub-btn ${isOpen ? "open" : ""}" data-toggle-done-subs="${escapeHtml(parentId)}" type="button">
+    <span class="chv">${IC.caret}</span>
+    <span>${escapeHtml(c.groupDone)} · ${count}</span>
+  </button>`;
+}
+
+function renderDetailSubTree(children: TodoNode[], parentId: string): string {
   const c = L();
   if (children.length === 0) return "";
-  return children
-    .map((kid) => {
-      const subStat = countSubtasks(kid);
-      const sched = formatScheduleLabel(kid);
-      const kidStatus = getTaskStatus(kid);
-      return `
-        <div>
-          <div class="detail-sub-row ${kidStatus === "done" ? "done" : ""} ${kidStatus === "in_progress" ? "in-progress" : ""}">
-            ${renderStatusCircle(kid)}
-            <span class="detail-sub-title" data-select="${escapeHtml(kid.id)}">${escapeHtml(kid.title)}</span>
-            ${kidStatus === "in_progress" ? `<span class="status-badge in-progress">${renderStatusGlyph("in_progress")}<span>${escapeHtml(c.inProgress)}</span></span>` : ""}
-            ${sched ? `<span style="font-size:11.5px;color:var(--content-subtle)">${escapeHtml(sched)}</span>` : ""}
-            ${subStat.total ? `<span style="font-size:11.5px;color:var(--content-subtle)">${subStat.done}/${subStat.total}</span>` : ""}
-            ${kid.images.length ? `<span style="font-size:11.5px;color:var(--content-subtle)">${IC.image} ${kid.images.length}</span>` : ""}
-            <div class="detail-sub-actions">
-              <button class="icon-btn" style="width:22px;height:22px" data-detail-sub-child="${escapeHtml(kid.id)}" title="${escapeHtml(c.addSubtask)}">${IC.plus}</button>
-              <button class="icon-btn danger" style="width:22px;height:22px" data-del-task="${escapeHtml(kid.id)}" title="${escapeHtml(c.deleteBtn)}">${IC.trash}</button>
-            </div>
+  const openKids = children.filter((kid) => !kid.done);
+  const doneKids = children.filter((kid) => kid.done);
+  const doneSubsOpen = state.expandedDoneSubIds.has(parentId);
+  const renderRow = (kid: TodoNode): string => {
+    const subStat = countSubtasks(kid);
+    const sched = formatScheduleLabel(kid);
+    const kidStatus = getTaskStatus(kid);
+    return `
+      <div>
+        <div class="detail-sub-row ${kidStatus === "done" ? "done" : ""} ${kidStatus === "in_progress" ? "in-progress" : ""}">
+          ${renderStatusCircle(kid)}
+          <span class="detail-sub-title" data-select="${escapeHtml(kid.id)}">${escapeHtml(kid.title)}</span>
+          ${kidStatus === "in_progress" ? `<span class="status-badge in-progress">${renderStatusGlyph("in_progress")}<span>${escapeHtml(c.inProgress)}</span></span>` : ""}
+          ${sched ? `<span style="font-size:11.5px;color:var(--content-subtle)">${escapeHtml(sched)}</span>` : ""}
+          ${subStat.total ? `<span style="font-size:11.5px;color:var(--content-subtle)">${subStat.done}/${subStat.total}</span>` : ""}
+          ${kid.images.length ? `<span style="font-size:11.5px;color:var(--content-subtle)">${IC.image} ${kid.images.length}</span>` : ""}
+          <div class="detail-sub-actions">
+            <button class="icon-btn" style="width:22px;height:22px" data-detail-sub-child="${escapeHtml(kid.id)}" title="${escapeHtml(c.addSubtask)}">${IC.plus}</button>
+            <button class="icon-btn danger" style="width:22px;height:22px" data-del-task="${escapeHtml(kid.id)}" title="${escapeHtml(c.deleteBtn)}">${IC.trash}</button>
           </div>
-          ${kid.children.length > 0 ? `<div class="detail-sub-children">${renderDetailSubTree(kid.children)}</div>` : ""}
         </div>
-      `;
-    })
-    .join("");
+        ${kid.children.length > 0 ? `<div class="detail-sub-children">${renderDetailSubTree(kid.children, kid.id)}</div>` : ""}
+      </div>
+    `;
+  };
+  return (
+    openKids.map(renderRow).join("") +
+    (doneKids.length > 0
+      ? `${renderDoneSubToggle(parentId, doneKids.length, doneSubsOpen)}${doneSubsOpen ? doneKids.map(renderRow).join("") : ""}`
+      : "")
+  );
 }
 
 function renderNotesImgStrip(images: TodoNode["images"], showHint: boolean): string {
@@ -2431,7 +2461,7 @@ function renderDetail(opts?: { preserveFocus?: boolean }): void {
         </div>
         ${subStat.total > 0 ? `<div class="sub-progress-bar"><i style="width:${pct}%"></i></div>` : ""}
         <div class="detail-sub-tree">
-          ${renderDetailSubTree(task.children)}
+          ${renderDetailSubTree(task.children, task.id)}
         </div>
         <div class="sub-add-inline">
           ${IC.plus}
@@ -3908,6 +3938,18 @@ function bindEvents(): void {
       if (state.expandedIds.has(id)) state.expandedIds.delete(id);
       else state.expandedIds.add(id);
       renderTaskList();
+      return;
+    }
+
+    // Expand/collapse completed subtasks under a parent task
+    const doneSubsBtn = target.closest<HTMLElement>("[data-toggle-done-subs]");
+    if (doneSubsBtn && doneSubsBtn.dataset.toggleDoneSubs) {
+      e.stopPropagation();
+      const parentId = doneSubsBtn.dataset.toggleDoneSubs;
+      if (state.expandedDoneSubIds.has(parentId)) state.expandedDoneSubIds.delete(parentId);
+      else state.expandedDoneSubIds.add(parentId);
+      renderTaskList();
+      renderDetail({ preserveFocus: true });
       return;
     }
 

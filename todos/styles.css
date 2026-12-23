@@ -1044,6 +1044,41 @@ html[data-layout="sidebar"] .task-scroll {
   transform: rotate(90deg);
 }
 
+.collapse-done-sub-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3.5px 7px;
+  margin-top: 2px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--content-faint);
+  transition: background 0.12s, color 0.12s;
+  user-select: none;
+}
+.collapse-done-sub-btn:hover {
+  background: var(--surface-hover);
+  color: var(--content-muted);
+}
+.detail-sub-tree .collapse-done-sub-btn:hover {
+  background: var(--surface-card);
+}
+.collapse-done-sub-btn .chv {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.15s ease;
+  opacity: 0.78;
+}
+.collapse-done-sub-btn .chv svg {
+  width: 9px;
+  height: 9px;
+}
+.collapse-done-sub-btn.open .chv {
+  transform: rotate(90deg);
+}
+
 /* Unified, Tactile Task Row */
 .task-node {
   position: relative;
