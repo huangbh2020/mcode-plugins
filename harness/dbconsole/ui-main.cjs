@@ -294,7 +294,7 @@ const test = (tag, title, fn) => scenarios.push({ tag, title, fn });
     });
 
     /* ═════════════ feature checks (new in 1.5) ═════════════ */
-    const bindingText = () => js(`document.querySelector('#tabBindingText').textContent`);
+    const bindingText = () => js(`(document.querySelector('.qtab.active .q-bind')?.getAttribute('title') || '')`);
     const stateNow = () => js(`document.body.dataset.state`);
     const msgText = () => js(`document.querySelector('#msgList').textContent`);
     const firstCell = (col = "name") => js(`document.querySelector('#gridScroll td[data-ridx="0"][data-col="${col}"]')?.textContent`);
@@ -315,13 +315,13 @@ const test = (tag, title, fn) => scenarios.push({ tag, title, fn });
     };
 
     test("feat", "F1 标签显示自己绑定的数据库，运行结果与绑定一致", async () => {
-      ok((await bindingText()).includes("选择数据库") && (await js(`document.querySelector('.qtab.active .q-bind.none') !== null`)), "a fresh tab is visibly unbound");
+      ok((await bindingText()).includes("未绑定数据库") && (await js(`document.querySelector('.qtab.active .q-bind.none') !== null`)), "a fresh tab is visibly unbound");
       await connect("conn_a");
       ok((await bindingText()).includes("库A") && (await bindingText()).includes("a.db"), "connecting binds the active tab: picker shows 库A / a.db", await bindingText());
       ok((await js(`document.querySelector('.qtab.active .q-bind.sqlite') !== null`)), "tab strip shows the database type badge");
       await setSql("SELECT id, name FROM users ORDER BY id"); await runAndWait();
       ok((await firstCell()) === "alice-A", "query ran on the bound database", await firstCell());
-      ok((await js(`document.querySelector('#tabBindingText').textContent`)) === (await bindingText()), "binding text stable");
+      ok((await bindingText()).includes("库A"), "binding badge title stable");
     });
 
     test("feat", "F2 点击另一个数据源：新开绑定它的标签，原标签不被改写", async () => {
@@ -331,18 +331,21 @@ const test = (tag, title, fn) => scenarios.push({ tag, title, fn });
       const st = await js(`({ tabs: document.querySelectorAll('#qtabsStrip .qtab').length, activeBind: document.querySelector('.qtab.active .q-bind')?.className, sql: document.querySelector('#sqlInput').value, title: document.querySelector('#mainTitlePath').textContent })`);
       ok(st.tabs === 2 && String(st.activeBind).includes("sqlite") && st.sql === "" && st.title.includes("库B"), "a new, empty tab bound to 库B was opened and activated", st);
       await clickTab(`[...document.querySelectorAll('#qtabsStrip .qtab')][0]`);
-      const back = await js(`({ sql: document.querySelector('#sqlInput').value, bind: document.querySelector('#tabBindingText').textContent, title: document.querySelector('#mainTitlePath').textContent })`);
+      const back = await js(`({ sql: document.querySelector('#sqlInput').value, bind: (document.querySelector('.qtab.active .q-bind')?.getAttribute('title') || ''), title: document.querySelector('#mainTitlePath').textContent })`);
       ok(back.sql.includes("written-for-A") && back.bind.includes("库A") && back.title.includes("库A"), "the original tab kept its SQL and still targets 库A (tree follows the tab)", back);
     });
 
-    test("feat", "F3 改绑：通过选择器把当前标签改到另一个数据库", async () => {
+    test("feat", "F3 改绑：通过断开提示栏的选择器把当前标签改到另一个数据库（工具栏左侧按钮已移除）", async () => {
       await connect("conn_a");
       await setSql("SELECT name FROM users WHERE id = 1"); await runAndWait();
       ok((await firstCell()) === "alice-A", "precondition: result from 库A");
-      await click("#tabBindingBtn");
+      ok(await js(`document.querySelector('#tabBindingBtn') === null`), "toolbar binding switcher left of Run is removed");
+      await click("#disconnectBtn");
+      await waitFor(`!document.querySelector('#connPrompt').classList.contains('hidden')`, 5000, "prompt visible");
+      await click("#connPromptPickBtn");
       await waitFor(`document.querySelector('#bindingPop.open .bp-conn[data-bp-conn="conn_b"]') !== null`, 5000, "binding popover");
       await click('#bindingPop .bp-conn[data-bp-conn="conn_b"]'); await sleep(1500);
-      ok((await bindingText()).includes("库B"), "picker now shows 库B (connected on demand by the explicit pick)", await bindingText());
+      ok((await bindingText()).includes("库B"), "tab badge now shows 库B (connected on demand by the explicit pick)", await bindingText());
       ok((await js(`document.querySelector('#mainTitlePath').textContent`)).includes("库B"), "object tree switched to 库B");
       ok((await js(`document.querySelectorAll('#gridScroll table.grid tbody tr').length`)) === 0, "old result (from 库A) was dropped with the old binding");
       await runAndWait();
@@ -379,7 +382,7 @@ const test = (tag, title, fn) => scenarios.push({ tag, title, fn });
       await handlers.get("db.releaseUiSessions")({});
       await js(`localStorage.removeItem("mcode.dbconsole.session.v1")`);
       await closePanel(); await sleep(400); await open(); await sleep(1200);
-      const st = await js(`({ state: document.body.dataset.state, bind: document.querySelector('#tabBindingText').textContent, sql: document.querySelector('#sqlInput').value, prompt: !document.querySelector('#connPrompt').classList.contains('hidden'), heroVisible: getComputedStyle(document.querySelector('#emptyHero')).display !== 'none' })`);
+      const st = await js(`({ state: document.body.dataset.state, bind: (document.querySelector('.qtab.active .q-bind')?.getAttribute('title') || ''), sql: document.querySelector('#sqlInput').value, prompt: !document.querySelector('#connPrompt').classList.contains('hidden'), heroVisible: getComputedStyle(document.querySelector('#emptyHero')).display !== 'none' })`);
       ok(st.state === "idle" && st.bind.includes("库A"), "reopened after cold restart: tab keeps its binding and is NOT connected", st);
       ok(st.sql.includes("FROM users") && !st.heroVisible, "SQL draft restored, editor visible (no hero covering it)");
       ok(st.prompt, "connect prompt offered");
@@ -424,7 +427,7 @@ const test = (tag, title, fn) => scenarios.push({ tag, title, fn });
       await clickTab(`[...document.querySelectorAll('#qtabsStrip .qtab')][1]`);
       const b = await firstCell("n");
       ok(a && b && a === b && String(a).length > 5, "both tabs hold the slow query's result", { a, b });
-      const bindB = await js(`document.querySelector('#tabBindingText').textContent`);
+      const bindB = await js(`(document.querySelector('.qtab.active .q-bind')?.getAttribute('title') || '')`);
       ok(bindB.includes("库B"), "tab B is bound to 库B", bindB);
     });
 
@@ -453,7 +456,7 @@ const test = (tag, title, fn) => scenarios.push({ tag, title, fn });
       await click('#connList [data-conn-id="conn_b"]'); await sleep(1500);
       await waitFor(`document.querySelector('[data-hfill]') !== null`, 5000, "history entries");
       await click("[data-hfill]"); await sleep(500);
-      const st = await js(`({ sql: document.querySelector('#sqlInput').value, bind: document.querySelector('#tabBindingText').textContent })`);
+      const st = await js(`({ sql: document.querySelector('#sqlInput').value, bind: (document.querySelector('.qtab.active .q-bind')?.getAttribute('title') || '') })`);
       ok(st.sql.includes("from-A") && st.bind.includes("库A"), "refilled into a tab bound to 库A, not into the 库B tab", st);
     });
 
@@ -484,8 +487,8 @@ const test = (tag, title, fn) => scenarios.push({ tag, title, fn });
       await connect("conn_a");
       await js(`(() => { document.querySelector('#connList [data-conn-id="conn_a"] .nav-mini-btn.del').click(); return 1; })()`);
       await sleep(900);
-      const st = await js(`({ bind: document.querySelector('#tabBindingText').textContent, unbound: !!document.querySelector('.qtab.active .q-bind.none'), conns: document.querySelectorAll('#connList [data-conn-id]').length })`);
-      ok(st.conns === 1 && st.unbound && st.bind.includes("选择数据库"), "tab keeps its text but is unbound after its connection was deleted", st);
+      const st = await js(`({ bind: (document.querySelector('.qtab.active .q-bind')?.getAttribute('title') || ''), unbound: !!document.querySelector('.qtab.active .q-bind.none'), conns: document.querySelectorAll('#connList [data-conn-id]').length })`);
+      ok(st.conns === 1 && st.unbound && st.bind.includes("未绑定数据库"), "tab keeps its text but is unbound after its connection was deleted", st);
       await setSql("SELECT 1"); await runClick(); await sleep(500);
       ok(await js(`document.querySelector('#bindingPop').classList.contains('open')`), "Run on an unbound tab opens the database picker instead of guessing");
       await rebootWithConns((list) => { if (!list.some((c) => c.id === "conn_a")) list.unshift({ id: "conn_a", name: "库A", type: "sqlite", env: "local", filePath: DB_A }); });
@@ -502,7 +505,7 @@ const test = (tag, title, fn) => scenarios.push({ tag, title, fn });
       const r2 = await tools.db_query.fn({ connId: "conn_b", sql: "SELECT name FROM users WHERE id = 2" }, ctx);
       ok(!r2.isError && r2.content.includes("bob-B"), "AI query on 库B returned 库B's data");
       await sleep(500);
-      const st = await js(`({ tabs: [...document.querySelectorAll('#qtabsStrip .qtab')].map((t) => t.querySelector('.qt-title').textContent), active: document.querySelector('#qtabsStrip .qtab.active .qt-title').textContent, bind: document.querySelector('#tabBindingText').textContent })`);
+      const st = await js(`({ tabs: [...document.querySelectorAll('#qtabsStrip .qtab')].map((t) => t.querySelector('.qt-title').textContent), active: document.querySelector('#qtabsStrip .qtab.active .qt-title').textContent, bind: (document.querySelector('.qtab.active .q-bind')?.getAttribute('title') || '') })`);
       ok(st.tabs.filter((t) => t.startsWith("AI")).length === 2 && st.bind.includes("库B"), "one AI tab per database; the 库B result has its own tab bound to 库B", st);
       // user is typing in another tab → the next AI result must not steal the active tab
       await clickTab(`[...document.querySelectorAll('#qtabsStrip .qtab')].find((t) => !t.querySelector('.qt-title').textContent.startsWith('AI'))`);
@@ -519,7 +522,7 @@ const test = (tag, title, fn) => scenarios.push({ tag, title, fn });
       ok(!r.isError && r.content.includes("尚未执行"), "AI tool only proposed the write", r.content);
       await waitFor(`document.querySelector('#confirmModal').classList.contains('open')`, 5000, "confirm modal");
       ok(dump(DB_B, "SELECT id FROM users WHERE id = 700").length === 0, "nothing written before confirmation");
-      const target = await js(`({ label: document.querySelector('#confirmTargetLabel').textContent, bind: document.querySelector('#tabBindingText').textContent })`);
+      const target = await js(`({ label: document.querySelector('#confirmTargetLabel').textContent, bind: (document.querySelector('.qtab.active .q-bind')?.getAttribute('title') || '') })`);
       ok(target.label.includes("库B") && target.bind.includes("库B"), "dialog and its tab name 库B as the target", target);
       // The proposal's database goes away before the user confirms: confirming must reconnect it first.
       await handlers.get("db.disconnect")({ connId: "conn_b" });
@@ -567,15 +570,15 @@ const test = (tag, title, fn) => scenarios.push({ tag, title, fn });
       await open(); await sleep(1500);
       ok(beats >= 1, "a freshly opened frame pinged the worker", beats);
       await connect("conn_a");
-      ok(await js(`document.querySelector('#tabBindingText').textContent`).then((t) => t.includes("库A")), "binding intact after the extra boot");
+      ok(await js(`(document.querySelector('.qtab.active .q-bind')?.getAttribute('title') || '')`).then((t) => t.includes("库A")), "binding intact after the extra boot");
     });
 
     test("feat", "F17 侧栏窄屏布局下绑定与提示仍可用", async () => {
       await closePanel(); await open("sidebar");
       await sleep(900);
       await connect("conn_a");
-      const st = await js(`({ layout: document.documentElement.dataset.layout, bindW: document.querySelector('#tabBindingBtn').getBoundingClientRect().width, visible: document.querySelector('#tabBindingBtn').getBoundingClientRect().width > 30 })`);
-      ok(st.layout === "sidebar" && st.visible, "binding picker is visible in the sidebar layout", st);
+      const st = await js(`({ layout: document.documentElement.dataset.layout, noToolbarBtn: !document.querySelector('#tabBindingBtn'), badgeW: document.querySelector('.qtab.active .q-bind')?.getBoundingClientRect().width || 0 })`);
+      ok(st.layout === "sidebar" && st.noToolbarBtn && st.badgeW > 10, "tab binding badge is visible in sidebar layout without toolbar switcher", st);
       await closePanel(); await open(); await sleep(900);
     });
 
@@ -588,7 +591,7 @@ const test = (tag, title, fn) => scenarios.push({ tag, title, fn });
       const st = await js(`({ state: document.body.dataset.state, sql: document.querySelector('#sqlInput').value, unbound: !!document.querySelector('.qtab.active .q-bind.none'), hero: getComputedStyle(document.querySelector('#emptyHero')).display !== 'none' })`);
       ok(st.sql.includes("SELECT 9") && st.unbound && !st.hero, "legacy draft restored as an unbound tab with its SQL, editor visible", st);
       await click('#connList [data-conn-id="conn_a"]'); await sleep(1500);
-      const after = await js(`({ tabs: document.querySelectorAll('#qtabsStrip .qtab').length, bind: document.querySelector('#tabBindingText').textContent, sql: document.querySelector('#sqlInput').value })`);
+      const after = await js(`({ tabs: document.querySelectorAll('#qtabsStrip .qtab').length, bind: (document.querySelector('.qtab.active .q-bind')?.getAttribute('title') || ''), sql: document.querySelector('#sqlInput').value })`);
       ok(after.tabs === 1 && after.bind.includes("库A") && after.sql.includes("SELECT 9"), "clicking a data source bound the legacy tab itself (no extra empty tab)", after);
       await runAndWait();
       ok((await firstCell("nine")) === "9", "legacy SQL now runs on the chosen database");
@@ -615,6 +618,70 @@ const test = (tag, title, fn) => scenarios.push({ tag, title, fn });
       }
     });
 
+    test("feat", "F20 优化项：按库名+数字命名查询标签、另存为 .sql 文件、移除运行左侧切库按钮", async () => {
+      ok(await js(`document.querySelector('#tabBindingBtn') === null`), "toolbar database switcher left of Run is removed");
+      await connect("conn_a");
+      ok((await activeTitle()) === "a.db 1", "initial empty tab renamed to a.db 1 on connect", await activeTitle());
+      await click("#newTabBtn"); await sleep(250);
+      ok((await activeTitle()) === "a.db 2", "new tab on a.db is named a.db 2", await activeTitle());
+      await setSql("SELECT 1;");
+      await click('#connList [data-conn-id="conn_b"]'); await sleep(1500);
+      ok((await activeTitle()) === "b.db 1", "new tab on b.db is named b.db 1", await activeTitle());
+      // Adopting an empty auto-titled tab into another db updates its title too
+      await click('#connList [data-conn-id="conn_a"]'); await sleep(1200);
+      ok((await activeTitle()) === "a.db 3", "empty b.db 1 adopted into a.db renamed to a.db 3", await activeTitle());
+      await clickTab(`[...document.querySelectorAll('#qtabsStrip .qtab')].find((t) => t.querySelector('.qt-title').textContent === 'a.db 1')`);
+      await click('.qtab.active .q-close'); await sleep(250);
+      await clickTab(`[...document.querySelectorAll('#qtabsStrip .qtab')].find((t) => t.querySelector('.qt-title').textContent === 'a.db 3')`);
+      await click("#newTabBtn"); await sleep(250);
+      ok((await activeTitle()) === "a.db 4", "counter for a.db stayed monotonic after closing a.db 1", await activeTitle());
+
+      await click("#saveSqlFileBtn"); await sleep(250);
+      ok((await js(`document.querySelector('#toast').textContent`)).includes("没有可保存的 SQL"), "empty tab save warns user");
+
+      await setSql("SELECT id, name FROM users WHERE id = 1;");
+      const saved = await js(`(async () => {
+        const origPicker = window.showSaveFilePicker;
+        window.showSaveFilePicker = undefined;
+        let captured = null;
+        const origClick = HTMLAnchorElement.prototype.click;
+        const origCreateObj = URL.createObjectURL;
+        let lastBlob = null;
+        URL.createObjectURL = (b) => { lastBlob = b; return origCreateObj.call(URL, b); };
+        HTMLAnchorElement.prototype.click = function() { captured = { download: this.download, text: "" }; };
+        document.querySelector('#saveSqlFileBtn').click();
+        await new Promise((r) => setTimeout(r, 150));
+        if (captured && lastBlob) captured.text = await lastBlob.text();
+        HTMLAnchorElement.prototype.click = origClick;
+        URL.createObjectURL = origCreateObj;
+        window.showSaveFilePicker = origPicker;
+        return captured;
+      })()`);
+      ok(saved && saved.download === "a.db_4.sql" && saved.text.includes("FROM users"), "toolbar save produces expected .sql file name and content", saved);
+
+      const ctxSaved = await js(`(async () => {
+        const origPicker = window.showSaveFilePicker;
+        window.showSaveFilePicker = undefined;
+        let captured = null;
+        const origClick = HTMLAnchorElement.prototype.click;
+        const origCreateObj = URL.createObjectURL;
+        let lastBlob = null;
+        URL.createObjectURL = (b) => { lastBlob = b; return origCreateObj.call(URL, b); };
+        HTMLAnchorElement.prototype.click = function() { captured = { download: this.download, text: "" }; };
+        const tabEl = document.querySelector('#qtabsStrip .qtab.active');
+        tabEl.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 120, clientY: 120 }));
+        const menuOpen = document.querySelector('#qtabCtxMenu').classList.contains("open");
+        document.querySelector('#qtabCtxMenu [data-qtctx="save-sql"]').click();
+        await new Promise((r) => setTimeout(r, 150));
+        if (captured && lastBlob) captured.text = await lastBlob.text();
+        HTMLAnchorElement.prototype.click = origClick;
+        URL.createObjectURL = origCreateObj;
+        window.showSaveFilePicker = origPicker;
+        return { menuOpen, captured };
+      })()`);
+      ok(ctxSaved.menuOpen && ctxSaved.captured?.download === "a.db_4.sql" && ctxSaved.captured?.text.includes("FROM users"), "tab right-click menu saves SQL file", ctxSaved);
+    });
+
     const shot = async (name) => {
       const img = await win.webContents.capturePage();
       fs.writeFileSync(path.join(BUILD, `shot-${name}.png`), img.toPNG());
@@ -624,9 +691,9 @@ const test = (tag, title, fn) => scenarios.push({ tag, title, fn });
       await setSql("SELECT id, name, note FROM users ORDER BY id;"); await runAndWait();
       await sleep(300);
       await shot("01-connected-A");
-      await click("#tabBindingBtn"); await sleep(350);
-      await shot("02-binding-picker");
-      await js(`document.querySelector('#bindingPop').classList.remove('open')`);
+      await click("#newTabBtn"); await sleep(300);
+      await setSql("SELECT * FROM orders LIMIT 20;");
+      await shot("02-new-tab-and-toolbar");
       await click('#connList [data-conn-id="conn_b"]'); await sleep(1500);
       await setSql("SELECT count(*) AS orders FROM orders"); await runAndWait();
       await clickTab(`[...document.querySelectorAll('#qtabsStrip .qtab')][0]`); await sleep(300);

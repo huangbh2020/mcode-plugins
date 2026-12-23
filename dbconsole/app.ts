@@ -259,13 +259,16 @@ const state = {
   restoringSession: false,
   qsTab: "conns" as "conns" | "dbs" | "tables",
   ctxTableName: "" as string,
+  ctxTabId: "" as string,
   preferredPlacement: "" as "" | "sidebar" | "mainTab",
   selectedTable: "" as string,
   tableDetailCache: new Map<string, TableDetail>(),
   tabs: [] as QueryTab[],
   activeTabId: "" as string,
-  /** Counter behind "查询 N" titles. */
+  /** Counter behind "查询 N" titles (fallback when no database is bound). */
   tabSeq: 0,
+  /** Per-database counter behind "<db> N" query tab titles. */
+  tabSeqByPrefix: {} as Record<string, number>,
   /** Monotonic token: only the latest object-tree load may apply its result. */
   ctxSeq: 0,
   /** Identifies the current worker process lifetime; gates session-snapshot restores across remounts. */
@@ -1622,10 +1625,90 @@ function ensureDefaultTab() {
   }
 }
 
-/** Next "查询 N" title; N never repeats, even after closing tabs. */
-function nextQueryTitle(): string {
-  state.tabSeq = Math.max(state.tabSeq, state.tabs.length) + 1;
-  return `查询 ${state.tabSeq}`;
+function dbTitlePrefix(binding?: { connId?: string; db?: string } | null): string {
+  const connId = binding?.connId || "";
+  const rawDb = (binding?.db || "").trim();
+  const conn = connId ? state.connections.find((c) => c.id === connId) : undefined;
+  const resolved = rawDb || (connId ? state.sessionInfo[connId]?.currentDb : "") || conn?.lastDb || conn?.database || "";
+  if (resolved) return resolved;
+  if (conn?.name) return conn.name;
+  return "查询";
+}
+
+/** Next "<db> N" title (or "查询 N" when unbound); N never repeats, even after closing tabs. */
+function nextQueryTitle(binding?: { connId?: string; db?: string } | null): string {
+  const prefix = dbTitlePrefix(binding);
+  let maxN = state.tabSeqByPrefix[prefix] || 0;
+  const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`^${escaped}\\s+(\\d+)$`);
+  for (const t of state.tabs) {
+    const m = re.exec((t.title || "").trim());
+    if (m) maxN = Math.max(maxN, Number(m[1]));
+  }
+  const next = maxN + 1;
+  state.tabSeqByPrefix[prefix] = next;
+  if (prefix === "查询") state.tabSeq = Math.max(state.tabSeq, next);
+  return `${prefix} ${next}`;
+}
+
+function sanitizeSqlFilename(raw: string): string {
+  const cleaned = (raw || "query")
+    .trim()
+    .replace(/[<>:"/\\|?*\x00-\x1f]+/g, "_")
+    .replace(/\s+/g, "_")
+    .replace(/\.+$/g, "")
+    .slice(0, 80);
+  const base = cleaned || "query";
+  return /\.sql$/i.test(base) ? base : `${base}.sql`;
+}
+
+async function saveTabAsSqlFile(tab?: QueryTab | null) {
+  const target = tab || getActiveTab();
+  if (!target) return;
+  const content = target.id === state.activeTabId ? $<HTMLTextAreaElement>("#sqlInput").value : target.sql;
+  if (!content.trim()) {
+    showToast("当前标签没有可保存的 SQL 内容", "warn");
+    return;
+  }
+  const filename = sanitizeSqlFilename(tabDisplayTitle(target));
+  const mime = "application/sql;charset=utf-8";
+  const picker = (window as any).showSaveFilePicker;
+  if (typeof picker === "function") {
+    try {
+      const handle = await picker.call(window, {
+        suggestedName: filename,
+        types: [{ description: "SQL 文件", accept: { "application/sql": [".sql"], "text/plain": [".sql"] } }],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(content);
+      await writable.close();
+      showToast(`已保存为 <b>${esc(handle.name || filename)}</b>`);
+      return;
+    } catch (err: any) {
+      if (err?.name === "AbortError") return;
+    }
+  }
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showToast(`已另存为 <b>${esc(filename)}</b>`);
+}
+
+function openTabContextMenu(e: MouseEvent, tabId: string) {
+  e.preventDefault();
+  e.stopPropagation();
+  state.ctxTabId = tabId;
+  const menu = $("#qtabCtxMenu");
+  const canClose = state.tabs.length > 1;
+  $("#qtabCtxCloseSep").classList.toggle("hidden", !canClose);
+  $("#qtabCtxCloseBtn").classList.toggle("hidden", !canClose);
+  menu.style.left = `${Math.min(window.innerWidth - 180, e.clientX)}px`;
+  menu.style.top = `${Math.min(window.innerHeight - 130, e.clientY)}px`;
+  menu.classList.add("open");
 }
 
 function saveTabsDraftDebounced() {
@@ -1682,7 +1765,7 @@ function renderTabs() {
         return `
       <div class="qtab ${t.id === state.activeTabId ? "active" : ""}" data-qtab="${esc(t.id)}" role="button" tabindex="0">
         ${tabBindBadgeHtml(t)}${lead}
-        <span class="qt-title">${esc(tabDisplayTitle(t))}</span>
+        <span class="qt-title" title="${esc(tabDisplayTitle(t))}">${esc(tabDisplayTitle(t))}</span>
         ${state.tabs.length > 1 ? `<button class="q-close" data-qclose="${esc(t.id)}" type="button" title="关闭标签"><svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>` : ""}
       </div>`;
       })
@@ -1699,6 +1782,9 @@ function renderTabs() {
       if ((e.target as HTMLElement).closest("[data-qclose]")) return;
       switchTab(el.dataset.qtab!);
     });
+    el.addEventListener("contextmenu", (e) => {
+      openTabContextMenu(e as MouseEvent, el.dataset.qtab!);
+    });
   });
   $$("[data-qclose]", strip).forEach((btn) => {
     btn.addEventListener("click", (e) => {
@@ -1708,7 +1794,8 @@ function renderTabs() {
   });
   $("#newTabBtn").addEventListener("click", () => {
     const cur = getActiveTab();
-    createNewTab(nextQueryTitle(), "", "query", null, undefined, cur ? { connId: cur.connId, db: cur.db } : undefined);
+    const binding = cur ? { connId: cur.connId, db: cur.db } : undefined;
+    createNewTab(nextQueryTitle(binding), "", "query", null, undefined, binding);
   });
 }
 
@@ -1851,7 +1938,6 @@ function syncActiveTabToUI() {
     gridEl.scrollTop = tab.gridScrollTop || 0;
     gridEl.scrollLeft = tab.gridScrollLeft || 0;
   }
-  syncBindingUi();
   // Header, object tree and connection chrome follow the tab's own database.
   void activateTabContext(tab);
   scheduleSessionSave();
@@ -3093,7 +3179,6 @@ function syncBodyState() {
   document.body.dataset.state = live ? "connected" : pristine ? "empty" : "idle";
   document.body.dataset.env = live && conn ? conn.env : "local";
   syncConnPrompt();
-  syncBindingUi();
 }
 
 function activateTabContext(tab?: QueryTab, force = false): Promise<void> {
@@ -3322,7 +3407,7 @@ async function bindConnectionToWorkbench(conn: ConnConfig) {
   if (adoptable && cur) {
     await rebindTab(cur, conn.id, cur.connId === conn.id ? cur.db : db);
   } else {
-    createNewTab(nextQueryTitle(), "", "query", null, undefined, { connId: conn.id, db });
+    createNewTab(nextQueryTitle({ connId: conn.id, db }), "", "query", null, undefined, { connId: conn.id, db });
   }
   saveTabsDraftDebounced();
 }
@@ -3346,6 +3431,15 @@ async function rebindTab(tab: QueryTab, connId: string, db: string): Promise<boo
     return false;
   }
   const targetChanged = tab.connId !== connId || tab.db !== db;
+  if (targetChanged && tab.mode === "query" && !tab.sql.trim()) {
+    const prevPrefix = dbTitlePrefix(tab);
+    const escapedPrev = prevPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const trimmedTitle = (tab.title || "").trim();
+    const isAutoTitle = /^查询\s+\d+$/.test(trimmedTitle) || new RegExp(`^${escapedPrev}\\s+\\d+$`).test(trimmedTitle);
+    if (isAutoTitle) {
+      tab.title = nextQueryTitle({ connId, db });
+    }
+  }
   tab.connId = connId;
   tab.db = db;
   const conn = tabConn(tab);
@@ -3365,7 +3459,6 @@ async function rebindTab(tab: QueryTab, connId: string, db: string): Promise<boo
     state.activeCell = null;
   }
   if (tab.id === state.activeTabId) {
-    syncBindingUi();
     await activateTabContext(tab, true);
     renderGrid();
     renderTabs();
@@ -3388,7 +3481,7 @@ async function rebindActiveTabTo(connId: string, db: string) {
   const targetDb = db || state.sessionInfo[connId]?.currentDb || "";
   if (tab.mode === "table") {
     if (tab.connId === connId && tab.db === targetDb) return;
-    createNewTab(nextQueryTitle(), "", "query", null, undefined, { connId, db: targetDb });
+    createNewTab(nextQueryTitle({ connId, db: targetDb }), "", "query", null, undefined, { connId, db: targetDb });
     showToast(`表数据标签不可改绑，已为该数据库新建查询标签`);
     return;
   }
@@ -3400,7 +3493,7 @@ async function switchDatabase(nextDb: string, connId = state.activeConnId) {
   if (!connId) return;
   let tab = getActiveTab();
   if (!tab || tab.connId !== connId || tab.mode === "table") {
-    tab = createNewTab(nextQueryTitle(), "", "query", null, undefined, { connId, db: nextDb });
+    tab = createNewTab(nextQueryTitle({ connId, db: nextDb }), "", "query", null, undefined, { connId, db: nextDb });
   }
   if (await rebindTab(tab, connId, nextDb)) {
     showToast(`当前标签已切换至 <b>${esc(tabConn(tab)?.name || "")} / ${esc(nextDb)}</b>`);
@@ -3459,32 +3552,6 @@ function setDisconnectedUI() {
 }
 
 /* ── Tab binding picker & connect prompt ── */
-function syncBindingUi() {
-  const btn = $("#tabBindingBtn");
-  if (!btn) return;
-  const tab = getActiveTab();
-  const conn = tabConn(tab);
-  const badge = $("#tabBindingBadge");
-  const text = $("#tabBindingText");
-  btn.classList.toggle("unbound", !conn);
-  btn.classList.toggle("fixed", tab?.mode === "table");
-  if (!conn) {
-    badge.textContent = "?";
-    badge.className = "tb-badge none";
-    text.textContent = "选择数据库";
-    btn.title = "当前标签尚未绑定数据库，点击选择";
-  } else {
-    const live = state.connStates[conn.id] === "on";
-    badge.textContent = DB_BADGE_TEXT[conn.type] || "DB";
-    badge.className = `tb-badge ${conn.type}`;
-    text.textContent = `${conn.name}${tab && tab.db ? " / " + tab.db : ""}${live ? "" : " · 未连接"}`;
-    btn.title =
-      tab && tab.mode === "table"
-        ? `表数据标签固定为 ${conn.name} / ${tab.db || ""} / ${tab.tableName || ""}`
-        : "当前标签执行的数据库（点击可改绑到其他连接或库）";
-  }
-}
-
 function renderBindingPop() {
   const pop = $("#bindingPop");
   const tab = getActiveTab();
@@ -5180,7 +5247,7 @@ function renderHistory() {
         setTabSql(tab, h.sql);
         syncActiveTabToUI();
       } else {
-        tab = createNewTab(nextQueryTitle(), h.sql, "query", null, undefined, { connId: targetConn, db: h.db || "" });
+        tab = createNewTab(nextQueryTitle({ connId: targetConn, db: h.db || "" }), h.sql, "query", null, undefined, { connId: targetConn, db: h.db || "" });
       }
       saveTabsDraftDebounced();
       showToast(
@@ -5647,6 +5714,7 @@ function bindEvents() {
     });
   });
   $("#saveSnipBtn").addEventListener("click", () => openSaveSnippetModal(sqlInput.value));
+  $("#saveSqlFileBtn").addEventListener("click", () => { void saveTabAsSqlFile(getActiveTab()); });
   $("#triggerAcBtn").addEventListener("click", () => { sqlInput.focus(); computeAutocomplete(true); });
   $("#clearEditorBtn").addEventListener("click", () => {
     const prev = sqlInput.value;
@@ -5676,13 +5744,7 @@ function bindEvents() {
     const recent = [...state.connections].sort((a, b) => (b.lastUsedAt || 0) - (a.lastUsedAt || 0))[0];
     if (recent) void activateConnection(recent);
   });
-  // Tab ↔ database binding picker + connect prompt
-  $("#tabBindingBtn").addEventListener("click", (e) => {
-    e.stopPropagation();
-    const pop = $("#bindingPop");
-    pop.classList.toggle("open");
-    renderBindingPop();
-  });
+  // Connect prompt & database picker
   $("#connPromptBtn").addEventListener("click", () => { void connectFromPrompt(); });
   $("#connPromptPickBtn").addEventListener("click", () => openBindingPicker());
 
@@ -5734,6 +5796,21 @@ function bindEvents() {
     $("#quickSwitcherPop").classList.remove("open");
     renderSnippetLibrary();
     $("#snippetLibModal").classList.add("open");
+  });
+
+  // Query tab right-click context menu
+  $$("[data-qtctx]", $("#qtabCtxMenu")).forEach((item) => {
+    item.addEventListener("click", () => {
+      $("#qtabCtxMenu").classList.remove("open");
+      const tab = getTab(state.ctxTabId);
+      if (!tab) return;
+      const act = item.dataset.qtctx;
+      if (act === "save-sql") void saveTabAsSqlFile(tab);
+      else if (act === "save-snip") {
+        const content = tab.id === state.activeTabId ? sqlInput.value : tab.sql;
+        openSaveSnippetModal(content);
+      } else if (act === "close") void closeTab(tab.id);
+    });
   });
 
   // Table object right-click context menu
@@ -6241,6 +6318,7 @@ function bindEvents() {
       if (state.activeInlineEditor) { state.activeInlineEditor.cancel(); return; }
       if (acPopup.classList.contains("open")) { closeAutocomplete(); return; }
       $("#quickSwitcherPop").classList.remove("open");
+      $("#qtabCtxMenu").classList.remove("open");
       $("#tableCtxMenu").classList.remove("open");
       $("#bindingPop").classList.remove("open");
       $$(".modal-mask.open").forEach((m) => closeModal(m));
@@ -6281,7 +6359,8 @@ function bindEvents() {
     if (!t.closest(".context-trigger-wrap") && !t.closest("#narrowConnBtn") && !t.closest("#narrowTableBtn")) {
       $("#quickSwitcherPop").classList.remove("open");
     }
-    if (!t.closest(".tab-binding, .binding-pop")) $("#bindingPop").classList.remove("open");
+    if (!t.closest(".binding-pop, #connPromptPickBtn")) $("#bindingPop").classList.remove("open");
+    if (!t.closest("#qtabCtxMenu")) $("#qtabCtxMenu").classList.remove("open");
     if (!t.closest("#tableCtxMenu")) $("#tableCtxMenu").classList.remove("open");
     if (!t.closest("#gridCtxMenu")) $("#gridCtxMenu").classList.remove("open");
     if (!t.closest("#exportMenu") && !t.closest("#exportBtn")) $("#exportMenu").classList.remove("open");
@@ -6379,10 +6458,15 @@ async function init() {
     state.activeTabId = savedTabs.activeTabId || state.tabs[0].id;
   }
   ensureDefaultTab();
-  // Keep "查询 N" numbering monotonic across restarts.
+  // Keep "<db> N" / "查询 N" numbering monotonic across restarts.
   for (const t of state.tabs) {
-    const n = /^查询 (\d+)$/.exec(t.title || "");
-    if (n) state.tabSeq = Math.max(state.tabSeq, Number(n[1]));
+    const m = /^(.+?)\s+(\d+)$/.exec((t.title || "").trim());
+    if (m) {
+      const prefix = m[1];
+      const num = Number(m[2]);
+      state.tabSeqByPrefix[prefix] = Math.max(state.tabSeqByPrefix[prefix] || 0, num);
+      if (prefix === "查询") state.tabSeq = Math.max(state.tabSeq, num);
+    }
   }
   state.tabSeq = Math.max(state.tabSeq, state.tabs.length);
 

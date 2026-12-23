@@ -620,30 +620,7 @@ html[data-theme="light"] .btn-primary-sm { color: #ffffff; }
 }
 .tb-group { display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; }
 
-/* ---- Tab ↔ database binding picker (v1.5) ---- */
-.tab-binding {
-  display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 280px;
-  padding: 2.5px 6px 2.5px 3.5px; border-radius: 7px; flex-shrink: 0;
-  border: 1px solid var(--edge-soft); background: var(--surface); color: var(--content-muted);
-  font-size: 12px; transition: border-color 0.13s, color 0.13s, background 0.13s;
-}
-.tab-binding:hover { border-color: var(--accent); color: var(--content); background: var(--surface-card); }
-.tab-binding.unbound { border-style: dashed; border-color: var(--warning); color: var(--warning); }
-.tab-binding.unbound .tb-caret { color: var(--warning); }
-.tab-binding.fixed .tb-caret { display: none; }
-.tab-binding .tb-badge {
-  width: 22px; height: 18px; border-radius: 5px; flex-shrink: 0;
-  display: inline-flex; align-items: center; justify-content: center;
-  font-family: var(--mono); font-size: 9.5px; font-weight: 700;
-}
-.tb-badge.mysql { background: rgba(45, 212, 191, 0.16); color: var(--db-mysql); }
-.tb-badge.pg { background: rgba(129, 140, 248, 0.16); color: var(--db-pg); }
-.tb-badge.sqlite { background: var(--success-soft); color: var(--db-sqlite); }
-.tb-badge.mssql { background: var(--danger-soft); color: var(--db-mssql); }
-.tb-badge.none { background: var(--warning-soft); color: var(--warning); }
-.tab-binding .tb-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.tab-binding .tb-caret { color: var(--content-subtle); flex-shrink: 0; }
-
+/* ---- Tab binding popover (opened from connect prompt / unbound Run) ---- */
 .binding-pop {
   position: absolute; top: 40px; left: 8px; z-index: 96; width: 350px; max-width: calc(100% - 16px);
   background: var(--surface-card); border-radius: 10px; box-shadow: var(--shadow-pop);
@@ -1386,7 +1363,6 @@ html[data-layout="sidebar"] .sidebar-filter-strip { display: flex; }
 html[data-layout="sidebar"] .main-header { padding: 7px 10px; min-height: 42px; }
 html[data-layout="sidebar"] .main-body { padding: 6px 8px 8px; gap: 6px; }
 html[data-layout="sidebar"] .editor-card { flex: 0 0 38%; }
-html[data-layout="sidebar"] .tab-binding { max-width: 148px; }
 html[data-layout="sidebar"] .binding-pop { left: 0; width: calc(100% - 8px); }
 html[data-layout="sidebar"] .conn-prompt .btn-secondary-sm { display: none; }
 html[data-layout="sidebar"] .empty-quick-types { grid-template-columns: 1fr; }

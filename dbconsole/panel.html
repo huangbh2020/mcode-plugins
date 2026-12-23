@@ -190,13 +190,6 @@
           <!-- SQL 编辑器 -->
           <div class="editor-card" id="editorCard">
             <div class="editor-toolbar">
-              <!-- 每个查询标签绑定一个数据库；在这里查看 / 修改绑定 -->
-              <button class="tab-binding" id="tabBindingBtn" type="button" title="当前标签执行的数据库（点击可改绑到其他连接或库）">
-                <span class="tb-badge none" id="tabBindingBadge">?</span>
-                <span class="tb-text" id="tabBindingText">选择数据库</span>
-                <svg class="ic-xs tb-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
-              </button>
-              <span class="tb-sep"></span>
               <div class="tb-group">
                 <button class="btn-primary-sm" id="runBtn" type="button" title="运行光标所在语句或选中内容 (Ctrl+Enter)">
                   <svg class="ic-xs" id="runBtnIc" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M8 5.5v13l11-6.5z"/></svg>
@@ -218,6 +211,10 @@
                 <button class="ghost-btn" id="saveSnipBtn" type="button" title="保存为常用 SQL 片段 (Ctrl+S)">
                   <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21 7 14.2l-5-4.9 6.9-1z"/></svg>
                   <span class="tb-label">存片段</span>
+                </button>
+                <button class="ghost-btn" id="saveSqlFileBtn" type="button" title="将当前查询标签另存为 .sql 文件">
+                  <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8"/><path d="M7 3v5h8"/></svg>
+                  <span class="tb-label">另存SQL</span>
                 </button>
               </div>
               <span class="tb-right">
@@ -423,6 +420,14 @@
           <button class="btn-secondary-sm" id="detailCopyDdlBtn" type="button">复制 DDL</button>
         </div>
       </aside>
+    </div>
+
+    <!-- 查询标签右键菜单 -->
+    <div class="ctx-menu" id="qtabCtxMenu" style="min-width: 168px">
+      <button class="ctx-item" data-qtctx="save-sql" type="button"><span>另存为 .sql 文件</span></button>
+      <button class="ctx-item" data-qtctx="save-snip" type="button"><span>保存为常用片段</span></button>
+      <div class="ctx-sep" id="qtabCtxCloseSep"></div>
+      <button class="ctx-item danger" data-qtctx="close" type="button" id="qtabCtxCloseBtn"><span>关闭标签</span></button>
     </div>
 
     <!-- 表对象右键菜单 -->
