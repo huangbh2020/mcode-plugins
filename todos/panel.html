@@ -61,13 +61,11 @@
         <div class="composer-area">
           <div class="quick-add" id="qaBar">
             <div class="quick-add-top">
-              <span class="qa-plus">
-                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+              <span class="qa-plus" aria-hidden="true">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>
               </span>
               <input id="qaTitle" type="text" />
-              <div class="qa-inline-hints">
-                <span class="qa-kbd">↵</span>
-              </div>
+              <button class="btn-primary-sm qa-submit-inline" id="qaSubmitBtn" type="button"></button>
             </div>
             <div class="quick-add-footer">
               <div class="quick-tools">
@@ -81,7 +79,7 @@
                 </button>
                 <button class="soft-select-btn" id="qaListBtn" type="button"></button>
               </div>
-              <button class="btn-primary-sm" id="qaSubmitBtn" type="button"></button>
+              <span class="qa-kbd-hint">↵ Enter</span>
             </div>
           </div>
         </div>

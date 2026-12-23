@@ -75,6 +75,7 @@ const IC = {
   navAll: `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="4" y="4" width="6.5" height="6.5" rx="2"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="2"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="2"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="2"/></svg>`,
   navDone: `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M8.5 12.2l2.3 2.3 4.7-5"/></svg>`,
   folder: `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>`,
+  brandCheck: `<svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`,
 };
 
 function renderProgressRing(done: number, total: number): string {
@@ -153,8 +154,8 @@ const COPY = {
     sortedByPriority: "按优先级排序",
     movedToPrio: (label: string) => `已调整为${label}`,
     searchPlaceholder: "搜索任务、备注或 #标签",
-    qaPlaceholder: "添加任务，回车创建…",
-    qaAddBtn: "添加",
+    qaPlaceholder: "添加新任务，回车直接进入日程流...",
+    qaAddBtn: "新建任务",
     dateTime: "日期",
     setDateTime: "设置日期 / 时间段",
     priorityLabels: ["高优先级", "中优先级", "低优先级", "优先级"] as const,
@@ -189,7 +190,7 @@ const COPY = {
     longTextTitle: "详细描述",
     previewTab: "预览",
     editTab: "编辑",
-    fullscreenBtn: "全屏",
+    fullscreenBtn: "全屏编辑",
     notesPlaceholder: "写下任务详情、代码片段或会议记录（支持 Markdown）…",
     notesEmpty: "暂无描述，点击「编辑」或双击此处输入",
     charsCount: (n: number) => `${n} 字`,
@@ -267,10 +268,16 @@ const COPY = {
     monthHeader: (y: number, m: number) => `${y}年 ${m + 1}月`,
     formatMD: (m: number, d: number) => `${m}月${d}日`,
     dblClickEdit: "双击编辑",
-    rhythmTitle: "7 日日程节奏",
+    rhythmTitle: "日程节奏",
+    rhythmMonthTitle: (m: number) => `${m}月 · 日程节奏`,
     rhythmCollapse: "收起日历 ▴",
     rhythmExpand: "展开日历 ▾",
-    rhythmFiltered: (label: string) => `已按 ${label} 筛选（点击取消）`,
+    rhythmFiltered: (label: string) => `已筛选：${label}（再次点击取消）`,
+    syncShortLocal: "本地",
+    syncShortSynced: "已同步",
+    syncShortSyncing: "同步中",
+    syncShortError: "失败",
+    syncShortIdle: "就绪",
     prioShort: ["高优", "中优", "低优", "常规"] as const,
     railShort: {
       today: "今天",
@@ -316,8 +323,8 @@ const COPY = {
     sortedByPriority: "Sorted by priority",
     movedToPrio: (label: string) => `Moved to ${label}`,
     searchPlaceholder: "Search tasks, notes, or #tags",
-    qaPlaceholder: "Add a task, press Enter…",
-    qaAddBtn: "Add",
+    qaPlaceholder: "Add a task, press Enter...",
+    qaAddBtn: "Add Task",
     dateTime: "Date",
     setDateTime: "Set date / range",
     priorityLabels: ["High", "Medium", "Low", "Priority"] as const,
@@ -430,10 +437,16 @@ const COPY = {
     monthHeader: (y: number, m: number) => `${y}-${String(m + 1).padStart(2, "0")}`,
     formatMD: (m: number, d: number) => `${m}/${d}`,
     dblClickEdit: "Double-click to edit",
-    rhythmTitle: "7-Day Rhythm",
+    rhythmTitle: "Schedule Rhythm",
+    rhythmMonthTitle: (m: number) => `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m - 1] ?? `${m}`} · Rhythm`,
     rhythmCollapse: "Hide ▴",
     rhythmExpand: "Calendar ▾",
     rhythmFiltered: (label: string) => `Filtered: ${label} (click to clear)`,
+    syncShortLocal: "Local",
+    syncShortSynced: "Synced",
+    syncShortSyncing: "Syncing",
+    syncShortError: "Error",
+    syncShortIdle: "Ready",
     prioShort: ["High", "Med", "Low", "None"] as const,
     railShort: {
       today: "Today",
@@ -533,8 +546,8 @@ interface AppState {
   syncCfg: SyncConfig;
 }
 
-const PANEL_WIDTH_STORAGE_KEY = "mcode-todos-panel-widths-v2";
-const PANEL_WIDTH_KV_KEY = "todos.panelWidths.v2";
+const PANEL_WIDTH_STORAGE_KEY = "mcode-todos-panel-widths-v3";
+const PANEL_WIDTH_KV_KEY = "todos.panelWidths.v3";
 const UI_STATE_STORAGE_KEY = "mcode-todos-ui-state-v1";
 const LIVE_PATCH_STORAGE_KEY = "mcode-todos-live-patch-v1";
 const LAST_FOCUS_SYNC_KEY = "mcode-todos-last-focus-sync";
@@ -774,10 +787,10 @@ function setReaderMode(mode: "split" | "preview"): void {
   document.getElementById("readerSplit")?.classList.toggle("preview-only", previewOnly);
 }
 const PANEL_BOUNDS = {
-  navDefault: 70,
+  navDefault: 224,
   navMin: 68,
-  navMax: 260,
-  detailDefault: 400,
+  navMax: 280,
+  detailDefault: 380,
   detailMin: 296,
   detailMax: 680,
   listMin: 240,
@@ -1520,8 +1533,10 @@ function applyPanelWidths(): void {
   shell.style.setProperty("--nav-width", `${nav}px`);
   shell.style.setProperty("--detail-width", `${detail}px`);
   const navCol = document.getElementById("navCol");
+  const railMode = nav < 126 ? "slim" : "wide";
+  shell.dataset.rail = railMode;
   if (navCol) {
-    navCol.dataset.rail = nav < 126 ? "slim" : "wide";
+    navCol.dataset.rail = railMode;
   }
 }
 
@@ -1930,6 +1945,17 @@ function renderNav(): void {
   const navCol = document.getElementById("navCol");
   if (navCol) {
     navCol.innerHTML = `
+      <div class="nav-brand">
+        <div class="nav-brand-left">
+          <span class="nav-brand-logo" aria-hidden="true">${IC.brandCheck}</span>
+          <span class="nav-brand-name">Mcode Todos</span>
+        </div>
+        <button class="nav-brand-sync" id="navBrandSync" type="button" data-sync-state="local">
+          <i class="sync-dot"></i>
+          <span class="nav-brand-sync-text">${escapeHtml(c.syncShortLocal)}</span>
+        </button>
+      </div>
+
       ${
         state.projects.length > 0
           ? `<div class="project-select-wrap">
@@ -1943,7 +1969,6 @@ function renderNav(): void {
       }
 
       <div class="nav-block">
-        <div class="nav-section-title"><span>${escapeHtml(c.smartViews)}</span></div>
         <div class="nav-list">
           ${smartItems
             .map(
@@ -1960,7 +1985,7 @@ function renderNav(): void {
 
       <div class="rail-sep"></div>
 
-      <div class="nav-block">
+      <div class="nav-block nav-section-bordered">
         <div class="nav-section-title">
           <span>${escapeHtml(c.listsTitle)}</span>
           <button class="icon-btn nav-add-list-btn" id="openNewListBtn" title="${escapeHtml(c.addListTip)}">${IC.plus}</button>
@@ -1993,7 +2018,7 @@ function renderNav(): void {
 
       ${
         allTags.length > 0
-          ? `<div class="nav-block nav-tags-block">
+          ? `<div class="nav-block nav-tags-block nav-section-bordered">
               <div class="nav-section-title"><span>${escapeHtml(c.tagsTitle)}</span></div>
               <div class="tag-cloud">
                 ${allTags
@@ -2007,6 +2032,7 @@ function renderNav(): void {
           : ""
       }
     `;
+    updateSyncStatusButton();
   }
 
   // Inline header tags (visible in wide mode next to title)
@@ -2112,6 +2138,16 @@ function renderNav(): void {
 
 /* ── Interactive 7-Day Date Rhythm Strip ── */
 
+function getIsoWeekLabel(ymd: string): string {
+  const [y, m, d] = ymd.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const dayNum = dt.getUTCDay() || 7;
+  dt.setUTCDate(dt.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((dt.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  return `${dt.getUTCFullYear()} W${String(weekNo).padStart(2, "0")}`;
+}
+
 function renderRhythmStrip(): void {
   const wrap = document.getElementById("rhythmWrap");
   if (!wrap) return;
@@ -2129,38 +2165,41 @@ function renderRhythmStrip(): void {
     const wkFull = isToday ? c.today : state.locale === "zh" ? `周${wd}` : wd;
     const wkShort = isToday ? (state.locale === "zh" ? "今" : "T") : wd;
 
-    // Collect up to 3 semantic dots for tasks active on this day
-    const dots: string[] = [];
+    // Semantic dot indicator for tasks active on this day
+    let hasTask = false;
+    let dotColor = "var(--success)";
     for (const t of allScoped) {
-      if (dots.length >= 3) break;
       const s = t.startDate;
       const e = t.dueDate;
       const hit = s && e ? ymd >= s && ymd <= e : s ? ymd === s : e ? ymd === e : false;
       if (!hit) continue;
-      const col = t.done
-        ? "var(--success)"
-        : isInProgress(t)
-          ? "var(--accent)"
-          : t.priority === 0
-            ? "var(--p0)"
-            : t.priority === 1
-              ? "var(--p1)"
-              : "var(--accent)";
-      if (!dots.includes(col)) dots.push(col);
+      hasTask = true;
+      if (!t.done && t.priority === 0) {
+        dotColor = "var(--danger)";
+        break;
+      }
+      if (!t.done) {
+        dotColor = "var(--success)";
+      }
     }
 
-    return { ymd, dayNum: String(d), wkFull, wkShort, isToday, dots };
+    return { ymd, dayNum: String(d), wkFull, wkShort, isToday, hasTask, dotColor };
   });
 
+  const [, curMonth] = today.split("-").map(Number);
   const selectedLabel = state.selectedDayYmd ? formatDayShort(state.selectedDayYmd) : "";
-  const headerText = state.selectedDayYmd ? c.rhythmFiltered(selectedLabel) : c.rhythmTitle;
+  const headerText = state.selectedDayYmd ? c.rhythmFiltered(selectedLabel) : c.rhythmMonthTitle(curMonth);
+  const weekLabel = getIsoWeekLabel(state.selectedDayYmd || today);
 
   wrap.innerHTML = `
     <div class="rhythm-head-mini ${state.selectedDayYmd ? "has-filter" : ""}">
       <span class="rhythm-label">${escapeHtml(headerText)}</span>
-      <button class="rhythm-toggle-btn" id="toggleRhythmBtn" type="button">
-        ${escapeHtml(state.rhythmCollapsed ? c.rhythmExpand : c.rhythmCollapse)}
-      </button>
+      <span class="rhythm-head-right">
+        <span class="rhythm-week">${escapeHtml(weekLabel)}</span>
+        <button class="rhythm-toggle-btn" id="toggleRhythmBtn" type="button">
+          ${escapeHtml(state.rhythmCollapsed ? c.rhythmExpand : c.rhythmCollapse)}
+        </button>
+      </span>
     </div>
     <div class="day-strip ${isNarrow && state.rhythmCollapsed ? "collapsed" : ""}">
       ${days
@@ -2169,7 +2208,7 @@ function renderRhythmStrip(): void {
         <button class="day-pill ${d.isToday ? "is-today" : ""} ${state.selectedDayYmd === d.ymd ? "selected-day" : ""}" data-rhythm-day="${d.ymd}" type="button" title="${escapeHtml(d.ymd)}">
           <span class="day-wk">${escapeHtml(isNarrow ? d.wkShort : d.wkFull)}</span>
           <span class="day-num">${escapeHtml(d.dayNum)}</span>
-          <span class="day-dots">${d.dots.map((col) => `<i style="background:${state.selectedDayYmd === d.ymd ? "currentColor" : col}"></i>`).join("")}</span>
+          <span class="day-dot-single" style="background:${d.hasTask ? (state.selectedDayYmd === d.ymd ? "currentColor" : d.dotColor) : "transparent"}"></span>
         </button>`,
         )
         .join("")}
@@ -2203,8 +2242,16 @@ function renderTaskNode(task: TodoNode, depth: number, today: string): string {
         </span>`
       : "";
 
+  const isRootOpen = depth === 0 && !task.done;
+  const listObj = isRootOpen && !state.activeNav.startsWith("list:")
+    ? state.lists.find((l) => l.id === task.listId)
+    : undefined;
+  const showPrioBadge = isRootOpen && (task.priority === 0 || task.priority === 1);
+
   const hasSecondLineMeta =
     isInProgress(task) ||
+    Boolean(listObj) ||
+    showPrioBadge ||
     (Boolean(dateText) && isRangeDate) ||
     subStat.total > 0 ||
     hasNotes ||
@@ -2267,6 +2314,8 @@ function renderTaskNode(task: TodoNode, depth: number, today: string): string {
           ${
             hasSecondLineMeta
               ? `<div class="task-row-meta">
+                  ${listObj ? `<span class="meta-list-label">${escapeHtml(listDisplayName(listObj))}</span>` : ""}
+                  ${showPrioBadge ? `<span class="prio-badge prio-${task.priority}">${escapeHtml(c.prioShort[task.priority])}</span>` : ""}
                   ${
                     status === "in_progress"
                       ? `<span class="status-badge in-progress">${renderStatusGlyph("in_progress")}<span>${escapeHtml(c.inProgress)}</span></span>`
@@ -3832,7 +3881,8 @@ function formatSyncTime(ts: number): string {
 
 function updateSyncStatusButton(): void {
   const btn = document.getElementById("syncStatusBtn");
-  if (!btn) return;
+  const brandSync = document.getElementById("navBrandSync");
+  const c = L();
   const zh = state.locale === "zh";
   const phase: SyncPhase =
     state.syncCfg.syncProvider === "local"
@@ -3842,19 +3892,36 @@ function updateSyncStatusButton(): void {
           ? "idle"
           : "local"
         : state.syncPhase;
-  btn.dataset.syncState = phase;
 
+  let title = "";
+  let shortText = c.syncShortLocal;
   if (phase === "local") {
-    btn.title = zh ? "数据同步：仅本地（点击配置坚果云同步）" : "Sync: Local only (click to configure)";
+    title = zh ? "数据同步：仅本地（点击配置坚果云同步）" : "Sync: Local only (click to configure)";
+    shortText = c.syncShortLocal;
   } else if (phase === "syncing") {
-    btn.title = zh ? "正在同步至坚果云…" : "Syncing with Nutstore…";
+    title = zh ? "正在同步至坚果云…" : "Syncing with Nutstore…";
+    shortText = c.syncShortSyncing;
   } else if (phase === "synced") {
     const tm = formatSyncTime(state.lastSyncedAt);
-    btn.title = zh ? `已同步${tm ? ` (${tm})` : ""}` : `Synced${tm ? ` (${tm})` : ""}`;
+    title = zh ? `已同步${tm ? ` (${tm})` : ""}` : `Synced${tm ? ` (${tm})` : ""}`;
+    shortText = c.syncShortSynced;
   } else if (phase === "error") {
-    btn.title = zh ? `同步失败：${state.syncError}` : `Sync error: ${state.syncError}`;
+    title = zh ? `同步失败：${state.syncError}` : `Sync error: ${state.syncError}`;
+    shortText = c.syncShortError;
   } else {
-    btn.title = zh ? "坚果云同步已启用（点击设置或立即同步）" : "Nutstore sync ready";
+    title = zh ? "坚果云同步已启用（点击设置或立即同步）" : "Nutstore sync ready";
+    shortText = c.syncShortIdle;
+  }
+
+  if (btn) {
+    btn.dataset.syncState = phase;
+    btn.title = title;
+  }
+  if (brandSync) {
+    brandSync.dataset.syncState = phase;
+    brandSync.title = title;
+    const textEl = brandSync.querySelector(".nav-brand-sync-text");
+    if (textEl) textEl.textContent = shortText;
   }
 }
 
@@ -4494,7 +4561,7 @@ function bindEvents(): void {
     }
 
     // Sync settings modal & actions
-    if (target.closest("#syncStatusBtn")) {
+    if (target.closest("#syncStatusBtn") || target.closest("#navBrandSync")) {
       openSyncModal();
       return;
     }
@@ -5924,9 +5991,11 @@ async function boot(): Promise<void> {
       state.sortBy = snap.sortBy;
     }
     if (snap.panelWidths) {
-      const hasV2Cache = Boolean(window.localStorage.getItem(PANEL_WIDTH_STORAGE_KEY));
-      const migratedNav = !hasV2Cache && snap.panelWidths.nav === 196 ? PANEL_BOUNDS.navDefault : snap.panelWidths.nav;
-      state.panelWidths = normalizePanelWidths({ ...snap.panelWidths, nav: migratedNav });
+      const hasV3Cache = Boolean(window.localStorage.getItem(PANEL_WIDTH_STORAGE_KEY));
+      const isLegacyDefaultNav = snap.panelWidths.nav === 70 || snap.panelWidths.nav === 196;
+      const migratedNav = !hasV3Cache && isLegacyDefaultNav ? PANEL_BOUNDS.navDefault : snap.panelWidths.nav;
+      const migratedDetail = !hasV3Cache && snap.panelWidths.detail === 400 ? PANEL_BOUNDS.detailDefault : snap.panelWidths.detail;
+      state.panelWidths = normalizePanelWidths({ ...snap.panelWidths, nav: migratedNav, detail: migratedDetail });
     }
     if (snap.tombstones && typeof snap.tombstones === "object") {
       state.tombstones = snap.tombstones;
