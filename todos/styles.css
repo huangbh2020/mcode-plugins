@@ -4,55 +4,55 @@
    ===================================================================== */
 :root,
 html[data-theme="dark"] {
-  --surface-muted: #14171e;       /* 左右停靠栏 / surface-container-low */
-  --surface: #111318;             /* 主画布 / background */
-  --surface-card: #181b22;        /* 卡片 / 输入框 / 激活段 / surface-container-lowest */
-  --surface-card-well: #14171e;   /* 内凹槽 / 泳道 / 日程条底 */
-  --surface-container: #1e222b;   /* 胶囊 / 分段轨道 / surface-container */
-  --surface-hover: #252a34;       /* 悬停态 / surface-container-high */
-  --surface-active: rgba(30, 58, 138, 0.42);
-  --surface-active-opaque: #181b22;
-  --edge: #2e3440;                /* outline-variant */
-  --edge-soft: rgba(46, 52, 64, 0.72);
-  --edge-hair: rgba(46, 52, 64, 0.5);
-  --content: #e6eaf2;             /* on-surface */
-  --content-muted: #cbd5e1;
-  --content-subtle: #9ca3af;      /* on-surface-variant */
-  --content-faint: #6b7280;       /* outline */
-  --accent: #60a5fa;              /* dark-primary */
-  --on-accent: #081c3a;           /* dark-on-primary */
+  --surface-muted: #242830;       /* 左右停靠栏 / 贴合 Mcode 侧栏底色 */
+  --surface: #2a2e37;             /* 主画布 / 贴合 Mcode 主对话背景 */
+  --surface-card: #313641;        /* 卡片 / 输入框 / 激活段 */
+  --surface-card-well: #242830;   /* 内凹槽 / 泳道 / 日程条底 */
+  --surface-container: #363c48;   /* 胶囊 / 分段轨道 */
+  --surface-hover: #3e4553;       /* 悬停态 */
+  --surface-active: rgba(96, 165, 250, 0.16);
+  --surface-active-opaque: #313641;
+  --edge: rgba(255, 255, 255, 0.14);
+  --edge-soft: rgba(255, 255, 255, 0.09);
+  --edge-hair: rgba(255, 255, 255, 0.065);
+  --content: #eef1f6;             /* on-surface */
+  --content-muted: #cfd5e2;
+  --content-subtle: #98a1b3;      /* on-surface-variant */
+  --content-faint: #6e778b;       /* outline */
+  --accent: #60a5fa;              /* primary */
+  --on-accent: #0f1d33;           /* on-primary */
   --accent-hover: #93c5fd;
-  --accent-soft: rgba(30, 58, 138, 0.52);
-  --accent-text: #dbeafe;         /* dark-on-primary-container */
+  --accent-soft: rgba(96, 165, 250, 0.16);
+  --accent-text: #bfdbfe;         /* on-primary-container */
   --accent-band: rgba(96, 165, 250, 0.18);
-  --accent-ring: rgba(96, 165, 250, 0.5);
-  --danger: #fca5a5;              /* dark-error */
-  --danger-soft: rgba(127, 29, 29, 0.8);
-  --danger-text: #fee2e2;         /* dark-on-error-container */
+  --accent-ring: rgba(96, 165, 250, 0.45);
+  --danger: #fca5a5;              /* error */
+  --danger-soft: rgba(239, 68, 68, 0.16);
+  --danger-text: #fecaca;         /* on-error-container */
   --warning: #fbbf24;
-  --success: #34d399;             /* dark-secondary */
-  --on-success: #022c22;          /* dark-on-secondary */
-  --success-soft: rgba(6, 78, 59, 0.82);
-  --success-text: #a7f3d0;        /* dark-on-secondary-container */
+  --success: #34d399;             /* secondary */
+  --on-success: #062c1e;          /* on-secondary */
+  --success-soft: rgba(52, 211, 153, 0.15);
+  --success-text: #a7f3d0;        /* on-secondary-container */
   --in-progress: #34d399;
-  --in-progress-soft: rgba(6, 78, 59, 0.8);
+  --in-progress-soft: rgba(52, 211, 153, 0.15);
   --in-progress-text: #a7f3d0;
-  --in-progress-wash: rgba(6, 78, 59, 0.22);
-  --in-progress-border: rgba(52, 211, 153, 0.35);
+  --in-progress-wash: rgba(52, 211, 153, 0.08);
+  --in-progress-border: rgba(52, 211, 153, 0.32);
   --p0: #fca5a5;
-  --p0-soft: rgba(127, 29, 29, 0.8);
-  --p0-text: #fee2e2;
+  --p0-soft: rgba(239, 68, 68, 0.16);
+  --p0-text: #fecaca;
   --p1: #60a5fa;
-  --p1-soft: rgba(30, 58, 138, 0.6);
-  --p1-text: #dbeafe;
+  --p1-soft: rgba(96, 165, 250, 0.18);
+  --p1-text: #bfdbfe;
   --p2: #38bdf8;
   --p2-soft: rgba(56, 189, 248, 0.14);
-  --p3: #6b7280;
-  --tree-line: rgba(46, 52, 64, 0.9);
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.22);
-  --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.36);
-  --shadow-pop: 0 14px 36px rgba(0, 0, 0, 0.48), 0 0 0 1px #2e3440;
-  --shadow-modal: 0 24px 60px rgba(0, 0, 0, 0.6), 0 0 0 1px #2e3440;
+  --p3: #6e778b;
+  --tree-line: rgba(152, 161, 179, 0.28);
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.2);
+  --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.32);
+  --shadow-pop: 0 14px 36px rgba(0, 0, 0, 0.38), 0 0 0 1px rgba(255, 255, 255, 0.1);
+  --shadow-modal: 0 24px 60px rgba(0, 0, 0, 0.46), 0 0 0 1px rgba(255, 255, 255, 0.1);
   --font-headline: "Space Grotesk", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", sans-serif;
   --font-mono: "Space Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-weight: 400;
