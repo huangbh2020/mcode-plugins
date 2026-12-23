@@ -269,10 +269,12 @@ const COPY = {
     formatMD: (m: number, d: number) => `${m}月${d}日`,
     dblClickEdit: "双击编辑",
     rhythmTitle: "日程节奏",
-    rhythmMonthTitle: (m: number) => `${m}月 · 日程节奏`,
-    rhythmCollapse: "收起日历 ▴",
-    rhythmExpand: "展开日历 ▾",
-    rhythmFiltered: (label: string) => `已筛选：${label}（再次点击取消）`,
+    rhythmMonthTitle: (m: number) => `${m}月`,
+    rhythmToggleTip: "显示 / 隐藏 7 日日程条",
+    rhythmCollapse: "收起",
+    rhythmExpand: "日历",
+    rhythmFiltered: (label: string) => `${label}`,
+    rhythmClear: "清除筛选",
     syncShortLocal: "本地",
     syncShortSynced: "已同步",
     syncShortSyncing: "同步中",
@@ -437,11 +439,13 @@ const COPY = {
     monthHeader: (y: number, m: number) => `${y}-${String(m + 1).padStart(2, "0")}`,
     formatMD: (m: number, d: number) => `${m}/${d}`,
     dblClickEdit: "Double-click to edit",
-    rhythmTitle: "Schedule Rhythm",
-    rhythmMonthTitle: (m: number) => `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m - 1] ?? `${m}`} · Rhythm`,
-    rhythmCollapse: "Hide ▴",
-    rhythmExpand: "Calendar ▾",
-    rhythmFiltered: (label: string) => `Filtered: ${label} (click to clear)`,
+    rhythmTitle: "Rhythm",
+    rhythmMonthTitle: (m: number) => `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m - 1] ?? `${m}`}`,
+    rhythmToggleTip: "Toggle 7-day calendar strip",
+    rhythmCollapse: "Hide",
+    rhythmExpand: "Calendar",
+    rhythmFiltered: (label: string) => `${label}`,
+    rhythmClear: "Clear",
     syncShortLocal: "Local",
     syncShortSynced: "Synced",
     syncShortSyncing: "Syncing",
@@ -842,7 +846,7 @@ const state: AppState = {
   filterProjectId: "__all__",
   activeNav: "all",
   selectedDayYmd: null,
-  rhythmCollapsed: false,
+  rhythmCollapsed: true,
   viewMode: "list",
   sortBy: "date",
   searchOpen: false,
@@ -937,6 +941,53 @@ function formatScheduleLabel(s: ScheduleFields): string {
   const t = dueDate ? dt : st;
   if (repeat === "daily" && singleDate !== today) {
     return t ? `${formatDayShort(singleDate)} ${t}` : `${formatDayShort(singleDate)} · ${L().dailyLabel}`;
+  }
+  return t ? `${d} ${t}` : d;
+}
+
+function formatDayCompact(dateStr: string): string {
+  if (!dateStr) return "";
+  const today = todayYMD();
+  const tomorrow = addDaysYMD(today, 1);
+  const yesterday = addDaysYMD(today, -1);
+  if (dateStr === today) return state.locale === "zh" ? "今天" : "Today";
+  if (dateStr === tomorrow) return state.locale === "zh" ? "明天" : "Tmr";
+  if (dateStr === yesterday) return state.locale === "zh" ? "昨天" : "Yest";
+  const [, m, d] = dateStr.split("-");
+  return `${Number(m)}/${Number(d)}`;
+}
+
+function formatScheduleCompact(s: ScheduleFields): string {
+  const { startDate, startTime, dueDate, dueTime, repeat } = s;
+  const st = formatTimeToken(startTime);
+  const dt = formatTimeToken(dueTime);
+  const today = todayYMD();
+
+  if (!startDate && !dueDate) {
+    if (repeat === "daily") return dt ? `${L().dailyLabel} ${dt}` : L().dailyLabel;
+    return dt || st || "";
+  }
+
+  if (startDate && dueDate && startDate !== dueDate) {
+    const [, sm, sd] = startDate.split("-").map(Number);
+    const [, em, ed] = dueDate.split("-").map(Number);
+    const leftShort = startDate === today ? (state.locale === "zh" ? "今" : "T") : `${sm}/${sd}`;
+    const rightShort =
+      dueDate === today
+        ? (state.locale === "zh" ? "今" : "T")
+        : dueDate === addDaysYMD(today, 1)
+          ? (state.locale === "zh" ? "明" : "Tmr")
+          : sm === em && startDate !== today
+            ? `${ed}`
+            : `${em}/${ed}`;
+    return `${leftShort}–${rightShort}`;
+  }
+
+  const singleDate = dueDate || startDate;
+  const d = repeat === "daily" && singleDate === today ? L().dailyLabel : formatDayCompact(singleDate);
+  const t = dueDate ? dt : st;
+  if (startDate && dueDate && startDate === dueDate && st && dt && st !== dt) {
+    return `${d} ${st}~${dt}`;
   }
   return t ? `${d} ${t}` : d;
 }
@@ -1760,6 +1811,11 @@ function applyStaticLabels(): void {
   setText("lbNext", c.lbNext);
   setText("lbClose", c.lbClose);
 
+  const toggleRhythmBtn = document.getElementById("toggleRhythmBtn");
+  if (toggleRhythmBtn) {
+    toggleRhythmBtn.title = c.rhythmToggleTip;
+    toggleRhythmBtn.classList.toggle("active", !state.rhythmCollapsed || Boolean(state.selectedDayYmd));
+  }
   const toggleSearchBtn = document.getElementById("toggleSearchBtn");
   if (toggleSearchBtn) {
     toggleSearchBtn.title = c.searchTip;
@@ -2153,6 +2209,20 @@ function renderRhythmStrip(): void {
   if (!wrap) return;
   const c = L();
   const today = todayYMD();
+  const isOpen = !state.rhythmCollapsed || Boolean(state.selectedDayYmd);
+  const toggleBtn = document.getElementById("toggleRhythmBtn");
+  if (toggleBtn) {
+    toggleBtn.classList.toggle("active", isOpen);
+    toggleBtn.title = c.rhythmToggleTip;
+  }
+
+  if (!isOpen) {
+    wrap.classList.remove("open");
+    wrap.innerHTML = "";
+    return;
+  }
+
+  wrap.classList.add("open");
   const isNarrow = document.documentElement.dataset.layout === "sidebar";
   const allScoped = flattenTasks(getProjectScopedTasks());
 
@@ -2162,10 +2232,8 @@ function renderRhythmStrip(): void {
     const dt = new Date(y, m - 1, d);
     const wd = c.weekdays[dt.getDay()];
     const isToday = offset === 0;
-    const wkFull = isToday ? c.today : state.locale === "zh" ? `周${wd}` : wd;
-    const wkShort = isToday ? (state.locale === "zh" ? "今" : "T") : wd;
+    const wkFull = isToday ? (state.locale === "zh" ? "今" : "T") : state.locale === "zh" ? `${wd}` : wd;
 
-    // Semantic dot indicator for tasks active on this day
     let hasTask = false;
     let dotColor = "var(--success)";
     for (const t of allScoped) {
@@ -2183,35 +2251,29 @@ function renderRhythmStrip(): void {
       }
     }
 
-    return { ymd, dayNum: String(d), wkFull, wkShort, isToday, hasTask, dotColor };
+    return { ymd, dayNum: String(d), wkFull, isToday, hasTask, dotColor, isNarrow };
   });
 
-  const [, curMonth] = today.split("-").map(Number);
   const selectedLabel = state.selectedDayYmd ? formatDayShort(state.selectedDayYmd) : "";
-  const headerText = state.selectedDayYmd ? c.rhythmFiltered(selectedLabel) : c.rhythmMonthTitle(curMonth);
   const weekLabel = getIsoWeekLabel(state.selectedDayYmd || today);
 
   wrap.innerHTML = `
-    <div class="rhythm-head-mini ${state.selectedDayYmd ? "has-filter" : ""}">
-      <span class="rhythm-label">${escapeHtml(headerText)}</span>
-      <span class="rhythm-head-right">
-        <span class="rhythm-week">${escapeHtml(weekLabel)}</span>
-        <button class="rhythm-toggle-btn" id="toggleRhythmBtn" type="button">
-          ${escapeHtml(state.rhythmCollapsed ? c.rhythmExpand : c.rhythmCollapse)}
-        </button>
-      </span>
-    </div>
-    <div class="day-strip ${isNarrow && state.rhythmCollapsed ? "collapsed" : ""}">
+    <div class="day-strip">
       ${days
         .map(
           (d) => `
-        <button class="day-pill ${d.isToday ? "is-today" : ""} ${state.selectedDayYmd === d.ymd ? "selected-day" : ""}" data-rhythm-day="${d.ymd}" type="button" title="${escapeHtml(d.ymd)}">
-          <span class="day-wk">${escapeHtml(isNarrow ? d.wkShort : d.wkFull)}</span>
+        <button class="day-pill ${d.isToday ? "is-today" : ""} ${state.selectedDayYmd === d.ymd ? "selected-day" : ""}" data-rhythm-day="${d.ymd}" type="button" title="${escapeHtml(d.ymd)} (${escapeHtml(weekLabel)})">
+          <span class="day-wk">${escapeHtml(d.wkFull)}</span>
           <span class="day-num">${escapeHtml(d.dayNum)}</span>
           <span class="day-dot-single" style="background:${d.hasTask ? (state.selectedDayYmd === d.ymd ? "currentColor" : d.dotColor) : "transparent"}"></span>
         </button>`,
         )
         .join("")}
+      ${
+        state.selectedDayYmd
+          ? `<button class="rhythm-clear-pill" id="clearRhythmDayBtn" type="button" title="${escapeHtml(c.rhythmClear)}">✕ ${escapeHtml(selectedLabel)}</button>`
+          : ""
+      }
     </div>
   `;
 }
@@ -2227,19 +2289,34 @@ function renderTaskNode(task: TodoNode, depth: number, today: string): string {
   const subStat = countSubtasks(task);
   const overdue = isOverdue(task, today);
   const isToday = isActiveToday(task, today) && !task.done;
-  const dateText = formatScheduleLabel(task);
+  const dateText = formatScheduleCompact(task);
+  const dateFullTitle = formatScheduleLabel(task);
   const hasNotes = task.notes.trim().length > 0;
   const imgCount = task.images.length;
   const hasTags = task.tags.length > 0;
-  const isRangeDate = dateText.includes("~");
+  const status = getTaskStatus(task);
+  const isCompactSingleLine = depth > 0 || task.done;
 
-  // Keep single-day dates anchored on Line 1 right; place range dates & rich metadata in Line 2
-  const inlineDateHtml =
-    dateText && !isRangeDate
-      ? `<span class="inline-date-badge ${task.done ? "muted" : overdue ? "overdue" : isToday ? "today" : ""}">
-          <span>${escapeHtml(dateText)}</span>
-          ${task.repeat !== "none" ? IC.repeat : ""}
-        </span>`
+  // Compact inline date always stays right-aligned on Line 1 for crisp single-line scanning
+  const inlineDateHtml = dateText
+    ? `<span class="inline-date-badge ${task.done ? "muted" : overdue ? "overdue" : isToday ? "today" : ""}" title="${escapeHtml(dateFullTitle)}">
+        <span>${escapeHtml(dateText)}</span>
+        ${task.repeat !== "none" ? IC.repeat : ""}
+      </span>`
+    : "";
+
+  const inlineTagsHtml = isCompactSingleLine && hasTags
+    ? task.tags.slice(0, 1).map((tg) => `<span class="tag-dot tag-dot-inline">#${escapeHtml(tg)}</span>`).join("")
+    : "";
+
+  const inlineStatusHtml =
+    isCompactSingleLine && status === "in_progress"
+      ? `<span class="status-badge in-progress status-badge-inline" title="${escapeHtml(c.inProgress)}">${escapeHtml(c.inProgress)}</span>`
+      : "";
+
+  const inlineDocHtml =
+    isCompactSingleLine && hasNotes
+      ? `<span class="meta-inline meta-inline-doc" title="${escapeHtml(c.longTextTitle)}">${IC.doc}</span>`
       : "";
 
   const isRootOpen = depth === 0 && !task.done;
@@ -2249,14 +2326,14 @@ function renderTaskNode(task: TodoNode, depth: number, today: string): string {
   const showPrioBadge = isRootOpen && (task.priority === 0 || task.priority === 1);
 
   const hasSecondLineMeta =
-    isInProgress(task) ||
-    Boolean(listObj) ||
-    showPrioBadge ||
-    (Boolean(dateText) && isRangeDate) ||
-    subStat.total > 0 ||
-    hasNotes ||
-    imgCount > 0 ||
-    hasTags;
+    !isCompactSingleLine &&
+    (isInProgress(task) ||
+      Boolean(listObj) ||
+      showPrioBadge ||
+      subStat.total > 0 ||
+      hasNotes ||
+      imgCount > 0 ||
+      hasTags);
 
   const q = state.search.trim();
   const openKids = task.children.filter((kid) => !kid.done);
@@ -2289,7 +2366,6 @@ function renderTaskNode(task: TodoNode, depth: number, today: string): string {
         </div>`
       : "";
 
-  const status = getTaskStatus(task);
   const rootCls = depth === 0 ? "is-root" : "is-sub";
   return `
     <div class="task-node ${rootCls} ${status === "done" ? "node-done" : ""} ${isSelected ? "node-selected" : ""} ${hasKids && isExpanded ? "node-expanded" : ""}" data-node="${escapeHtml(task.id)}">
@@ -2302,6 +2378,9 @@ function renderTaskNode(task: TodoNode, depth: number, today: string): string {
           <div class="task-row-top">
             <div class="task-row-title">${escapeHtml(task.title)}</div>
             <div class="task-row-trail">
+              ${inlineStatusHtml}
+              ${inlineTagsHtml}
+              ${inlineDocHtml}
               ${inlineDateHtml}
               <div class="row-actions-wrap">
                 <div class="row-actions">
@@ -2319,15 +2398,6 @@ function renderTaskNode(task: TodoNode, depth: number, today: string): string {
                   ${
                     status === "in_progress"
                       ? `<span class="status-badge in-progress">${renderStatusGlyph("in_progress")}<span>${escapeHtml(c.inProgress)}</span></span>`
-                      : ""
-                  }
-                  ${
-                    dateText && isRangeDate
-                      ? `<span class="meta-inline ${task.done ? "" : overdue ? "overdue" : isToday ? "today" : ""}">
-                          ${IC.calendar}
-                          <span>${escapeHtml(dateText)}</span>
-                          ${task.repeat !== "none" ? IC.repeat : ""}
-                        </span>`
                       : ""
                   }
                   ${
@@ -2509,7 +2579,8 @@ function renderDetailSubTree(children: TodoNode[], parentId: string): string {
   const doneSubsOpen = state.expandedDoneSubIds.has(parentId);
   const renderRow = (kid: TodoNode): string => {
     const subStat = countSubtasks(kid);
-    const sched = formatScheduleLabel(kid);
+    const sched = formatScheduleCompact(kid);
+    const schedFull = formatScheduleLabel(kid);
     const kidStatus = getTaskStatus(kid);
     return `
       <div>
@@ -2519,14 +2590,14 @@ function renderDetailSubTree(children: TodoNode[], parentId: string): string {
             <span class="detail-sub-title" data-select="${escapeHtml(kid.id)}">${escapeHtml(kid.title)}</span>
           </div>
           <div class="detail-sub-trail">
-            ${kidStatus === "in_progress" ? `<span class="status-badge in-progress">${renderStatusGlyph("in_progress")}<span>${escapeHtml(c.inProgress)}</span></span>` : ""}
-            ${kid.tags.slice(0, 2).map((tg) => `<span class="tag-dot">#${escapeHtml(tg)}</span>`).join("")}
-            ${sched ? `<span class="detail-sub-date">${escapeHtml(sched)}</span>` : ""}
+            ${kidStatus === "in_progress" ? `<span class="status-badge in-progress status-badge-inline">${escapeHtml(c.inProgress)}</span>` : ""}
+            ${kid.tags.slice(0, 1).map((tg) => `<span class="tag-dot tag-dot-inline">#${escapeHtml(tg)}</span>`).join("")}
             ${subStat.total ? `<span class="detail-sub-date">${subStat.done}/${subStat.total}</span>` : ""}
-            ${kid.images.length ? `<span class="detail-sub-date">${IC.image} ${kid.images.length}</span>` : ""}
+            ${kid.images.length ? `<span class="detail-sub-date">${IC.image}${kid.images.length}</span>` : ""}
+            ${sched ? `<span class="detail-sub-date" title="${escapeHtml(schedFull)}">${escapeHtml(sched)}</span>` : ""}
             <div class="detail-sub-actions">
-              <button class="icon-btn" style="width:22px;height:22px" data-detail-sub-child="${escapeHtml(kid.id)}" title="${escapeHtml(c.addSubtask)}">${IC.plus}</button>
-              <button class="icon-btn danger" style="width:22px;height:22px" data-del-task="${escapeHtml(kid.id)}" title="${escapeHtml(c.deleteBtn)}">${IC.trash}</button>
+              <button class="icon-btn" style="width:20px;height:20px" data-detail-sub-child="${escapeHtml(kid.id)}" title="${escapeHtml(c.addSubtask)}">${IC.plus}</button>
+              <button class="icon-btn danger" style="width:20px;height:20px" data-del-task="${escapeHtml(kid.id)}" title="${escapeHtml(c.deleteBtn)}">${IC.trash}</button>
             </div>
           </div>
         </div>
@@ -2636,8 +2707,8 @@ function renderDetail(opts?: { preserveFocus?: boolean }): void {
         </button>
       </div>
       <div class="header-actions">
-        <button class="ghost-btn" id="openReaderBtn" title="${escapeHtml(c.fullscreenBtn)}">${IC.expand}<span>${escapeHtml(c.fullscreenBtn)}</span></button>
-        <button class="ghost-btn danger" id="detailDeleteBtn" title="${escapeHtml(c.deleteBtn)}">${IC.trash}<span>${escapeHtml(c.deleteBtn)}</span></button>
+        <button class="icon-btn" id="openReaderBtn" title="${escapeHtml(c.fullscreenBtn)}" aria-label="${escapeHtml(c.fullscreenBtn)}">${IC.expand}</button>
+        <button class="icon-btn danger" id="detailDeleteBtn" title="${escapeHtml(c.deleteBtn)}" aria-label="${escapeHtml(c.deleteBtn)}">${IC.trash}</button>
       </div>
     </div>
 
@@ -4521,7 +4592,17 @@ function bindEvents(): void {
     }
     if (target.closest("#toggleRhythmBtn")) {
       state.rhythmCollapsed = !state.rhythmCollapsed;
+      if (state.rhythmCollapsed) {
+        state.selectedDayYmd = null;
+      }
       renderRhythmStrip();
+      renderTaskList();
+      return;
+    }
+    if (target.closest("#clearRhythmDayBtn")) {
+      state.selectedDayYmd = null;
+      renderRhythmStrip();
+      renderTaskList();
       return;
     }
 
