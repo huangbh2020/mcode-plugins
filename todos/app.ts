@@ -215,9 +215,17 @@ const COPY = {
     quickNextWeek: "下周",
     quickClear: "清除",
     timeLabel: "时间",
+    allDayLabel: "全天",
+    amLabel: "上午",
+    pmLabel: "下午",
+    hourLabel: "时",
+    minuteLabel: "分",
+    customTimePlaceholder: "HH:mm",
     startTimeLabel: "开始时间",
     endTimeLabel: "结束时间",
     repeatLabel: "重复",
+    tagBtnLabel: "标签",
+    subTagPlaceholder: "标签名，回车添加",
     confirmOk: "确定",
     confirmDelTitle: "确认删除任务",
     confirmDelDesc: (title: string, subCount: number) =>
@@ -352,9 +360,17 @@ const COPY = {
     quickNextWeek: "Next Wk",
     quickClear: "Clear",
     timeLabel: "Time",
+    allDayLabel: "All day",
+    amLabel: "AM",
+    pmLabel: "PM",
+    hourLabel: "Hr",
+    minuteLabel: "Min",
+    customTimePlaceholder: "HH:mm",
     startTimeLabel: "Start Time",
     endTimeLabel: "End Time",
     repeatLabel: "Repeat",
+    tagBtnLabel: "Tags",
+    subTagPlaceholder: "Tag, Enter to add",
     confirmOk: "OK",
     confirmDelTitle: "Delete Task",
     confirmDelDesc: (title: string, subCount: number) =>
@@ -403,6 +419,23 @@ interface ScheduleFields {
   repeat: RepeatRule;
 }
 
+interface SubtaskDraft extends ScheduleFields {
+  priority: PriorityNum;
+  tags: string[];
+}
+
+function createEmptySubDraft(): SubtaskDraft {
+  return {
+    startDate: "",
+    startTime: "",
+    dueDate: "",
+    dueTime: "",
+    repeat: "none",
+    priority: 2,
+    tags: [],
+  };
+}
+
 interface DeletedUndoEntry {
   node: TodoNode;
   parentId: string | null;
@@ -436,6 +469,10 @@ interface AppState {
   expandedIds: Set<string>;
   expandedDoneSubIds: Set<string>;
   inlineSubParentId: string | null;
+  detailSubDraft: SubtaskDraft;
+  inlineSubDraft: SubtaskDraft;
+  addingDetailSubTag: boolean;
+  addingInlineSubTag: boolean;
   addingTag: boolean;
   addingList: boolean;
   newListColorIdx: number;
@@ -754,6 +791,10 @@ const state: AppState = {
   expandedIds: new Set<string>(),
   expandedDoneSubIds: new Set<string>(),
   inlineSubParentId: null,
+  detailSubDraft: createEmptySubDraft(),
+  inlineSubDraft: createEmptySubDraft(),
+  addingDetailSubTag: false,
+  addingInlineSubTag: false,
   addingTag: false,
   addingList: false,
   newListColorIdx: 2,
@@ -1360,6 +1401,7 @@ function closeSelectMenu(): void {
   document.getElementById("selectPopover")?.classList.remove("open");
   document.getElementById("selectBackdrop")?.classList.remove("open");
   syncQuickAddExpanded();
+  syncSubComposerExpanded();
 }
 
 function listDisplayName(l: TodoList): string {
@@ -2021,9 +2063,12 @@ function renderTaskNode(task: TodoNode, depth: number, today: string): string {
           }
           ${
             isAddingHere
-              ? `<div class="inline-sub-composer">
-                  <input id="inlineSubInput" data-parent-id="${escapeHtml(task.id)}" type="text" placeholder="${escapeHtml(c.subtaskPlaceholder)}" />
-                  <button class="btn-primary-sm" data-commit-inline-sub="${escapeHtml(task.id)}">${escapeHtml(c.addBtn)}</button>
+              ? `<div class="inline-sub-composer" id="inlineSubComposer">
+                  <div class="inline-sub-top">
+                    <input id="inlineSubInput" data-parent-id="${escapeHtml(task.id)}" type="text" placeholder="${escapeHtml(c.subtaskPlaceholder)}" />
+                    <button class="btn-primary-sm" type="button" data-commit-inline-sub="${escapeHtml(task.id)}">${escapeHtml(c.addBtn)}</button>
+                  </div>
+                  ${renderSubComposerToolsHtml(state.inlineSubDraft, "inlineSub", state.addingInlineSubTag)}
                 </div>`
               : `<button class="inline-add-sub" data-open-inline-sub="${escapeHtml(task.id)}">${IC.plus}<span>${escapeHtml(c.addSubtask)}</span></button>`
           }
@@ -2255,6 +2300,7 @@ function renderDetailSubTree(children: TodoNode[], parentId: string): string {
           ${renderStatusCircle(kid)}
           <span class="detail-sub-title" data-select="${escapeHtml(kid.id)}">${escapeHtml(kid.title)}</span>
           ${kidStatus === "in_progress" ? `<span class="status-badge in-progress">${renderStatusGlyph("in_progress")}<span>${escapeHtml(c.inProgress)}</span></span>` : ""}
+          ${kid.tags.slice(0, 2).map((tg) => `<span class="tag-dot">#${escapeHtml(tg)}</span>`).join("")}
           ${sched ? `<span style="font-size:11.5px;color:var(--content-subtle)">${escapeHtml(sched)}</span>` : ""}
           ${subStat.total ? `<span style="font-size:11.5px;color:var(--content-subtle)">${subStat.done}/${subStat.total}</span>` : ""}
           ${kid.images.length ? `<span style="font-size:11.5px;color:var(--content-subtle)">${IC.image} ${kid.images.length}</span>` : ""}
@@ -2463,9 +2509,15 @@ function renderDetail(opts?: { preserveFocus?: boolean }): void {
         <div class="detail-sub-tree">
           ${renderDetailSubTree(task.children, task.id)}
         </div>
-        <div class="sub-add-inline">
-          ${IC.plus}
-          <input id="detailNewSubInput" type="text" placeholder="${escapeHtml(c.detailSubPlaceholder)}" />
+        <div class="sub-composer ${hasSubDraftMeta(state.detailSubDraft) || state.addingDetailSubTag ? "expanded" : ""}" id="detailSubComposer">
+          <div class="sub-add-inline">
+            ${IC.plus}
+            <input id="detailNewSubInput" type="text" placeholder="${escapeHtml(c.detailSubPlaceholder)}" />
+          </div>
+          <div class="sub-composer-footer">
+            ${renderSubComposerToolsHtml(state.detailSubDraft, "detailSub", state.addingDetailSubTag)}
+            <button class="btn-primary-sm" id="detailNewSubBtn" type="button">${escapeHtml(c.addBtn)}</button>
+          </div>
         </div>
       </div>
     </div>
@@ -2482,11 +2534,127 @@ function renderDetail(opts?: { preserveFocus?: boolean }): void {
 
 /* ── Date & Time Range Popover ── */
 
-let datePickerTarget: { mode: "qa" } | { mode: "task"; taskId: string } | null = null;
+type DatePickerTarget =
+  | { mode: "qa" }
+  | { mode: "task"; taskId: string }
+  | { mode: "detailSub" }
+  | { mode: "inlineSub" };
+
+let datePickerTarget: DatePickerTarget | null = null;
+let datePickerAnchor: HTMLElement | null = null;
 let pickerMode: "single" | "range" = "single";
 let activeEndpoint: "start" | "end" = "start";
+let activeTimeEndpoint: "start" | "end" = "start";
+let timePeriod: "am" | "pm" = "am";
 let calYear = new Date().getFullYear();
 let calMonth = new Date().getMonth();
+
+function parseHM(hm: string): { h: number; m: number } | null {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(hm ?? "").trim());
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return { h, m: min };
+}
+
+function fmtHM(h: number, m: number): string {
+  return `${String(Math.max(0, Math.min(23, h))).padStart(2, "0")}:${String(Math.max(0, Math.min(59, m))).padStart(2, "0")}`;
+}
+
+function coerceTimeInput(raw: string): string | null {
+  const s = raw.trim().replace("：", ":");
+  if (!s) return "";
+  const colonMatch = /^(\d{1,2}):(\d{1,2})$/.exec(s);
+  if (colonMatch) {
+    const h = Number(colonMatch[1]);
+    const m = Number(colonMatch[2]);
+    if (h >= 0 && h <= 23 && m >= 0 && m <= 59) return fmtHM(h, m);
+    return null;
+  }
+  const compactMatch = /^(\d{1,2})(\d{2})$/.exec(s);
+  if (compactMatch) {
+    const h = Number(compactMatch[1]);
+    const m = Number(compactMatch[2]);
+    if (h >= 0 && h <= 23 && m >= 0 && m <= 59) return fmtHM(h, m);
+    return null;
+  }
+  const hourOnly = /^(\d{1,2})$/.exec(s);
+  if (hourOnly) {
+    const h = Number(hourOnly[1]);
+    if (h >= 0 && h <= 23) return fmtHM(h, 0);
+  }
+  return null;
+}
+
+function formatTimeWithPeriod(hm: string): string {
+  const parsed = parseHM(hm);
+  if (!parsed) return L().allDayLabel;
+  const periodLabel = parsed.h < 12 ? L().amLabel : L().pmLabel;
+  return `${periodLabel} ${fmtHM(parsed.h, parsed.m)}`;
+}
+
+function getActiveTimeValue(cur: ScheduleFields): string {
+  return pickerMode === "range" && activeTimeEndpoint === "start" ? cur.startTime : cur.dueTime;
+}
+
+function setActiveTimeValue(hm: string): void {
+  const cur = getDateTargetValue();
+  const patch: Partial<ScheduleFields> = {};
+  if (pickerMode === "range") {
+    if (hm) {
+      if (!cur.startDate && !cur.dueDate) {
+        const today = todayYMD();
+        patch.startDate = today;
+        patch.dueDate = today;
+      } else if (!cur.startDate) {
+        patch.startDate = cur.dueDate;
+      } else if (!cur.dueDate) {
+        patch.dueDate = cur.startDate;
+      }
+    }
+    if (activeTimeEndpoint === "start") patch.startTime = hm;
+    else patch.dueTime = hm;
+  } else {
+    if (hm && !cur.dueDate && !cur.startDate) {
+      patch.dueDate = todayYMD();
+    }
+    patch.dueTime = hm;
+  }
+  const parsed = parseHM(hm);
+  if (parsed) timePeriod = parsed.h < 12 ? "am" : "pm";
+  applySchedulePatch(patch);
+}
+
+function syncPeriodFromCurrentTime(): void {
+  const cur = getDateTargetValue();
+  const t = getActiveTimeValue(cur);
+  const parsed = parseHM(t);
+  if (parsed) {
+    timePeriod = parsed.h < 12 ? "am" : "pm";
+  } else {
+    timePeriod = new Date().getHours() < 12 ? "am" : "pm";
+  }
+}
+
+function positionDatePopover(): void {
+  const pop = document.getElementById("datePopover");
+  if (!pop || !datePickerAnchor) return;
+  const rect = datePickerAnchor.getBoundingClientRect();
+  const popW = pop.offsetWidth || 328;
+  const popH = Math.min(pop.offsetHeight || 480, window.innerHeight - 20);
+  const left = Math.min(window.innerWidth - popW - 10, Math.max(8, rect.left));
+  const spaceBelow = window.innerHeight - rect.bottom - 10;
+  const spaceAbove = rect.top - 10;
+  let top: number;
+  if (spaceBelow >= popH || spaceBelow >= spaceAbove) {
+    top = Math.min(window.innerHeight - popH - 10, Math.max(8, rect.bottom + 6));
+  } else {
+    top = Math.max(8, rect.top - popH - 6);
+  }
+  pop.style.left = `${left}px`;
+  pop.style.top = `${top}px`;
+}
 
 function getDateTargetValue(): ScheduleFields {
   if (!datePickerTarget || datePickerTarget.mode === "qa") {
@@ -2496,6 +2664,24 @@ function getDateTargetValue(): ScheduleFields {
       dueDate: state.qa.dueDate,
       dueTime: state.qa.dueTime,
       repeat: state.qa.repeat,
+    };
+  }
+  if (datePickerTarget.mode === "detailSub") {
+    return {
+      startDate: state.detailSubDraft.startDate,
+      startTime: state.detailSubDraft.startTime,
+      dueDate: state.detailSubDraft.dueDate,
+      dueTime: state.detailSubDraft.dueTime,
+      repeat: state.detailSubDraft.repeat,
+    };
+  }
+  if (datePickerTarget.mode === "inlineSub") {
+    return {
+      startDate: state.inlineSubDraft.startDate,
+      startTime: state.inlineSubDraft.startTime,
+      dueDate: state.inlineSubDraft.dueDate,
+      dueTime: state.inlineSubDraft.dueTime,
+      repeat: state.inlineSubDraft.repeat,
     };
   }
   const t = findTaskWithPath(datePickerTarget.taskId, state.tasks)?.task;
@@ -2508,11 +2694,14 @@ function getDateTargetValue(): ScheduleFields {
   };
 }
 
-function openDatePopover(anchor: HTMLElement, target: { mode: "qa" } | { mode: "task"; taskId: string }): void {
+function openDatePopover(anchor: HTMLElement, target: DatePickerTarget): void {
   datePickerTarget = target;
+  datePickerAnchor = anchor;
   const cur = getDateTargetValue();
   pickerMode = cur.startDate ? "range" : "single";
   activeEndpoint = cur.startDate && !cur.dueDate ? "end" : "start";
+  activeTimeEndpoint = cur.startDate ? "start" : "end";
+  syncPeriodFromCurrentTime();
 
   const refDate = cur.startDate || cur.dueDate;
   if (refDate) {
@@ -2528,23 +2717,20 @@ function openDatePopover(anchor: HTMLElement, target: { mode: "qa" } | { mode: "
   const pop = document.getElementById("datePopover");
   const backdrop = document.getElementById("popoverBackdrop");
   if (!pop || !backdrop) return;
-  const rect = anchor.getBoundingClientRect();
-  const popW = 316;
-  const popH = 445;
-  const left = Math.min(window.innerWidth - popW - 10, Math.max(8, rect.left));
-  const top = Math.min(window.innerHeight - popH - 10, Math.max(8, rect.bottom + 6));
-  pop.style.left = `${left}px`;
-  pop.style.top = `${top}px`;
   pop.classList.add("open");
   backdrop.classList.add("open");
+  positionDatePopover();
   syncQuickAddExpanded();
+  syncSubComposerExpanded();
 }
 
 function closeDatePopover(): void {
   datePickerTarget = null;
+  datePickerAnchor = null;
   document.getElementById("datePopover")?.classList.remove("open");
   document.getElementById("popoverBackdrop")?.classList.remove("open");
   syncQuickAddExpanded();
+  syncSubComposerExpanded();
 }
 
 function applySchedulePatch(patch: Partial<ScheduleFields>): void {
@@ -2552,6 +2738,12 @@ function applySchedulePatch(patch: Partial<ScheduleFields>): void {
   if (datePickerTarget.mode === "qa") {
     Object.assign(state.qa, patch);
     updateQuickAddBadges();
+  } else if (datePickerTarget.mode === "detailSub") {
+    Object.assign(state.detailSubDraft, patch);
+    updateDetailSubComposerBadges();
+  } else if (datePickerTarget.mode === "inlineSub") {
+    Object.assign(state.inlineSubDraft, patch);
+    updateInlineSubComposerBadges();
   } else {
     const t = findTaskWithPath(datePickerTarget.taskId, state.tasks)?.task;
     if (t) {
@@ -2566,6 +2758,7 @@ function applySchedulePatch(patch: Partial<ScheduleFields>): void {
     }
   }
   renderDatePopover();
+  positionDatePopover();
 }
 
 function handleCalendarDayPick(ymd: string): void {
@@ -2617,86 +2810,133 @@ function renderDatePopover(): void {
     } else if (ymd === cur.dueDate || ymd === cur.startDate) {
       cls.push("selected");
     }
-    cells.push(`<button class="${cls.join(" ")}" data-pick-date="${ymd}">${d}</button>`);
+    cells.push(`<button class="${cls.join(" ")}" type="button" data-pick-date="${ymd}">${d}</button>`);
   }
 
   const quickBarHtml =
     pickerMode === "range"
       ? `<div class="quick-date-grid">
-          <button class="qd-btn" data-qr-start="${today}" data-qr-end="${today}">${escapeHtml(c.quickToday)}</button>
-          <button class="qd-btn" data-qr-start="${today}" data-qr-end="${tomorrow}">${escapeHtml(c.quick2Days)}</button>
-          <button class="qd-btn" data-qr-start="${today}" data-qr-end="${plus2}">${escapeHtml(c.quick3Days)}</button>
-          <button class="qd-btn" data-qr-clear="1">${escapeHtml(c.quickClear)}</button>
+          <button class="qd-btn" type="button" data-qr-start="${today}" data-qr-end="${today}">${escapeHtml(c.quickToday)}</button>
+          <button class="qd-btn" type="button" data-qr-start="${today}" data-qr-end="${tomorrow}">${escapeHtml(c.quick2Days)}</button>
+          <button class="qd-btn" type="button" data-qr-start="${today}" data-qr-end="${plus2}">${escapeHtml(c.quick3Days)}</button>
+          <button class="qd-btn" type="button" data-qr-clear="1">${escapeHtml(c.quickClear)}</button>
         </div>`
       : `<div class="quick-date-grid">
-          <button class="qd-btn" data-qd="${today}">${escapeHtml(c.quickToday)}</button>
-          <button class="qd-btn" data-qd="${tomorrow}">${escapeHtml(c.quickTomorrow)}</button>
-          <button class="qd-btn" data-qd="${nextWeek}">${escapeHtml(c.quickNextWeek)}</button>
-          <button class="qd-btn" data-qr-clear="1">${escapeHtml(c.quickClear)}</button>
+          <button class="qd-btn" type="button" data-qd="${today}">${escapeHtml(c.quickToday)}</button>
+          <button class="qd-btn" type="button" data-qd="${tomorrow}">${escapeHtml(c.quickTomorrow)}</button>
+          <button class="qd-btn" type="button" data-qd="${nextWeek}">${escapeHtml(c.quickNextWeek)}</button>
+          <button class="qd-btn" type="button" data-qr-clear="1">${escapeHtml(c.quickClear)}</button>
         </div>`;
 
   const endpointsHtml =
     pickerMode === "range"
       ? `<div class="range-endpoints">
-          <button class="endpoint-btn ${activeEndpoint === "start" ? "active" : ""}" data-ep="start">
+          <button class="endpoint-btn ${activeEndpoint === "start" ? "active" : ""}" type="button" data-ep="start">
             <span class="ep-label">${escapeHtml(c.startLabel)}</span>
             <span class="ep-val">${escapeHtml(cur.startDate ? formatDayShort(cur.startDate) : c.unsetDate)}</span>
           </button>
           <span style="color:var(--content-subtle);font-weight:600">→</span>
-          <button class="endpoint-btn ${activeEndpoint === "end" ? "active" : ""}" data-ep="end">
+          <button class="endpoint-btn ${activeEndpoint === "end" ? "active" : ""}" type="button" data-ep="end">
             <span class="ep-label">${escapeHtml(c.endLabel)}</span>
             <span class="ep-val">${escapeHtml(cur.dueDate ? formatDayShort(cur.dueDate) : c.unsetDate)}</span>
           </button>
         </div>`
       : "";
 
+  const activeTimeVal = getActiveTimeValue(cur);
+  const parsedTime = parseHM(activeTimeVal);
+  const selectedHour = parsedTime ? parsedTime.h : null;
+  const selectedMin = parsedTime ? parsedTime.m : null;
+  const isAmActive = parsedTime ? parsedTime.h < 12 : timePeriod === "am";
+  const presets = isAmActive ? ["08:00", "09:00", "10:00", "11:00"] : ["12:00", "14:00", "16:00", "18:00", "20:00"];
+  const hours = isAmActive
+    ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    : [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23];
+  const minutes = [0, 15, 30, 45];
+
+  const rangeTimeTabsHtml =
+    pickerMode === "range"
+      ? `<div class="time-ep-tabs">
+          <button class="time-ep-tab ${activeTimeEndpoint === "start" ? "active" : ""}" type="button" data-time-ep="start">
+            <span>${escapeHtml(c.startTimeLabel)}</span>
+            <strong>${escapeHtml(cur.startTime ? formatTimeWithPeriod(cur.startTime) : c.allDayLabel)}</strong>
+          </button>
+          <button class="time-ep-tab ${activeTimeEndpoint === "end" ? "active" : ""}" type="button" data-time-ep="end">
+            <span>${escapeHtml(c.endTimeLabel)}</span>
+            <strong>${escapeHtml(cur.dueTime ? formatTimeWithPeriod(cur.dueTime) : c.allDayLabel)}</strong>
+          </button>
+        </div>`
+      : "";
+
   const repeatBtnHtml = `
-    <button class="field-select-btn" id="calRepeatBtn">
+    <button class="field-select-btn" type="button" id="calRepeatBtn">
       <span class="sel-text">${escapeHtml(c.repeatLabels[cur.repeat])}</span>
       ${IC.chevron}
     </button>
   `;
 
-  const timeFieldsHtml =
-    pickerMode === "range"
-      ? `<div class="time-repeat-row">
-          <div class="field-mini">
-            <label>${escapeHtml(c.startTimeLabel)}</label>
-            <input type="time" id="calStartTimeInput" value="${escapeHtml(cur.startTime)}" />
-          </div>
-          <div class="field-mini">
-            <label>${escapeHtml(c.endTimeLabel)}</label>
-            <input type="time" id="calTimeInput" value="${escapeHtml(cur.dueTime)}" />
-          </div>
+  const timeFieldsHtml = `
+    <div class="time-picker-box">
+      <div class="time-picker-head">
+        <span class="tp-label">${escapeHtml(c.timeLabel)}</span>
+        <span class="tp-current ${parsedTime ? "has-val" : ""}">${escapeHtml(formatTimeWithPeriod(activeTimeVal))}</span>
+      </div>
+      ${rangeTimeTabsHtml}
+      <div class="time-period-seg">
+        <button class="${!parsedTime ? "active" : ""}" type="button" data-time-period="allday">${escapeHtml(c.allDayLabel)}</button>
+        <button class="${timePeriod === "am" && Boolean(parsedTime) ? "active" : timePeriod === "am" ? "soft-active" : ""}" type="button" data-time-period="am">${escapeHtml(c.amLabel)}</button>
+        <button class="${timePeriod === "pm" && Boolean(parsedTime) ? "active" : timePeriod === "pm" ? "soft-active" : ""}" type="button" data-time-period="pm">${escapeHtml(c.pmLabel)}</button>
+      </div>
+      <div class="time-preset-row">
+        ${presets
+          .map(
+            (hm) =>
+              `<button class="tp-chip ${activeTimeVal === hm ? "active" : ""}" type="button" data-time-preset="${hm}">${hm}</button>`,
+          )
+          .join("")}
+      </div>
+      <div class="time-hour-grid">
+        ${hours
+          .map(
+            (h) =>
+              `<button class="tp-cell ${selectedHour === h ? "active" : ""}" type="button" data-time-hour="${h}">${String(h).padStart(2, "0")}</button>`,
+          )
+          .join("")}
+      </div>
+      <div class="time-min-row">
+        <div class="tp-min-chips">
+          ${minutes
+            .map(
+              (m) =>
+                `<button class="tp-cell ${selectedMin === m ? "active" : ""}" type="button" data-time-min="${m}">:${String(m).padStart(2, "0")}</button>`,
+            )
+            .join("")}
         </div>
-        <div class="field-mini">
-          <label>${escapeHtml(c.repeatLabel)}</label>
-          ${repeatBtnHtml}
-        </div>`
-      : `<div class="time-repeat-row">
-          <div class="field-mini">
-            <label>${escapeHtml(c.timeLabel)}</label>
-            <input type="time" id="calTimeInput" value="${escapeHtml(cur.dueTime)}" />
-          </div>
-          <div class="field-mini">
-            <label>${escapeHtml(c.repeatLabel)}</label>
-            ${repeatBtnHtml}
-          </div>
-        </div>`;
+        <input type="text" id="calCustomTimeInput" class="tp-custom-input" inputmode="numeric" maxlength="5" placeholder="${escapeHtml(c.customTimePlaceholder)}" value="${escapeHtml(activeTimeVal)}" />
+      </div>
+    </div>
+    <div class="cal-footer-row">
+      <div class="cal-repeat-inline">
+        <label>${escapeHtml(c.repeatLabel)}</label>
+        ${repeatBtnHtml}
+      </div>
+      <button class="btn-primary-sm" type="button" id="calDoneBtn">${escapeHtml(c.confirmOk)}</button>
+    </div>
+  `;
 
   pop.innerHTML = `
     <div class="range-mode-seg">
-      <button class="${pickerMode === "single" ? "active" : ""}" data-picker-mode="single">${escapeHtml(c.modeSingle)}</button>
-      <button class="${pickerMode === "range" ? "active" : ""}" data-picker-mode="range">${escapeHtml(c.modeRange)}</button>
+      <button class="${pickerMode === "single" ? "active" : ""}" type="button" data-picker-mode="single">${escapeHtml(c.modeSingle)}</button>
+      <button class="${pickerMode === "range" ? "active" : ""}" type="button" data-picker-mode="range">${escapeHtml(c.modeRange)}</button>
     </div>
 
     ${endpointsHtml}
     ${quickBarHtml}
 
     <div class="cal-head">
-      <button class="icon-btn" id="calPrev">‹</button>
+      <button class="icon-btn" type="button" id="calPrev">‹</button>
       <span>${escapeHtml(c.monthHeader(calYear, calMonth))}</span>
-      <button class="icon-btn" id="calNext">›</button>
+      <button class="icon-btn" type="button" id="calNext">›</button>
     </div>
 
     <div class="cal-grid">
@@ -2705,11 +2945,150 @@ function renderDatePopover(): void {
     </div>
 
     ${timeFieldsHtml}
+  `;
+}
 
-    <div style="display:flex;justify-content:flex-end">
-      <button class="btn-primary-sm" id="calDoneBtn">${escapeHtml(c.confirmOk)}</button>
+function renderSubDraftChipsHtml(draft: SubtaskDraft, scope: "detailSub" | "inlineSub", addingTag: boolean): string {
+  const c = L();
+  const chips = draft.tags
+    .map(
+      (tg) =>
+        `<span class="sub-tag-chip">#${escapeHtml(tg)}<button type="button" data-sub-del-tag="${escapeHtml(tg)}" data-sub-scope="${scope}" aria-label="${escapeHtml(c.deleteBtn)}">✕</button></span>`,
+    )
+    .join("");
+  const tagInputId = scope === "detailSub" ? "detailSubTagInput" : "inlineSubTagInput";
+  const tagBtnId = scope === "detailSub" ? "detailSubTagBtn" : "inlineSubTagBtn";
+  const existingTags = Array.from(new Set(flattenTasks(state.tasks).flatMap((t) => t.tags))).filter(
+    (tg) => !draft.tags.includes(tg),
+  );
+  const suggestionsHtml =
+    addingTag && existingTags.length > 0
+      ? `<div class="sub-tag-suggest">
+          ${existingTags
+            .slice(0, 8)
+            .map(
+              (tg) =>
+                `<button type="button" class="sub-tag-sug-btn" data-sub-pick-tag="${escapeHtml(tg)}" data-sub-scope="${scope}">#${escapeHtml(tg)}</button>`,
+            )
+            .join("")}
+        </div>`
+      : "";
+  return `${chips}${
+    addingTag
+      ? `<input class="sub-tag-input" id="${tagInputId}" data-sub-scope="${scope}" type="text" placeholder="${escapeHtml(c.subTagPlaceholder)}" />`
+      : `<button class="soft-pill ${draft.tags.length > 0 ? "has-val" : ""}" id="${tagBtnId}" data-sub-open-tag="${scope}" type="button"># ${escapeHtml(c.tagBtnLabel)}</button>`
+  }${suggestionsHtml}`;
+}
+
+function renderSubComposerToolsHtml(draft: SubtaskDraft, scope: "detailSub" | "inlineSub", addingTag: boolean): string {
+  const c = L();
+  const dateLabel = formatScheduleLabel(draft);
+  const dateBtnId = scope === "detailSub" ? "detailSubDateBtn" : "inlineSubDateBtn";
+  const prioBtnId = scope === "detailSub" ? "detailSubPrioBtn" : "inlineSubPrioBtn";
+  const dotId = scope === "detailSub" ? "detailSubPrioDot" : "inlineSubPrioDot";
+  const chipsWrapId = scope === "detailSub" ? "detailSubTagsWrap" : "inlineSubTagsWrap";
+  return `
+    <div class="sub-composer-tools">
+      <button class="soft-pill ${dateLabel ? "has-val" : ""}" id="${dateBtnId}" data-sub-date="${scope}" type="button" title="${escapeHtml(c.setDateTime)}">
+        ${IC.calendar}
+        <span>${escapeHtml(dateLabel || c.dateTime)}</span>
+      </button>
+      <button class="soft-pill ${draft.priority < 3 ? "has-val" : ""}" id="${prioBtnId}" data-sub-prio="${scope}" type="button">
+        <span class="list-dot" id="${dotId}" style="background:${PRIORITY_DOTS[draft.priority]}"></span>
+        <span>${escapeHtml(c.priorityLabels[draft.priority])}</span>
+      </button>
+      <div class="sub-tags-wrap" id="${chipsWrapId}">
+        ${renderSubDraftChipsHtml(draft, scope, addingTag)}
+      </div>
     </div>
   `;
+}
+
+function hasSubDraftMeta(draft: SubtaskDraft): boolean {
+  return Boolean(draft.startDate || draft.dueDate || draft.priority !== 2 || draft.tags.length > 0 || draft.repeat !== "none");
+}
+
+function syncSubComposerExpanded(): void {
+  const composer = document.getElementById("detailSubComposer");
+  if (!composer) return;
+  const input = document.getElementById("detailNewSubInput") as HTMLInputElement | null;
+  const hasText = Boolean(input?.value.trim());
+  const dateOpen =
+    datePickerTarget?.mode === "detailSub" &&
+    Boolean(document.getElementById("datePopover")?.classList.contains("open"));
+  const prioOpen =
+    activeSelectAnchor?.id === "detailSubPrioBtn" &&
+    Boolean(document.getElementById("selectPopover")?.classList.contains("open"));
+  composer.classList.toggle(
+    "expanded",
+    hasText || hasSubDraftMeta(state.detailSubDraft) || state.addingDetailSubTag || dateOpen || prioOpen,
+  );
+}
+
+function updateDetailSubComposerBadges(): void {
+  const c = L();
+  const dBtn = document.getElementById("detailSubDateBtn");
+  if (dBtn) {
+    const label = formatScheduleLabel(state.detailSubDraft);
+    dBtn.classList.toggle("has-val", Boolean(label));
+    const sp = dBtn.querySelector("span");
+    if (sp) sp.textContent = label || c.dateTime;
+  }
+  const pBtn = document.getElementById("detailSubPrioBtn");
+  if (pBtn) {
+    pBtn.classList.toggle("has-val", state.detailSubDraft.priority < 3);
+    const dot = document.getElementById("detailSubPrioDot");
+    if (dot) dot.style.background = PRIORITY_DOTS[state.detailSubDraft.priority];
+    const sp = pBtn.querySelector("span:last-child");
+    if (sp) sp.textContent = c.priorityLabels[state.detailSubDraft.priority];
+  }
+  const tagsWrap = document.getElementById("detailSubTagsWrap");
+  if (tagsWrap) {
+    tagsWrap.innerHTML = renderSubDraftChipsHtml(state.detailSubDraft, "detailSub", state.addingDetailSubTag);
+  }
+  syncSubComposerExpanded();
+}
+
+function updateInlineSubComposerBadges(): void {
+  const c = L();
+  const dBtn = document.getElementById("inlineSubDateBtn");
+  if (dBtn) {
+    const label = formatScheduleLabel(state.inlineSubDraft);
+    dBtn.classList.toggle("has-val", Boolean(label));
+    const sp = dBtn.querySelector("span");
+    if (sp) sp.textContent = label || c.dateTime;
+  }
+  const pBtn = document.getElementById("inlineSubPrioBtn");
+  if (pBtn) {
+    pBtn.classList.toggle("has-val", state.inlineSubDraft.priority < 3);
+    const dot = document.getElementById("inlineSubPrioDot");
+    if (dot) dot.style.background = PRIORITY_DOTS[state.inlineSubDraft.priority];
+    const sp = pBtn.querySelector("span:last-child");
+    if (sp) sp.textContent = c.priorityLabels[state.inlineSubDraft.priority];
+  }
+  const tagsWrap = document.getElementById("inlineSubTagsWrap");
+  if (tagsWrap) {
+    tagsWrap.innerHTML = renderSubDraftChipsHtml(state.inlineSubDraft, "inlineSub", state.addingInlineSubTag);
+  }
+}
+
+function getSubDraft(scope: "detailSub" | "inlineSub"): SubtaskDraft {
+  return scope === "detailSub" ? state.detailSubDraft : state.inlineSubDraft;
+}
+
+function updateSubDraftBadges(scope: "detailSub" | "inlineSub"): void {
+  if (scope === "detailSub") updateDetailSubComposerBadges();
+  else updateInlineSubComposerBadges();
+}
+
+function setSubAddingTag(scope: "detailSub" | "inlineSub", adding: boolean): void {
+  if (scope === "detailSub") state.addingDetailSubTag = adding;
+  else state.addingInlineSubTag = adding;
+  updateSubDraftBadges(scope);
+  if (adding) {
+    const inputId = scope === "detailSub" ? "detailSubTagInput" : "inlineSubTagInput";
+    (document.getElementById(inputId) as HTMLInputElement | null)?.focus();
+  }
 }
 
 function syncQuickAddExpanded(): void {
@@ -2951,20 +3330,22 @@ function submitQuickAdd(): void {
   showToast(L().toastCreated);
 }
 
-function addSubtaskTo(parentId: string, title: string): void {
+function addSubtaskTo(parentId: string, title: string, draft?: SubtaskDraft): void {
   const trimmed = title.trim();
   if (!trimmed) return;
   const found = findTaskWithPath(parentId, state.tasks);
   if (!found) return;
+  const d = draft ?? createEmptySubDraft();
   const kid = createTaskNode(trimmed, {
     listId: found.task.listId,
     projectId: found.task.projectId,
-    priority: 2,
-    startDate: "",
-    startTime: "",
-    dueDate: "",
-    dueTime: "",
-    repeat: "none",
+    priority: d.priority,
+    startDate: d.startDate,
+    startTime: d.startDate ? d.startTime : "",
+    dueDate: d.dueDate,
+    dueTime: d.dueDate ? d.dueTime : "",
+    repeat: d.repeat,
+    tags: d.tags,
   });
   found.task.children.push(kid);
   found.task.updatedAt = Date.now();
@@ -3966,10 +4347,79 @@ function bindEvents(): void {
     if (openSubBtn && openSubBtn.dataset.openInlineSub) {
       e.stopPropagation();
       const parentId = openSubBtn.dataset.openInlineSub;
+      if (state.inlineSubParentId !== parentId) {
+        state.inlineSubDraft = createEmptySubDraft();
+        state.addingInlineSubTag = false;
+      }
       state.inlineSubParentId = parentId;
       state.expandedIds.add(parentId);
       renderTaskList();
       (document.getElementById("inlineSubInput") as HTMLInputElement | null)?.focus();
+      return;
+    }
+
+    // Subtask composer controls (date / priority / tags) for both detail & inline
+    const subDateBtn = target.closest<HTMLElement>("[data-sub-date]");
+    if (subDateBtn && (subDateBtn.dataset.subDate === "detailSub" || subDateBtn.dataset.subDate === "inlineSub")) {
+      e.stopPropagation();
+      openDatePopover(subDateBtn, { mode: subDateBtn.dataset.subDate });
+      return;
+    }
+    const subPrioBtn = target.closest<HTMLElement>("[data-sub-prio]");
+    if (subPrioBtn && (subPrioBtn.dataset.subPrio === "detailSub" || subPrioBtn.dataset.subPrio === "inlineSub")) {
+      e.stopPropagation();
+      const scope = subPrioBtn.dataset.subPrio;
+      const draft = getSubDraft(scope);
+      openSelectMenu(
+        subPrioBtn,
+        L().priorityDetail.map((label, idx) => ({
+          value: String(idx),
+          label,
+          dotColor: PRIORITY_DOTS[idx],
+        })),
+        String(draft.priority),
+        (val) => {
+          draft.priority = Number(val) as PriorityNum;
+          updateSubDraftBadges(scope);
+        },
+      );
+      return;
+    }
+    const subOpenTagBtn = target.closest<HTMLElement>("[data-sub-open-tag]");
+    if (
+      subOpenTagBtn &&
+      (subOpenTagBtn.dataset.subOpenTag === "detailSub" || subOpenTagBtn.dataset.subOpenTag === "inlineSub")
+    ) {
+      e.stopPropagation();
+      setSubAddingTag(subOpenTagBtn.dataset.subOpenTag, true);
+      return;
+    }
+    const subDelTagBtn = target.closest<HTMLElement>("[data-sub-del-tag]");
+    if (
+      subDelTagBtn &&
+      subDelTagBtn.dataset.subDelTag &&
+      (subDelTagBtn.dataset.subScope === "detailSub" || subDelTagBtn.dataset.subScope === "inlineSub")
+    ) {
+      e.stopPropagation();
+      const scope = subDelTagBtn.dataset.subScope;
+      const tg = subDelTagBtn.dataset.subDelTag;
+      const draft = getSubDraft(scope);
+      draft.tags = draft.tags.filter((x) => x !== tg);
+      updateSubDraftBadges(scope);
+      return;
+    }
+    const subPickTagBtn = target.closest<HTMLElement>("[data-sub-pick-tag]");
+    if (
+      subPickTagBtn &&
+      subPickTagBtn.dataset.subPickTag &&
+      (subPickTagBtn.dataset.subScope === "detailSub" || subPickTagBtn.dataset.subScope === "inlineSub")
+    ) {
+      e.stopPropagation();
+      const scope = subPickTagBtn.dataset.subScope;
+      const tg = subPickTagBtn.dataset.subPickTag;
+      const draft = getSubDraft(scope);
+      if (!draft.tags.includes(tg)) draft.tags = [...draft.tags, tg];
+      setSubAddingTag(scope, false);
       return;
     }
 
@@ -3980,9 +4430,11 @@ function bindEvents(): void {
       const input = document.getElementById("inlineSubInput") as HTMLInputElement | null;
       const parentId = commitSubBtn.dataset.commitInlineSub;
       if (input && input.value.trim()) {
-        addSubtaskTo(parentId, input.value);
+        const draft = { ...state.inlineSubDraft, tags: [...state.inlineSubDraft.tags] };
+        state.inlineSubDraft = createEmptySubDraft();
+        state.addingInlineSubTag = false;
         state.inlineSubParentId = null;
-        renderTaskList();
+        addSubtaskTo(parentId, input.value, draft);
       }
       return;
     }
@@ -4106,7 +4558,64 @@ function bindEvents(): void {
     const epBtn = target.closest<HTMLElement>("[data-ep]");
     if (epBtn && (epBtn.dataset.ep === "start" || epBtn.dataset.ep === "end")) {
       activeEndpoint = epBtn.dataset.ep;
+      activeTimeEndpoint = epBtn.dataset.ep;
+      syncPeriodFromCurrentTime();
       renderDatePopover();
+      positionDatePopover();
+      return;
+    }
+    const timeEpBtn = target.closest<HTMLElement>("[data-time-ep]");
+    if (timeEpBtn && (timeEpBtn.dataset.timeEp === "start" || timeEpBtn.dataset.timeEp === "end")) {
+      activeTimeEndpoint = timeEpBtn.dataset.timeEp;
+      syncPeriodFromCurrentTime();
+      renderDatePopover();
+      positionDatePopover();
+      return;
+    }
+    const periodBtn = target.closest<HTMLElement>("[data-time-period]");
+    if (periodBtn && periodBtn.dataset.timePeriod) {
+      const p = periodBtn.dataset.timePeriod;
+      if (p === "allday") {
+        setActiveTimeValue("");
+      } else if (p === "am" || p === "pm") {
+        timePeriod = p;
+        const cur = getDateTargetValue();
+        const curTime = parseHM(getActiveTimeValue(cur));
+        if (curTime) {
+          if (p === "am" && curTime.h >= 12) {
+            setActiveTimeValue(fmtHM(curTime.h - 12, curTime.m));
+          } else if (p === "pm" && curTime.h < 12) {
+            setActiveTimeValue(fmtHM(curTime.h + 12, curTime.m));
+          } else {
+            renderDatePopover();
+            positionDatePopover();
+          }
+        } else {
+          renderDatePopover();
+          positionDatePopover();
+        }
+      }
+      return;
+    }
+    const presetTimeBtn = target.closest<HTMLElement>("[data-time-preset]");
+    if (presetTimeBtn && presetTimeBtn.dataset.timePreset) {
+      setActiveTimeValue(presetTimeBtn.dataset.timePreset);
+      return;
+    }
+    const hourBtn = target.closest<HTMLElement>("[data-time-hour]");
+    if (hourBtn && hourBtn.dataset.timeHour !== undefined) {
+      const h = Number(hourBtn.dataset.timeHour);
+      const cur = parseHM(getActiveTimeValue(getDateTargetValue()));
+      const m = cur ? cur.m : 0;
+      setActiveTimeValue(fmtHM(h, m));
+      return;
+    }
+    const minBtn = target.closest<HTMLElement>("[data-time-min]");
+    if (minBtn && minBtn.dataset.timeMin !== undefined) {
+      const m = Number(minBtn.dataset.timeMin);
+      const cur = parseHM(getActiveTimeValue(getDateTargetValue()));
+      const h = cur ? cur.h : timePeriod === "pm" ? 14 : 9;
+      setActiveTimeValue(fmtHM(h, m));
       return;
     }
     if (target.closest("[data-qr-clear]")) {
@@ -4283,7 +4792,10 @@ function bindEvents(): void {
     if (target.closest("#detailNewSubBtn") && state.selectedId) {
       const input = document.getElementById("detailNewSubInput") as HTMLInputElement | null;
       if (input && input.value.trim()) {
-        addSubtaskTo(state.selectedId, input.value);
+        const draft = { ...state.detailSubDraft, tags: [...state.detailSubDraft.tags] };
+        state.detailSubDraft = createEmptySubDraft();
+        state.addingDetailSubTag = false;
+        addSubtaskTo(state.selectedId, input.value, draft);
         (document.getElementById("detailNewSubInput") as HTMLInputElement | null)?.focus();
       }
       return;
@@ -4436,14 +4948,15 @@ function bindEvents(): void {
         schedulePersist();
         scheduleUiSessionSave();
       }
-    } else if (el.id === "calStartTimeInput") {
-      applySchedulePatch({ startTime: el.value });
-    } else if (el.id === "calTimeInput") {
-      applySchedulePatch({ dueTime: el.value });
+    } else if (el.id === "detailNewSubInput") {
+      syncSubComposerExpanded();
+    } else if (el.id === "calCustomTimeInput") {
+      // Do not re-render on every keystroke so focus stays intact; apply on change/Enter.
+      return;
     }
   });
 
-  // File input changes
+  // File & custom time input changes
   document.addEventListener("change", (e) => {
     const el = e.target as HTMLInputElement;
     if (el.id === "hiddenFileInput") {
@@ -4452,6 +4965,10 @@ function bindEvents(): void {
         void addImagesToSelectedTask(files);
       }
       el.value = "";
+    } else if (el.id === "calCustomTimeInput") {
+      const parsed = coerceTimeInput(el.value);
+      if (parsed !== null) setActiveTimeValue(parsed);
+      else renderDatePopover();
     }
   });
 
@@ -4466,19 +4983,36 @@ function bindEvents(): void {
     if (e.key === "Enter" && el.id === "qaTitle") {
       e.preventDefault();
       submitQuickAdd();
+    } else if (e.key === "Enter" && el.id === "calCustomTimeInput") {
+      e.preventDefault();
+      const parsed = coerceTimeInput(el.value);
+      if (parsed !== null) setActiveTimeValue(parsed);
+      else renderDatePopover();
+    } else if (e.key === "Enter" && (el.id === "detailSubTagInput" || el.id === "inlineSubTagInput")) {
+      e.preventDefault();
+      const scope: "detailSub" | "inlineSub" = el.id === "detailSubTagInput" ? "detailSub" : "inlineSub";
+      const tg = el.value.trim().replace(/^#+/, "");
+      const draft = getSubDraft(scope);
+      if (tg && !draft.tags.includes(tg)) draft.tags = [...draft.tags, tg];
+      setSubAddingTag(scope, false);
     } else if (e.key === "Enter" && el.id === "detailNewSubInput" && state.selectedId) {
       e.preventDefault();
       if (el.value.trim()) {
-        addSubtaskTo(state.selectedId, el.value);
+        const draft = { ...state.detailSubDraft, tags: [...state.detailSubDraft.tags] };
+        state.detailSubDraft = createEmptySubDraft();
+        state.addingDetailSubTag = false;
+        addSubtaskTo(state.selectedId, el.value, draft);
         (document.getElementById("detailNewSubInput") as HTMLInputElement | null)?.focus();
       }
     } else if (e.key === "Enter" && el.id === "inlineSubInput") {
       e.preventDefault();
       const parentId = el.dataset.parentId;
       if (parentId && el.value.trim()) {
-        addSubtaskTo(parentId, el.value);
+        const draft = { ...state.inlineSubDraft, tags: [...state.inlineSubDraft.tags] };
+        state.inlineSubDraft = createEmptySubDraft();
+        state.addingInlineSubTag = false;
         state.inlineSubParentId = null;
-        renderTaskList();
+        addSubtaskTo(parentId, el.value, draft);
       }
     } else if (e.key === "Enter" && el.id === "inlineTagInput" && state.selectedId) {
       e.preventDefault();
@@ -4516,10 +5050,23 @@ function bindEvents(): void {
         Boolean(document.getElementById("lightboxMask")?.classList.contains("open")) ||
         Boolean(document.getElementById("readerModalMask")?.classList.contains("open")) ||
         state.addingTag ||
+        state.addingDetailSubTag ||
+        state.addingInlineSubTag ||
         Boolean(state.inlineSubParentId) ||
         state.addingList;
+      if (state.addingDetailSubTag) {
+        setSubAddingTag("detailSub", false);
+        e.preventDefault();
+        return;
+      }
+      if (state.addingInlineSubTag) {
+        setSubAddingTag("inlineSub", false);
+        e.preventDefault();
+        return;
+      }
       if (state.inlineSubParentId) {
         state.inlineSubParentId = null;
+        state.inlineSubDraft = createEmptySubDraft();
         renderTaskList();
       }
       if (state.addingTag) {
