@@ -27,6 +27,10 @@ html[data-theme="dark"] {
   --warning: #fbbf24;
   --success: #10b981;
   --success-soft: rgba(16, 185, 129, 0.13);
+  --in-progress: #38bdf8;
+  --in-progress-soft: rgba(56, 189, 248, 0.14);
+  --in-progress-wash: rgba(56, 189, 248, 0.045);
+  --in-progress-border: rgba(56, 189, 248, 0.34);
   --p0: #fb7185;
   --p0-soft: rgba(251, 113, 133, 0.12);
   --p1: #fbbf24;
@@ -67,6 +71,10 @@ html[data-theme="light"] {
   --warning: #d97706;
   --success: #059669;
   --success-soft: rgba(5, 150, 105, 0.1);
+  --in-progress: #0284c7;
+  --in-progress-soft: rgba(2, 132, 199, 0.1);
+  --in-progress-wash: rgba(2, 132, 199, 0.035);
+  --in-progress-border: rgba(2, 132, 199, 0.28);
   --p0: #e11d48;
   --p0-soft: rgba(225, 29, 72, 0.09);
   --p1: #d97706;
@@ -994,6 +1002,9 @@ html[data-layout="sidebar"] .task-scroll {
 .group-header.overdue {
   color: var(--danger);
 }
+.group-header.in-progress {
+  color: var(--in-progress);
+}
 .group-count {
   font-size: 10.5px;
   font-weight: 500;
@@ -1003,6 +1014,10 @@ html[data-layout="sidebar"] .task-scroll {
 .group-header.overdue .group-count {
   color: var(--danger);
   opacity: 0.78;
+}
+.group-header.in-progress .group-count {
+  color: var(--in-progress);
+  opacity: 0.85;
 }
 
 .collapse-done-btn {
@@ -1060,6 +1075,21 @@ html[data-layout="sidebar"] .task-row {
   background: var(--surface-active);
   border-color: var(--accent-ring);
 }
+.task-row.in-progress {
+  --row-bg: var(--surface);
+  background: var(--in-progress-wash);
+  box-shadow: inset 2.5px 0 0 var(--in-progress);
+}
+.task-row.in-progress:hover {
+  --row-bg: var(--surface-hover);
+  background: var(--surface-hover);
+  border-color: var(--in-progress-border);
+}
+.task-row.in-progress.selected {
+  --row-bg: var(--surface-active-opaque);
+  background: var(--surface-active);
+  border-color: var(--accent-ring);
+}
 .task-row.done {
   opacity: 0.72;
 }
@@ -1113,7 +1143,19 @@ html[data-layout="sidebar"] .task-row {
   transform: scale(1.08);
 }
 .check-circle:hover svg {
-  opacity: 0.48;
+  opacity: 0.55;
+}
+.check-circle.in-progress {
+  border-color: var(--in-progress) !important;
+  background: var(--in-progress-soft) !important;
+  color: var(--in-progress);
+}
+.check-circle.in-progress svg {
+  opacity: 1;
+}
+.check-circle.in-progress:hover {
+  border-color: var(--success) !important;
+  color: var(--success);
 }
 .check-circle.checked {
   background: var(--success) !important;
@@ -1121,13 +1163,61 @@ html[data-layout="sidebar"] .task-row {
   color: #fff;
 }
 .check-circle svg {
-  width: 9px;
-  height: 9px;
+  width: 9.5px;
+  height: 9.5px;
   opacity: 0;
   transition: opacity 0.12s;
 }
 .check-circle.checked svg {
   opacity: 1;
+}
+
+/* Status Badge & Inline Glyph */
+.status-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+.status-glyph svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+}
+.status-glyph.todo {
+  color: var(--p3);
+}
+.status-glyph.in-progress {
+  color: var(--in-progress);
+}
+.status-glyph.done {
+  color: var(--success);
+}
+
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 6px 0 4px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.status-badge.in-progress {
+  color: var(--in-progress);
+  background: var(--in-progress-soft);
+  border: 1px solid var(--in-progress-border);
+}
+.status-badge .status-glyph,
+.status-badge .status-glyph svg {
+  width: 10.5px;
+  height: 10.5px;
 }
 
 .task-row-main {
@@ -1488,12 +1578,29 @@ html[data-layout="sidebar"] .task-children {
   border-color: var(--accent);
   background: var(--surface-active);
 }
+.kanban-card.in-progress {
+  box-shadow: inset 2.5px 0 0 var(--in-progress), var(--shadow-card);
+  border-color: var(--in-progress-border);
+}
+.kanban-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin-bottom: 5px;
+}
+.kanban-card-head .check-circle {
+  margin-top: 1px;
+  width: 14px;
+  height: 14px;
+}
 .kanban-card-title {
+  flex: 1;
+  min-width: 0;
   font-size: 12.5px;
   font-weight: 500;
   color: var(--content);
-  margin-bottom: 4px;
   line-height: 1.38;
+  word-break: break-word;
 }
 
 /* Drag & Drop Feedback (List rows & Kanban cards) */
@@ -1725,6 +1832,18 @@ html[data-layout="sidebar"] .detail-body {
 .prop-select-btn.open {
   border-color: var(--edge);
   color: var(--content);
+}
+.prop-select-btn.status-in-progress {
+  background: var(--in-progress-soft);
+  border-color: var(--in-progress-border);
+  color: var(--in-progress);
+  font-weight: 500;
+}
+.prop-select-btn.status-done {
+  background: var(--success-soft);
+  border-color: rgba(16, 185, 129, 0.32);
+  color: var(--success);
+  font-weight: 500;
 }
 .prop-select-btn .sel-text {
   overflow: hidden;
@@ -2117,6 +2236,12 @@ html[data-layout="sidebar"] .detail-body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.detail-sub-row.in-progress {
+  background: var(--in-progress-wash);
+}
+.detail-sub-row.in-progress:hover {
+  background: var(--surface-card);
 }
 .detail-sub-row.done .detail-sub-title {
   text-decoration: line-through;

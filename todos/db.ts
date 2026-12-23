@@ -7,6 +7,7 @@
 
 export type PriorityNum = 0 | 1 | 2 | 3; // 0=high, 1=medium, 2=low, 3=none
 export type RepeatRule = "none" | "daily" | "weekdays" | "weekly" | "monthly";
+export type TaskStatus = "todo" | "in_progress" | "done";
 
 export interface ImageAttachmentMeta {
   id: string;
@@ -25,6 +26,7 @@ export interface TodoNode {
   projectId: string | null;
   priority: PriorityNum;
   done: boolean;
+  status: TaskStatus;
   startDate: string; // YYYY-MM-DD or ""
   startTime: string; // HH:mm or ""
   dueDate: string; // YYYY-MM-DD or ""
@@ -263,6 +265,7 @@ export async function migrateLegacyV1Tasks(): Promise<TodoNode[]> {
         projectId: typeof r.projectId === "string" ? r.projectId : null,
         priority: r.priority === "high" ? 0 : r.priority === "low" ? 2 : 1,
         done: Boolean(r.done),
+        status: r.done ? "done" : "todo",
         startDate: "",
         startTime: "",
         dueDate: "",
@@ -453,22 +456,44 @@ export function daysBetweenYMD(a: string, b: string): number {
   return Math.round((t2 - t1) / 86400000);
 }
 
+export function getTaskStatus(task: Pick<TodoNode, "done" | "status">): TaskStatus {
+  if (task.done) return "done";
+  if (task.status === "in_progress") return "in_progress";
+  return "todo";
+}
+
+export function isInProgress(task: Pick<TodoNode, "done" | "status">): boolean {
+  return !task.done && task.status === "in_progress";
+}
+
+export function nextTaskStatus(current: TaskStatus): TaskStatus {
+  if (current === "todo") return "in_progress";
+  if (current === "in_progress") return "done";
+  return "todo";
+}
+
 export function normalizeTaskTree(nodes: TodoNode[]): TodoNode[] {
-  return nodes.map((n) => ({
-    ...n,
-    startDate: typeof n.startDate === "string" ? n.startDate : "",
-    startTime: typeof n.startTime === "string" ? n.startTime : "",
-    dueDate: typeof n.dueDate === "string" ? n.dueDate : "",
-    dueTime: typeof n.dueTime === "string" ? n.dueTime : "",
-    repeat: n.repeat || "none",
-    tags: Array.isArray(n.tags) ? n.tags : [],
-    notes: typeof n.notes === "string" ? n.notes : "",
-    images: Array.isArray(n.images) ? n.images : [],
-    children: Array.isArray(n.children) ? normalizeTaskTree(n.children) : [],
-    ...(n.done && typeof n.completedAt === "number" && Number.isFinite(n.completedAt)
-      ? { completedAt: n.completedAt }
-      : {}),
-  }));
+  return nodes.map((n) => {
+    const done = Boolean(n.done) || (n.done === undefined && n.status === "done");
+    const status: TaskStatus = done ? "done" : n.status === "in_progress" ? "in_progress" : "todo";
+    return {
+      ...n,
+      done,
+      status,
+      startDate: typeof n.startDate === "string" ? n.startDate : "",
+      startTime: typeof n.startTime === "string" ? n.startTime : "",
+      dueDate: typeof n.dueDate === "string" ? n.dueDate : "",
+      dueTime: typeof n.dueTime === "string" ? n.dueTime : "",
+      repeat: n.repeat || "none",
+      tags: Array.isArray(n.tags) ? n.tags : [],
+      notes: typeof n.notes === "string" ? n.notes : "",
+      images: Array.isArray(n.images) ? n.images : [],
+      children: Array.isArray(n.children) ? normalizeTaskTree(n.children) : [],
+      ...(done && typeof n.completedAt === "number" && Number.isFinite(n.completedAt)
+        ? { completedAt: n.completedAt }
+        : {}),
+    };
+  });
 }
 
 export function computeNextRepeatDate(dateStr: string, repeat: RepeatRule): string {

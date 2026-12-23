@@ -9,7 +9,7 @@ Official & community Plugin Platform v2 extensions for Mcode (`https://github.co
 | Plugin | ID | Execution Tier | Description |
 | --- | --- | --- | --- |
 | 待办事项 / Todos | `todos` | `trusted-worker` | TickTick-inspired task workbench with nested subtasks, Markdown reader/editor, image lightbox, and scheduling. AI-integrated: `@todos` mention plus `task_*` chat tools (list / summary / create / update / delete) backed by a worker-side task store, so the main-chat AI can read and manage tasks even with the panel closed. |
-| 数据库工作台 / DB Console | `dbconsole` | `trusted-worker` | MySQL / PostgreSQL / SQLite workbench with autocomplete, snippet library, CRUD, dangerous-SQL confirmations, `@db` chat mentions, controlled AI tools, and one-click SQL fix (`pluginApi: 1.1`). |
+| 数据库工作台 / DB Console | `dbconsole` | `trusted-worker` | MySQL / PostgreSQL / SQLite workbench with autocomplete, snippet library, CRUD, dangerous-SQL confirmations, `@db` chat mentions, controlled AI tools (readonly query + object/row write tools for create/alter/drop and insert/update/delete, all gated by the confirmation modal), and one-click SQL fix (`pluginApi: 1.1`). |
 | 服务器工作台 / SSH Console | `sshconsole` | `trusted-worker` | Linux server workbench over SSH (pre-bundled ssh2): interactive multi-shell xterm terminal with dangerous-command confirmation, SFTP file browser with chunked drag-and-drop upload / download, encrypted credential storage with TOFU host-key verification, and `@ssh` chat mentions plus six controlled AI tools (allow-listed `exec_safe` runs approval-free; `exec` / `write_file` go through the host approval card, per-server policy defaults to readonly on prod). |
 
 ## Repository Layout

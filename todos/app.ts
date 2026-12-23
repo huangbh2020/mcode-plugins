@@ -17,16 +17,19 @@ import {
   getCachedImageUrl,
   getImageBlob,
   getReferencedImageIds,
+  getTaskStatus,
   hasAnySchedule,
   isActiveToday,
   isActiveWithin7Days,
   isDescendantTask,
+  isInProgress,
   isOverdue,
   LIST_COLOR_PALETTE,
   listStoredImageIds,
   loadSnapshot,
   mergeRemotePayloads,
   migrateLegacyV1Tasks,
+  nextTaskStatus,
   normalizeTaskTree,
   processAndStoreImage,
   putImageBlob,
@@ -41,6 +44,7 @@ import {
   type RemoteTodosPayload,
   type RepeatRule,
   type SortMode,
+  type TaskStatus,
   type TodoList,
   type TodoNode,
 } from "./db.ts";
@@ -73,6 +77,37 @@ function renderProgressRing(done: number, total: number): string {
   return `<svg class="ring-prog" viewBox="0 0 14 14"><circle class="ring-bg" cx="7" cy="7" r="${r}"/><circle class="ring-fg" cx="7" cy="7" r="${r}" stroke-dasharray="${dash} ${circ.toFixed(2)}"/></svg>`;
 }
 
+function renderStatusIcon(status: TaskStatus): string {
+  if (status === "done") {
+    return `<svg class="ic-check" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.3L5 8.8l4.5-5.3"/></svg>`;
+  }
+  return `<svg class="ic-progress" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1.8a4.2 4.2 0 0 1 0 8.4V1.8z" fill="currentColor"/></svg>`;
+}
+
+function statusTip(status: TaskStatus): string {
+  const c = L();
+  if (status === "in_progress") return c.checkTipInProgress;
+  if (status === "done") return c.checkTipDone;
+  return c.checkTipTodo;
+}
+
+function renderStatusCircle(task: Pick<TodoNode, "id" | "priority" | "done" | "status">): string {
+  const status = getTaskStatus(task);
+  const cls = status === "done" ? "checked" : status === "in_progress" ? "in-progress" : "";
+  const tip = statusTip(status);
+  return `<button class="check-circle ${cls}" type="button" data-p="${task.priority}" data-status="${status}" data-toggle-done="${escapeHtml(task.id)}" title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}">${renderStatusIcon(status)}</button>`;
+}
+
+function renderStatusGlyph(status: TaskStatus): string {
+  if (status === "done") {
+    return `<span class="status-glyph done"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.3L5 8.8l4.5-5.3"/></svg></span>`;
+  }
+  if (status === "in_progress") {
+    return `<span class="status-glyph in-progress"><svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M6 2.8a3.2 3.2 0 0 1 0 6.4V2.8z" fill="currentColor"/></svg></span>`;
+  }
+  return `<span class="status-glyph todo"><svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.5" fill="none" stroke="currentColor" stroke-width="1.3"/></svg></span>`;
+}
+
 /* ── Bilingual Copy (concise & scannable) ── */
 
 const COPY = {
@@ -89,7 +124,16 @@ const COPY = {
     inbox: "收集箱",
     scheduled: "已排期",
     all: "全部",
+    inProgress: "进行中",
     completed: "已完成",
+    statusLabels: {
+      todo: "待办",
+      in_progress: "进行中",
+      done: "已完成",
+    } as Record<TaskStatus, string>,
+    checkTipTodo: "点击进入进行中",
+    checkTipInProgress: "进行中 · 点击完成",
+    checkTipDone: "已完成 · 点击恢复待办",
     moreViews: "更多",
     listView: "列表",
     kanbanView: "看板",
@@ -114,6 +158,7 @@ const COPY = {
       weekly: "每周",
       monthly: "每月",
     } as Record<RepeatRule, string>,
+    groupInProgress: "进行中",
     groupOverdue: "已逾期",
     groupToday: "今天",
     groupUpcoming: "未来",
@@ -186,7 +231,9 @@ const COPY = {
     toastAiCreated: (title: string) => `AI 已创建任务「${title}」`,
     toastAiUpdated: (title: string) => `AI 已更新任务「${title}」`,
     toastAiDeleted: (n: number) => (n > 1 ? `AI 已删除 ${n} 个任务` : "AI 已删除 1 个任务"),
+    toastInProgress: "已进入进行中",
     toastDone: "已完成",
+    toastReopened: "已恢复为待办",
     toastRepeated: (nextDate: string) => `已顺延至 ${nextDate}`,
     toastDeleted: "已删除任务",
     toastRestored: "已恢复任务",
@@ -214,7 +261,16 @@ const COPY = {
     inbox: "Inbox",
     scheduled: "Scheduled",
     all: "All",
+    inProgress: "In Progress",
     completed: "Completed",
+    statusLabels: {
+      todo: "To Do",
+      in_progress: "In Progress",
+      done: "Completed",
+    } as Record<TaskStatus, string>,
+    checkTipTodo: "Click to mark In Progress",
+    checkTipInProgress: "In progress · Click to complete",
+    checkTipDone: "Completed · Click to reopen",
     moreViews: "More",
     listView: "List",
     kanbanView: "Board",
@@ -239,6 +295,7 @@ const COPY = {
       weekly: "Weekly",
       monthly: "Monthly",
     } as Record<RepeatRule, string>,
+    groupInProgress: "In Progress",
     groupOverdue: "Overdue",
     groupToday: "Today",
     groupUpcoming: "Upcoming",
@@ -311,7 +368,9 @@ const COPY = {
     toastAiCreated: (title: string) => `AI created "${title}"`,
     toastAiUpdated: (title: string) => `AI updated "${title}"`,
     toastAiDeleted: (n: number) => (n > 1 ? `AI deleted ${n} tasks` : "AI deleted 1 task"),
+    toastInProgress: "Moved to In Progress",
     toastDone: "Completed",
+    toastReopened: "Reopened",
     toastRepeated: (nextDate: string) => `Moved to ${nextDate}`,
     toastDeleted: "Task deleted",
     toastRestored: "Task restored",
@@ -884,6 +943,7 @@ function sameTaskTree(a: TodoNode[], b: TodoNode[]): boolean {
       x.projectId !== y.projectId ||
       x.priority !== y.priority ||
       x.done !== y.done ||
+      x.status !== y.status ||
       x.startDate !== y.startDate ||
       x.startTime !== y.startTime ||
       x.dueDate !== y.dueDate ||
@@ -1482,6 +1542,7 @@ function getFilteredTopTasks(): TodoNode[] {
     .filter((t) => {
       if (!matchesSearch(t, q)) return false;
       if (nav === "completed") return t.done;
+      if (nav === "in_progress") return isInProgress(t);
       if (!state.showCompleted && t.done && nav !== "all") return false;
       if (nav === "all") return state.showCompleted ? true : !t.done;
       if (nav === "inbox") return !t.done && t.listId === "inbox";
@@ -1495,6 +1556,9 @@ function getFilteredTopTasks(): TodoNode[] {
     .sort((a, b) => {
       if (a.done !== b.done) return a.done ? 1 : -1;
       if (state.sortBy === "manual") return 0; // preserve array order
+      const aProg = isInProgress(a);
+      const bProg = isInProgress(b);
+      if (aProg !== bProg) return aProg ? -1 : 1;
       if (state.sortBy === "priority") {
         if (a.priority !== b.priority) return a.priority - b.priority;
         return b.createdAt - a.createdAt;
@@ -1699,6 +1763,7 @@ function renderNav(): void {
 
   const counts = {
     today: openTasks.filter((t) => isActiveToday(t, today) || isOverdue(t, today)).length,
+    inProgress: openTasks.filter((t) => isInProgress(t)).length,
     next7: openTasks.filter((t) => isActiveWithin7Days(t, today) || isOverdue(t, today)).length,
     inbox: openTasks.filter((t) => t.listId === "inbox").length,
     scheduled: openTasks.filter((t) => hasAnySchedule(t)).length,
@@ -1708,6 +1773,7 @@ function renderNav(): void {
 
   const smartItems = [
     { id: "today", dot: "#38bdf8", label: c.today, count: counts.today },
+    { id: "in_progress", dot: "#0ea5e9", label: c.inProgress, count: counts.inProgress },
     { id: "next7", dot: "#a78bfa", label: c.next7, count: counts.next7 },
     { id: "inbox", dot: "#10b981", label: c.inbox, count: counts.inbox },
     { id: "scheduled", dot: "#fbbf24", label: c.scheduled, count: counts.scheduled },
@@ -1806,6 +1872,7 @@ function renderNav(): void {
   if (strip) {
     stripPrimaryItems = [
       { id: "today", label: c.today, count: counts.today },
+      { id: "in_progress", label: c.inProgress, count: counts.inProgress },
       { id: "all", label: c.all, count: counts.all },
       { id: "inbox", label: c.inbox, count: counts.inbox },
       { id: "next7", label: c.next7, count: counts.next7 },
@@ -1857,6 +1924,7 @@ function renderNav(): void {
   // Header Title & Count Pill
   const titleMap: Record<string, string> = {
     today: c.today,
+    in_progress: c.inProgress,
     next7: c.next7,
     inbox: c.inbox,
     scheduled: c.scheduled,
@@ -1925,6 +1993,7 @@ function renderTaskNode(task: TodoNode, depth: number, today: string): string {
       : "";
 
   const hasSecondLineMeta =
+    isInProgress(task) ||
     (Boolean(dateText) && isRangeDate) ||
     subStat.total > 0 ||
     hasNotes ||
@@ -1946,13 +2015,12 @@ function renderTaskNode(task: TodoNode, depth: number, today: string): string {
         </div>`
       : "";
 
+  const status = getTaskStatus(task);
   return `
     <div class="task-node" data-node="${escapeHtml(task.id)}">
-      <div class="task-row ${isSelected ? "selected" : ""} ${task.done ? "done" : ""}" draggable="true" data-drag-task="${escapeHtml(task.id)}" data-select="${escapeHtml(task.id)}">
+      <div class="task-row ${isSelected ? "selected" : ""} ${status === "done" ? "done" : ""} ${status === "in_progress" ? "in-progress" : ""}" draggable="true" data-drag-task="${escapeHtml(task.id)}" data-select="${escapeHtml(task.id)}">
         <div class="task-row-lead">
-          <button class="check-circle ${task.done ? "checked" : ""}" data-p="${task.priority}" data-toggle-done="${escapeHtml(task.id)}">
-            <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.3L5 8.8l4.5-5.3"/></svg>
-          </button>
+          ${renderStatusCircle(task)}
         </div>
 
         <div class="task-row-main">
@@ -1971,6 +2039,11 @@ function renderTaskNode(task: TodoNode, depth: number, today: string): string {
           ${
             hasSecondLineMeta
               ? `<div class="task-row-meta">
+                  ${
+                    status === "in_progress"
+                      ? `<span class="status-badge in-progress">${renderStatusGlyph("in_progress")}<span>${escapeHtml(c.inProgress)}</span></span>`
+                      : ""
+                  }
                   ${
                     dateText && isRangeDate
                       ? `<span class="meta-inline ${task.done ? "" : overdue ? "overdue" : isToday ? "today" : ""}">
@@ -2051,10 +2124,15 @@ function renderTaskList(): void {
                   .map((t) => {
                     const sub = countSubtasks(t);
                     const sched = formatScheduleLabel(t);
+                    const inProg = isInProgress(t);
                     return `
-                  <div class="kanban-card ${state.selectedId === t.id ? "selected" : ""}" draggable="true" data-drag-task="${escapeHtml(t.id)}" data-select="${escapeHtml(t.id)}">
-                    <div class="kanban-card-title">${escapeHtml(t.title)}</div>
+                  <div class="kanban-card ${state.selectedId === t.id ? "selected" : ""} ${inProg ? "in-progress" : ""}" draggable="true" data-drag-task="${escapeHtml(t.id)}" data-select="${escapeHtml(t.id)}">
+                    <div class="kanban-card-head">
+                      ${renderStatusCircle(t)}
+                      <div class="kanban-card-title">${escapeHtml(t.title)}</div>
+                    </div>
                     <div class="task-row-meta">
+                      ${inProg ? `<span class="status-badge in-progress">${renderStatusGlyph("in_progress")}<span>${escapeHtml(c.inProgress)}</span></span>` : ""}
                       ${sched ? `<span class="meta-inline ${isOverdue(t, today) ? "overdue" : isActiveToday(t, today) ? "today" : ""}">${IC.calendar}<span>${escapeHtml(sched)}</span></span>` : ""}
                       ${sub.total ? `<span class="meta-inline ${sub.done === sub.total ? "sub-done" : ""}">${renderProgressRing(sub.done, sub.total)}<span>${sub.done}/${sub.total}</span></span>` : ""}
                       ${t.images.length ? `<span class="meta-inline">${IC.image}<span>${t.images.length}</span></span>` : ""}
@@ -2102,6 +2180,7 @@ function renderTaskList(): void {
   }
 
   const openGroups: Array<{ label: string; cls: string; list: TodoNode[] }> = [
+    { label: c.groupInProgress, cls: "in-progress", list: [] },
     { label: c.groupOverdue, cls: "overdue", list: [] },
     { label: c.groupToday, cls: "", list: [] },
     { label: c.groupUpcoming, cls: "", list: [] },
@@ -2111,10 +2190,11 @@ function renderTaskList(): void {
 
   for (const t of items) {
     if (t.done) doneList.push(t);
-    else if (isOverdue(t, today)) openGroups[0].list.push(t);
-    else if (isActiveToday(t, today)) openGroups[1].list.push(t);
-    else if (hasAnySchedule(t)) openGroups[2].list.push(t);
-    else openGroups[3].list.push(t);
+    else if (isInProgress(t)) openGroups[0].list.push(t);
+    else if (isOverdue(t, today)) openGroups[1].list.push(t);
+    else if (isActiveToday(t, today)) openGroups[2].list.push(t);
+    else if (hasAnySchedule(t)) openGroups[3].list.push(t);
+    else openGroups[4].list.push(t);
   }
 
   container.innerHTML =
@@ -2143,13 +2223,13 @@ function renderDetailSubTree(children: TodoNode[]): string {
     .map((kid) => {
       const subStat = countSubtasks(kid);
       const sched = formatScheduleLabel(kid);
+      const kidStatus = getTaskStatus(kid);
       return `
         <div>
-          <div class="detail-sub-row ${kid.done ? "done" : ""}">
-            <button class="check-circle ${kid.done ? "checked" : ""}" data-p="${kid.priority}" data-toggle-done="${escapeHtml(kid.id)}">
-              <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.3L5 8.8l4.5-5.3"/></svg>
-            </button>
+          <div class="detail-sub-row ${kidStatus === "done" ? "done" : ""} ${kidStatus === "in_progress" ? "in-progress" : ""}">
+            ${renderStatusCircle(kid)}
             <span class="detail-sub-title" data-select="${escapeHtml(kid.id)}">${escapeHtml(kid.title)}</span>
+            ${kidStatus === "in_progress" ? `<span class="status-badge in-progress">${renderStatusGlyph("in_progress")}<span>${escapeHtml(c.inProgress)}</span></span>` : ""}
             ${sched ? `<span style="font-size:11.5px;color:var(--content-subtle)">${escapeHtml(sched)}</span>` : ""}
             ${subStat.total ? `<span style="font-size:11.5px;color:var(--content-subtle)">${subStat.done}/${subStat.total}</span>` : ""}
             ${kid.images.length ? `<span style="font-size:11.5px;color:var(--content-subtle)">${IC.image} ${kid.images.length}</span>` : ""}
@@ -2244,13 +2324,14 @@ function renderDetail(opts?: { preserveFocus?: boolean }): void {
     ? (state.projects.find((p) => p.id === task.projectId)?.name ?? c.unassignedProject)
     : c.unassignedProject;
 
+  const taskStatus = getTaskStatus(task);
+  const statusBtnCls = taskStatus === "in_progress" ? "status-in-progress" : taskStatus === "done" ? "status-done" : "";
+
   col.innerHTML = `
     <div class="detail-topbar">
       <div class="detail-topbar-left">
         <button class="ghost-btn back-btn" id="detailBackBtn">${IC.back}<span>${escapeHtml(c.backBtn)}</span></button>
-        <button class="check-circle ${task.done ? "checked" : ""}" data-p="${task.priority}" data-toggle-done="${escapeHtml(task.id)}">
-          <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.3L5 8.8l4.5-5.3"/></svg>
-        </button>
+        ${renderStatusCircle(task)}
         <button class="date-trigger-btn ${hasAnySchedule(task) ? (overdue ? "overdue" : "has-date") : ""}" id="detailDateBtn" title="${escapeHtml(dateLabel)}">
           ${IC.calendar}
           <span>${escapeHtml(dateLabel)}</span>
@@ -2269,6 +2350,11 @@ function renderDetail(opts?: { preserveFocus?: boolean }): void {
       <div>
         <textarea class="detail-title-input" id="detailTitleInput" rows="1">${escapeHtml(task.title)}</textarea>
         <div class="detail-meta-strip">
+          <button class="prop-select-btn ${statusBtnCls}" id="detailStatusBtn">
+            ${renderStatusGlyph(taskStatus)}
+            <span class="sel-text">${escapeHtml(c.statusLabels[taskStatus])}</span>
+            ${IC.chevron}
+          </button>
           <button class="prop-select-btn" id="detailPriorityBtn">
             <span class="list-dot" style="background:${PRIORITY_DOTS[task.priority]}"></span>
             <span class="sel-text">${escapeHtml(c.priorityDetail[task.priority])}</span>
@@ -2787,7 +2873,8 @@ function createTaskNode(title: string, opts?: Partial<TodoNode>): TodoNode {
           ? null
           : state.filterProjectId,
     priority: opts?.priority ?? state.qa.priority,
-    done: false,
+    done: Boolean(opts?.done) || opts?.status === "done",
+    status: opts?.done || opts?.status === "done" ? "done" : opts?.status === "in_progress" ? "in_progress" : "todo",
     startDate: opts?.startDate ?? "",
     startTime: opts?.startTime ?? "",
     dueDate: opts?.dueDate ?? "",
@@ -2817,6 +2904,7 @@ function submitQuickAdd(): void {
 
   const node = createTaskNode(title, {
     listId,
+    status: state.activeNav === "in_progress" ? "in_progress" : "todo",
     startDate: state.qa.startDate,
     startTime: state.qa.startDate ? state.qa.startTime : "",
     dueDate,
@@ -2856,27 +2944,44 @@ function addSubtaskTo(parentId: string, title: string): void {
   showToast(L().toastSubCreated);
 }
 
-function toggleTaskDone(id: string): void {
+function setTaskStatus(id: string, targetStatus: TaskStatus): void {
   const found = findTaskWithPath(id, state.tasks);
   if (!found) return;
   const t = found.task;
-  if (!t.done && t.repeat !== "none") {
+  const current = getTaskStatus(t);
+  if (targetStatus === current) return;
+
+  if (targetStatus === "done" && !t.done && t.repeat !== "none") {
     const next = advanceScheduleForRepeat(t.startDate, t.dueDate, t.repeat);
     t.startDate = next.startDate;
     t.dueDate = next.dueDate;
+    t.status = "todo";
+    t.done = false;
+    delete t.completedAt;
     t.updatedAt = Date.now();
     schedulePersist();
     renderAll();
     showToast(L().toastRepeated(formatScheduleLabel(t)));
     return;
   }
-  t.done = !t.done;
+
+  t.status = targetStatus;
+  t.done = targetStatus === "done";
   if (t.done) t.completedAt = Date.now();
   else delete t.completedAt;
   t.updatedAt = Date.now();
   schedulePersist();
   renderAll();
-  if (t.done) showToast(L().toastDone);
+  if (targetStatus === "in_progress") showToast(L().toastInProgress);
+  else if (targetStatus === "done") showToast(L().toastDone);
+  else if (current === "done") showToast(L().toastReopened);
+}
+
+function toggleTaskDone(id: string): void {
+  const found = findTaskWithPath(id, state.tasks);
+  if (!found) return;
+  const next = nextTaskStatus(getTaskStatus(found.task));
+  setTaskStatus(id, next);
 }
 
 function markTaskTombstones(node: TodoNode, ts = Date.now()): void {
@@ -3459,6 +3564,32 @@ function bindEvents(): void {
           renderAll();
         },
       );
+      return;
+    }
+
+    const detailStatusTrigger = target.closest<HTMLElement>("#detailStatusBtn");
+    if (detailStatusTrigger && state.selectedId) {
+      const found = findTaskWithPath(state.selectedId, state.tasks);
+      if (found) {
+        const curStatus = getTaskStatus(found.task);
+        const statuses: Array<{ value: TaskStatus; dotColor: string }> = [
+          { value: "todo", dotColor: "var(--p3)" },
+          { value: "in_progress", dotColor: "var(--in-progress)" },
+          { value: "done", dotColor: "var(--success)" },
+        ];
+        openSelectMenu(
+          detailStatusTrigger,
+          statuses.map((s) => ({
+            value: s.value,
+            label: L().statusLabels[s.value],
+            dotColor: s.dotColor,
+          })),
+          curStatus,
+          (val) => {
+            setTaskStatus(found.task.id, val as TaskStatus);
+          },
+        );
+      }
       return;
     }
 

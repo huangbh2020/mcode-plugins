@@ -34,6 +34,12 @@ const CHUNK_LIMIT_BYTES = 56 * 1024;
 const TOMBSTONE_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 const REPEAT_RULES = new Set(["none", "daily", "weekdays", "weekly", "monthly"]);
 
+export function getTaskStatus(node) {
+  if (node?.done) return "done";
+  if (node?.status === "in_progress") return "in_progress";
+  return "todo";
+}
+
 /* ── Date utilities (local time; YYYY-MM-DD strings like the panel) ── */
 
 export function fmtYMD(d) {
@@ -164,7 +170,14 @@ export function normalizeNode(raw) {
   const id = str(raw.id);
   if (!id) return null;
   const priority = Number.isInteger(raw.priority) && raw.priority >= 0 && raw.priority <= 3 ? raw.priority : 1;
-  const done = Boolean(raw.done);
+  const status = raw.done === true
+    ? "done"
+    : raw.status === "in_progress"
+      ? "in_progress"
+      : raw.status === "done" && raw.done === undefined
+        ? "done"
+        : "todo";
+  const done = status === "done";
   const images = Array.isArray(raw.images)
     ? raw.images
         .filter((im) => im && typeof im === "object" && typeof im.id === "string")
@@ -188,6 +201,7 @@ export function normalizeNode(raw) {
     projectId: typeof raw.projectId === "string" ? raw.projectId : null,
     priority,
     done,
+    status,
     startDate: str(raw.startDate),
     startTime: str(raw.startTime),
     dueDate: str(raw.dueDate),
@@ -739,7 +753,10 @@ function excerpt(text, maxChars) {
 }
 
 function checkbox(node) {
-  return node.done ? "[x]" : "[ ]";
+  const st = getTaskStatus(node);
+  if (st === "done") return "[x]";
+  if (st === "in_progress") return "[-]";
+  return "[ ]";
 }
 
 function scheduleLabel(node) {
@@ -763,11 +780,13 @@ const SUMMARY_TEXT = {
     count: "数量",
     completed: "本期完成",
     created: "本期新建",
-    scheduled: "进行中(排期在本期)",
+    inProgress: "进行中(状态)",
+    scheduled: "排期在本期(未完成)",
     overdue: "逾期未完成",
     openTotal: "未完成总数",
     completedHeading: "本期完成",
-    scheduledHeading: "进行中 / 本期排期",
+    inProgressHeading: "进行中",
+    scheduledHeading: "本期排期",
     overdueHeading: "逾期未完成",
     createdHeading: "本期新建",
     tagsHeading: "标签分布",
@@ -775,6 +794,7 @@ const SUMMARY_TEXT = {
     notes: "备注",
     high: "高优先级",
     doneMark: "已完成",
+    inProgressMark: "进行中",
   },
   en: {
     allTitle: "Todos summary · All",
@@ -783,11 +803,13 @@ const SUMMARY_TEXT = {
     count: "Count",
     completed: "Completed",
     created: "Created",
-    scheduled: "In progress (scheduled in period)",
+    inProgress: "In progress (status)",
+    scheduled: "Scheduled in period (open)",
     overdue: "Overdue & open",
     openTotal: "Total open",
     completedHeading: "Completed",
-    scheduledHeading: "In progress / scheduled",
+    inProgressHeading: "In progress",
+    scheduledHeading: "Scheduled",
     overdueHeading: "Overdue & open",
     createdHeading: "Created",
     tagsHeading: "Tags",
@@ -795,6 +817,7 @@ const SUMMARY_TEXT = {
     notes: "Notes",
     high: "High priority",
     doneMark: "done",
+    inProgressMark: "in progress",
   },
 };
 
@@ -810,6 +833,7 @@ export function buildSummary({ tasks, lists, range, today, noteExcerptChars = 24
 
   const completed = all.filter((t) => msInRange(completedMs(t)));
   const created = all.filter((t) => inRange(msToYMD(t.createdAt)));
+  const inProgress = all.filter((t) => getTaskStatus(t) === "in_progress");
   const scheduled = all.filter((t) => !t.done && (periodAll ? Boolean(taskEnd(t)) : scheduleInRange(t, from, to)));
   const overdue = all.filter((t) => isOverdue(t, today));
   const open = all.filter((t) => !t.done);
@@ -853,6 +877,7 @@ export function buildSummary({ tasks, lists, range, today, noteExcerptChars = 24
   md.push("| --- | --- |");
   md.push(`| ${T.completed} | ${completed.length} |`);
   md.push(`| ${T.created} | ${created.length} |`);
+  md.push(`| ${T.inProgress} | ${inProgress.length} |`);
   md.push(`| ${T.scheduled} | ${scheduled.length} |`);
   md.push(`| ${T.overdue} | ${overdue.length} |`);
   if (periodAll) md.push(`| ${T.openTotal} | ${open.length} |`);
@@ -873,6 +898,12 @@ export function buildSummary({ tasks, lists, range, today, noteExcerptChars = 24
   }
   if (completed.length > 0) md.push("");
 
+  if (inProgress.length > 0) {
+    md.push(`## ${T.inProgressHeading}(${inProgress.length})`);
+    for (const t of inProgress) md.push(line(t, false));
+    md.push("");
+  }
+
   md.push(`## ${T.scheduledHeading}(${scheduled.length})`);
   if (scheduled.length === 0) md.push(`- ${T.none}`);
   for (const t of scheduled) md.push(line(t, false));
@@ -886,7 +917,9 @@ export function buildSummary({ tasks, lists, range, today, noteExcerptChars = 24
   md.push(`## ${T.createdHeading}(${created.length})`);
   if (created.length === 0) md.push(`- ${T.none}`);
   for (const t of created) {
-    md.push(`- ${t.title} — ${listName(t.listId)}${t.done ? ` · ${T.doneMark}` : ""}`);
+    const st = getTaskStatus(t);
+    const mark = st === "done" ? ` · ${T.doneMark}` : st === "in_progress" ? ` · ${T.inProgressMark}` : "";
+    md.push(`- ${t.title} — ${listName(t.listId)}${mark}`);
   }
   md.push("");
 
@@ -903,6 +936,7 @@ export function buildSummary({ tasks, lists, range, today, noteExcerptChars = 24
     totals: {
       completed: completed.length,
       created: created.length,
+      inProgress: inProgress.length,
       scheduled: scheduled.length,
       overdue: overdue.length,
       open: open.length,
@@ -912,6 +946,7 @@ export function buildSummary({ tasks, lists, range, today, noteExcerptChars = 24
     byPriority: { completed: byPriority(completed) },
     completed,
     created,
+    inProgress,
     scheduled,
     overdue,
     markdown: md.join("\n").trimEnd(),

@@ -27,6 +27,7 @@ import {
   countSubtasks,
   findById,
   flattenTasks,
+  getTaskStatus,
   isOverdue,
   normalizeNode,
   priorityToName,
@@ -52,6 +53,7 @@ const TEXT = {
       heading: "待办速览",
       guide: "用户会用自然语言说明要做什么，请按需调用 task_* 工具查询或修改后再回答，不要凭空编造任务内容。",
       open: "未完成",
+      inProgress: "进行中",
       done: "已完成",
       today: "今天",
       overdue: "逾期",
@@ -67,9 +69,9 @@ const TEXT = {
       task_summary:
         "生成一段时间内的待办总结(统计表 + Markdown 摘要):本期完成的任务(附备注摘录)、进行中/排期、逾期、新建与标签分布。用户说「总结一下这一周做了什么」「上周完成了哪些任务」「本周功能总结」时用这个工具。默认统计本周(周一起算)。",
       task_create:
-        "创建一个待办任务。可指定清单(id 或名称,默认收集箱)、优先级、标签、开始/截止日期时间、重复规则、Markdown 备注;也可作为某个任务的子任务创建,或关联到某个 Mcode 项目。",
+        "创建一个待办任务。可指定清单(id 或名称,默认收集箱)、优先级、状态(todo/in_progress)、标签、开始/截止日期时间、重复规则、Markdown 备注;也可作为某个任务的子任务创建,或关联到某个 Mcode 项目。",
       task_update:
-        "更新任务:修改标题、备注、清单、优先级、标签、日期时间、重复规则、完成状态(done),或移动为某任务的子任务(parentId)/提升为顶层任务(parentId 设为 null)。重复任务标记完成时会自动顺延到下一次。",
+        "更新任务:修改标题、备注、清单、优先级、状态(status: todo/in_progress/done)、标签、日期时间、重复规则、完成状态(done),或移动为某任务的子任务(parentId)/提升为顶层任务(parentId 设为 null)。重复任务标记完成时会自动顺延到下一次。",
       task_delete: "删除任务(连同其全部子任务)。删除后不可恢复,请确认用户意图后再调用。",
     },
   },
@@ -81,6 +83,7 @@ const TEXT = {
       heading: "Todo overview",
       guide: "The user will describe what they want in plain language. Call the appropriate task_* tools to read or modify tasks before answering; never invent task content.",
       open: "Open",
+      inProgress: "In progress",
       done: "Done",
       today: "Today",
       overdue: "Overdue",
@@ -96,9 +99,9 @@ const TEXT = {
       task_summary:
         "Build a todo summary for a period (stats table + Markdown digest): tasks completed in the period (with note excerpts), in progress / scheduled, overdue, newly created, and tag distribution. Use it when the user asks to summarize this week's work, what got done last week, etc. Defaults to the current week (Monday-based).",
       task_create:
-        "Create a todo task. Optionally set list (id or name, default Inbox), priority, tags, start/due date-time, repeat rule, Markdown notes; create it as a subtask of another task, or link it to an Mcode project.",
+        "Create a todo task. Optionally set list (id or name, default Inbox), priority, status (todo/in_progress), tags, start/due date-time, repeat rule, Markdown notes; create it as a subtask of another task, or link it to an Mcode project.",
       task_update:
-        "Update a task: title, notes, list, priority, tags, date-time, repeat rule, done state, or move it under another task (parentId) / promote it to top level (parentId = null). Completing a repeating task advances its schedule.",
+        "Update a task: title, notes, list, priority, status (todo/in_progress/done), tags, date-time, repeat rule, done state, or move it under another task (parentId) / promote it to top level (parentId = null). Completing a repeating task advances its schedule.",
       task_delete: "Delete a task together with all of its subtasks. This cannot be undone — confirm the user's intent first.",
     },
   },
@@ -136,6 +139,7 @@ function compactTask(node, lists, parent) {
     priority: priorityToName(node.priority),
     tags: node.tags,
     done: node.done,
+    status: getTaskStatus(node),
     startDate: node.startDate || undefined,
     startTime: node.startTime || undefined,
     dueDate: node.dueDate || undefined,
@@ -181,7 +185,10 @@ function filterNodes(nodes, args, lists, today) {
   const list = args.list ? resolveList(lists, args.list) : null;
   if (args.list && !list) return { error: `Unknown list "${args.list}". Available: ${listNames(lists)}` };
   const tag = typeof args.tag === "string" && args.tag.trim() ? args.tag.trim().replace(/^#/, "") : "";
-  const status = args.status === "done" || args.status === "all" ? args.status : "open";
+  const status =
+    args.status === "todo" || args.status === "in_progress" || args.status === "done" || args.status === "all"
+      ? args.status
+      : "open";
   const from = coerceDate(args.from);
   const to = coerceDate(args.to);
   const q = typeof args.search === "string" ? args.search.trim().toLowerCase() : "";
@@ -189,7 +196,10 @@ function filterNodes(nodes, args, lists, today) {
   const out = nodes.filter((n) => {
     if (list && n.listId !== list.id) return false;
     if (tag && !n.tags.some((t) => t.toLowerCase() === tag.toLowerCase())) return false;
+    const st = getTaskStatus(n);
     if (status === "open" && n.done) return false;
+    if (status === "todo" && st !== "todo") return false;
+    if (status === "in_progress" && st !== "in_progress") return false;
     if (status === "done" && !n.done) return false;
     if (from || to) {
       const f = from || to || today;
@@ -280,6 +290,7 @@ export function registerTasksAi(bridge, deps) {
     const M = T.mention;
     const all = flattenTasks(snap.tasks);
     const open = all.filter((n) => !n.done);
+    const inProgressCount = open.filter((n) => getTaskStatus(n) === "in_progress").length;
     const todayCount = open.filter(
       (n) =>
         (n.dueDate || n.startDate) === today ||
@@ -293,7 +304,7 @@ export function registerTasksAi(bridge, deps) {
       "",
       M.guide,
       "",
-      `- ${[`${M.open} ${open.length}`, `${M.done} ${all.length - open.length}`, `${M.today} ${todayCount}`, `${M.overdue} ${overdueCount}`].join(dot)}`,
+      `- ${[`${M.open} ${open.length}`, `${M.inProgress} ${inProgressCount}`, `${M.done} ${all.length - open.length}`, `${M.today} ${todayCount}`, `${M.overdue} ${overdueCount}`].join(dot)}`,
       `- ${M.lists}: ${listCounts.length ? listCounts.join(dot) : "-"}`,
     ];
     return { contextText: lines.join("\n"), openCount: open.length };
@@ -346,9 +357,17 @@ export function registerTasksAi(bridge, deps) {
         id: l.id,
         name: l.id === "inbox" ? (locale === "en" ? "Inbox" : "收集箱") : l.name,
         open: all.filter((n) => n.listId === l.id && !n.done).length,
+        inProgress: all.filter((n) => n.listId === l.id && getTaskStatus(n) === "in_progress").length,
         done: all.filter((n) => n.listId === l.id && n.done).length,
       }));
-      return jsonResult({ lists, total: { open: all.filter((n) => !n.done).length, done: all.filter((n) => n.done).length } });
+      return jsonResult({
+        lists,
+        total: {
+          open: all.filter((n) => !n.done).length,
+          inProgress: all.filter((n) => getTaskStatus(n) === "in_progress").length,
+          done: all.filter((n) => n.done).length,
+        },
+      });
     },
   );
 
@@ -361,7 +380,11 @@ export function registerTasksAi(bridge, deps) {
         properties: {
           list: { type: "string", description: locale === "en" ? "List id or name (omit = all lists)" : "清单 id 或名称(不传 = 全部清单)" },
           tag: { type: "string", description: locale === "en" ? "Tag (without #)" : "标签(不带 #)" },
-          status: { type: "string", enum: ["open", "done", "all"], description: locale === "en" ? "Default open" : "默认 open(未完成)" },
+          status: {
+            type: "string",
+            enum: ["open", "todo", "in_progress", "done", "all"],
+            description: locale === "en" ? "Default open (todo + in_progress)" : "默认 open(未完成，含待办和进行中)",
+          },
           due: {
             type: "string",
             enum: ["today", "week", "overdue", "unscheduled", "any"],
@@ -503,6 +526,7 @@ export function registerTasksAi(bridge, deps) {
           notes: { type: "string", description: locale === "en" ? "Markdown notes: requirements, acceptance criteria, links…" : "Markdown 备注:需求、验收标准、链接等" },
           list: { type: "string", description: locale === "en" ? "List id or name (default Inbox)" : "清单 id 或名称(默认收集箱)" },
           priority: { type: "string", enum: ["high", "medium", "low", "none"], description: locale === "en" ? "Default: the plugin's default priority" : "默认取插件设置的默认优先级" },
+          status: { type: "string", enum: ["todo", "in_progress"], description: locale === "en" ? "Initial status (default todo)" : "初始状态(默认 todo)" },
           tags: { type: "array", items: { type: "string" }, description: locale === "en" ? "Tags (without #)" : "标签(不带 #)" },
           startDate: { type: "string", description: "YYYY-MM-DD" },
           startTime: { type: "string", description: "HH:mm" },
@@ -566,6 +590,7 @@ export function registerTasksAi(bridge, deps) {
           projectId,
           priority,
           done: false,
+          status: args?.status === "in_progress" ? "in_progress" : "todo",
           startDate: coerceDate(args?.startDate),
           startTime: coerceTime(args?.startTime),
           dueDate: coerceDate(args?.dueDate),
@@ -615,6 +640,7 @@ export function registerTasksAi(bridge, deps) {
           dueDate: { type: "string", description: "YYYY-MM-DD (\"\" clears)" },
           dueTime: { type: "string", description: "HH:mm (\"\" clears)" },
           repeat: { type: "string", enum: REPEAT_RULES },
+          status: { type: "string", enum: ["todo", "in_progress", "done"], description: locale === "en" ? "Set task status directly. Repeating tasks advance to the next occurrence when set to done." : "直接设置任务状态(todo/in_progress/done)。重复任务设为 done 会顺延到下一次。" },
           done: { type: "boolean", description: locale === "en" ? "Mark complete / reopen. Repeating tasks advance to the next occurrence instead of closing." : "标记完成 / 重新打开。重复任务标记完成会顺延到下一次而不是关闭。" },
           parentId: { type: ["string", "null"], description: locale === "en" ? "Move under this task; null promotes to top level" : "移动为该任务的子任务;null 提升为顶层任务" },
         },
@@ -632,6 +658,9 @@ export function registerTasksAi(bridge, deps) {
       }
       if (args?.repeat !== undefined && !REPEAT_RULES.includes(args.repeat)) {
         return errorResult(`Invalid repeat "${args.repeat}" (${REPEAT_RULES.join(" | ")})`);
+      }
+      if (args?.status !== undefined && args.status !== "todo" && args.status !== "in_progress" && args.status !== "done") {
+        return errorResult(`Invalid status "${args.status}" (todo | in_progress | done)`);
       }
 
       const res = await store.mutate(async (mem) => {
@@ -678,16 +707,42 @@ export function registerTasksAi(bridge, deps) {
         }
 
         let repeated = null;
-        if (args.done !== undefined) {
+        if (args.status !== undefined) {
+          const wantStatus = args.status;
+          const curStatus = getTaskStatus(t);
+          if (wantStatus === "done" && t.repeat !== "none" && !t.done) {
+            const next = advanceScheduleForRepeat(t.startDate, t.dueDate, t.repeat);
+            t.startDate = next.startDate;
+            t.dueDate = next.dueDate;
+            if (curStatus !== "todo") {
+              t.status = "todo";
+              changed.push("status");
+            }
+            repeated = next;
+            changed.push("schedule");
+          } else if (wantStatus !== curStatus) {
+            t.status = wantStatus;
+            t.done = wantStatus === "done";
+            if (t.done) t.completedAt = now;
+            else delete t.completedAt;
+            changed.push("status");
+            if (curStatus === "done" || wantStatus === "done") changed.push("done");
+          }
+        } else if (args.done !== undefined) {
           const want = Boolean(args.done);
           if (want && t.repeat !== "none" && !t.done) {
             const next = advanceScheduleForRepeat(t.startDate, t.dueDate, t.repeat);
             t.startDate = next.startDate;
             t.dueDate = next.dueDate;
+            if (getTaskStatus(t) !== "todo") {
+              t.status = "todo";
+              changed.push("status");
+            }
             repeated = next;
             changed.push("schedule");
-          } else if (want !== t.done) {
+          } else if (want !== t.done || (!want && getTaskStatus(t) !== "todo")) {
             t.done = want;
+            t.status = want ? "done" : "todo";
             if (want) t.completedAt = now;
             else delete t.completedAt;
             changed.push("done");
