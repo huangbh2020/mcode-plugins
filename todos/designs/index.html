@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Todos 布局与元素重构 · 三套设计稿总览</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+      background: #1e2128;
+      color: #f0f3f8;
+      padding: 40px 28px 60px;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap { max-width: 1180px; margin: 0 auto; }
+    .hero { margin-bottom: 34px; }
+    .kicker {
+      display: inline-block; padding: 4px 12px; border-radius: 999px;
+      background: rgba(120, 185, 240, 0.14); color: #78b9f0;
+      font-size: 12px; font-weight: 500; margin-bottom: 12px;
+    }
+    h1 { font-size: 27px; font-weight: 600; letter-spacing: -0.02em; margin-bottom: 10px; }
+    .lead { font-size: 14px; color: #9ea7ba; max-width: 820px; line-height: 1.75; }
+    .lead strong { color: #e5eaf3; }
+
+    .grid {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px;
+    }
+    @media (max-width: 960px) { .grid { grid-template-columns: 1fr; } }
+
+    .card {
+      background: #252932;
+      border-radius: 20px;
+      border: 1px solid rgba(255, 255, 255, 0.07);
+      overflow: hidden;
+      display: flex; flex-direction: column;
+      transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .card:hover {
+      transform: translateY(-4px);
+      border-color: rgba(120, 185, 240, 0.3);
+      box-shadow: 0 20px 44px rgba(0, 0, 0, 0.34);
+    }
+
+    /* Wireframe Architecture Preview */
+    .wire {
+      height: 196px; padding: 16px;
+      background: #1e2128;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+      display: flex; align-items: stretch;
+    }
+    .w-frame {
+      flex: 1; border-radius: 13px; background: #252932;
+      border: 1px solid rgba(255, 255, 255, 0.07);
+      padding: 8px; display: flex; gap: 7px; overflow: hidden;
+    }
+    .w-box { background: #2c313d; border-radius: 7px; }
+    .w-acc { background: rgba(120, 185, 240, 0.24); border: 1px solid rgba(120, 185, 240, 0.38); border-radius: 7px; }
+    .w-mint { background: rgba(110, 202, 160, 0.2); border-radius: 7px; }
+    .w-violet { background: rgba(176, 162, 242, 0.2); border-radius: 7px; }
+
+    .body { padding: 22px; flex: 1; display: flex; flex-direction: column; gap: 11px; }
+    .num { font-size: 11.5px; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; }
+    .title { font-size: 18px; font-weight: 600; }
+    .inspo { font-size: 12px; color: #8c95a8; }
+    .desc { font-size: 13px; color: #bcc4d4; line-height: 1.65; }
+
+    .bullets {
+      list-style: none; display: flex; flex-direction: column; gap: 5px;
+      margin-top: 2px; font-size: 12px; color: #9ea7ba;
+    }
+    .bullets li::before { content: "· "; color: #78b9f0; font-weight: 700; }
+
+    .cta { margin-top: auto; padding-top: 10px; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      width: 100%; padding: 11px 16px; border-radius: 12px;
+      text-decoration: none; font-size: 13.5px; font-weight: 500;
+      transition: all 0.16s;
+    }
+    .b1 { background: rgba(120, 185, 240, 0.16); color: #99ccf7; }
+    .b1:hover { background: rgba(120, 185, 240, 0.25); }
+    .b2 { background: rgba(176, 162, 242, 0.16); color: #c9bff7; }
+    .b2:hover { background: rgba(176, 162, 242, 0.25); }
+    .b3 { background: rgba(110, 202, 160, 0.16); color: #92dbb9; }
+    .b3:hover { background: rgba(110, 202, 160, 0.25); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="hero">
+      <span class="kicker">保留 Mcode 宿主原底色 (#1e2128 / #252932) · 彻底重构布局与组件质感</span>
+      <h1>三套全新布局架构与微交互设计稿</h1>
+      <p class="lead">
+        完全沿用当前与宿主完美融合的深石板灰底色，<strong>重点重构空间结构、视觉层级与每一个微组件</strong>——告别平铺直叙的普通表单感。三套方案代表三种截然不同的信息组织方式，均支持完整点击交互体验。
+      </p>
+    </header>
+
+    <section class="grid">
+      <!-- Card 1 -->
+      <article class="card">
+        <div class="wire">
+          <div class="w-frame">
+            <div style="width:62px;display:flex;flex-direction:column;gap:5px">
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;height:52px">
+                <div class="w-acc"></div><div class="w-box"></div><div class="w-box"></div><div class="w-mint"></div>
+              </div>
+              <div class="w-box" style="flex:1;opacity:0.6"></div>
+            </div>
+            <div style="flex:1;display:flex;flex-direction:column;gap:5px">
+              <div style="display:grid;grid-template-columns:1.4fr 1fr;gap:5px;height:54px">
+                <div class="w-acc"></div><div class="w-box"></div>
+              </div>
+              <div class="w-box" style="flex:1"></div>
+            </div>
+            <div style="width:74px;display:flex;flex-direction:column;gap:5px">
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;height:38px">
+                <div class="w-box"></div><div class="w-box"></div>
+              </div>
+              <div class="w-box" style="flex:1;opacity:0.8"></div>
+            </div>
+          </div>
+        </div>
+        <div class="body">
+          <div class="num" style="color:#78b9f0">Design 01 · Focus Bento</div>
+          <div class="title">焦点 Bento 工作台</div>
+          <div class="inspo">结构突破：2×2 磁贴侧栏 + 焦点 Bento 双卡</div>
+          <p class="desc">将单调的左栏改为 Apple 提醒事项风格的 2×2 磁贴卡，主区顶部引入「主线环形进度聚焦卡 + 今日节奏条」，一眼掌握进度与当下重点。</p>
+          <ul class="bullets">
+            <li>2×2 柔和数字磁贴取代单调竖排文字</li>
+            <li>顶部双联 Bento 卡呈现环形完成率与节奏条</li>
+            <li>右侧 2×2 键值属性网格，清爽直观</li>
+          </ul>
+          <div class="cta"><a class="btn b1" href="./design-1-bento-focus.html">体验「焦点 Bento 工作台」→</a></div>
+        </div>
+      </article>
+
+      <!-- Card 2 -->
+      <article class="card">
+        <div class="wire">
+          <div class="w-frame" style="flex-direction:column">
+            <div style="height:24px;display:flex;gap:5px">
+              <div class="w-violet" style="width:55%"></div>
+              <div class="w-box" style="flex:1"></div>
+            </div>
+            <div style="flex:1;display:grid;grid-template-columns:1.08fr 0.92fr;gap:7px">
+              <div style="display:flex;flex-direction:column;gap:5px">
+                <div class="w-box" style="height:22px;opacity:0.6"></div>
+                <div class="w-acc" style="flex:1"></div>
+              </div>
+              <div class="w-box" style="border-top:2px solid #82b4f5;padding:7px;display:flex;flex-direction:column;gap:5px">
+                <div style="height:10px;width:65%;background:rgba(255,255,255,0.16);border-radius:4px"></div>
+                <div style="height:28px;background:#20242d;border-radius:6px"></div>
+                <div style="flex:1;background:#20242d;border-radius:6px;opacity:0.7"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="body">
+          <div class="num" style="color:#b0a2f2">Design 02 · Editorial Dock</div>
+          <div class="title">静谧文档流</div>
+          <div class="inspo">结构突破：去左侧栏 · 顶部悬浮坞 + 50/50 宽幅双栏</div>
+          <p class="desc">大胆取消左侧栏，改用顶部悬浮胶囊导航坞，让任务流与右侧独立悬浮「Craft 质感文档纸片」获得极大呼吸空间，特别适合重度写笔记与大段描述。</p>
+          <ul class="bullets">
+            <li>顶部胶囊坞整合视图、清单、标签与搜索</li>
+            <li>主任务以带纤细进度条的「项目卡」呈现</li>
+            <li>右侧独立悬浮文档纸片，默认舒适阅读态</li>
+          </ul>
+          <div class="cta"><a class="btn b2" href="./design-2-editorial-dock.html">体验「静谧文档流」→</a></div>
+        </div>
+      </article>
+
+      <!-- Card 3 -->
+      <article class="card">
+        <div class="wire">
+          <div class="w-frame">
+            <div class="w-box" style="width:20px;display:flex;flex-direction:column;gap:5px;padding:4px 3px">
+              <div style="height:12px;background:rgba(124,182,242,0.4);border-radius:4px"></div>
+              <div style="height:12px;background:rgba(255,255,255,0.08);border-radius:4px"></div>
+              <div style="height:12px;background:rgba(255,255,255,0.08);border-radius:4px"></div>
+            </div>
+            <div style="flex:1;display:flex;flex-direction:column;gap:5px">
+              <div style="display:grid;grid-template-columns:repeat(7,1fr);gap:3px;height:24px">
+                <div class="w-box"></div><div class="w-box"></div><div class="w-acc"></div><div class="w-box"></div><div class="w-box"></div><div class="w-box"></div><div class="w-box"></div>
+              </div>
+              <div style="flex:1;display:grid;grid-template-columns:repeat(3,1fr);gap:5px">
+                <div class="w-box"></div><div class="w-acc"></div><div class="w-mint"></div>
+              </div>
+            </div>
+            <div class="w-box" style="width:72px;border:1px solid rgba(255,255,255,0.1)"></div>
+          </div>
+        </div>
+        <div class="body">
+          <div class="num" style="color:#6ecaa0">Design 03 · Flow &amp; Soft Board</div>
+          <div class="title">柔光日程流</div>
+          <div class="inspo">结构突破：64px 极简图标坞 + 7 日节奏条 + 列表/看板双模</div>
+          <p class="desc">极窄图标坞释放主区宽度，顶部 7 日日程条直观呈现排期分布；支持一键在「曲线分支流式清单」与「柔光三列看板」间切换，右侧用三段式分段器取代生硬下拉框。</p>
+          <ul class="bullets">
+            <li>7 日日程节奏条 + 排期色点映射</li>
+            <li>支持点击实时切换「流式清单 / 柔光看板」</li>
+            <li>右侧三段式状态控制条 + 可视化优先级条</li>
+          </ul>
+          <div class="cta"><a class="btn b3" href="./design-3-flow-board.html">体验「柔光日程流」→</a></div>
+        </div>
+      </article>
+    </section>
+  </div>
+</body>
+</html>

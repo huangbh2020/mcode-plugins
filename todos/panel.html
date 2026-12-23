@@ -20,6 +20,7 @@
               <svg class="ic-xs sw-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
             </button>
             <span class="list-subtitle" id="viewSubtitle"></span>
+            <div class="header-tags-inline" id="headerTagsInline"></div>
           </div>
           <div class="header-actions">
             <button class="icon-btn sync-status-btn" id="syncStatusBtn" type="button" data-sync-state="local">
@@ -29,12 +30,19 @@
             <button class="icon-btn" id="toggleSearchBtn" type="button">
               <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
             </button>
-            <button class="icon-btn" id="toggleViewModeBtn" type="button">
-              <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="5" height="16" rx="1.2"/><rect x="10" y="4" width="5" height="11" rx="1.2"/><rect x="17" y="4" width="4" height="14" rx="1.2"/></svg>
-            </button>
             <button class="icon-btn" id="sortBtn" type="button">
               <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 15l5 5 5-5"/><path d="M7 9l5-5 5 5"/></svg>
             </button>
+            <div class="mode-switch" id="toggleViewModeBtn">
+              <button class="mode-switch-btn active" id="modeListBtn" data-set-view-mode="list" type="button">
+                <svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+                <span id="modeListLabel"></span>
+              </button>
+              <button class="mode-switch-btn" id="modeKanbanBtn" data-set-view-mode="kanban" type="button">
+                <svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="5" height="16" rx="1.4"/><rect x="10" y="4" width="5" height="11" rx="1.4"/><rect x="17" y="4" width="4" height="14" rx="1.4"/></svg>
+                <span id="modeKanbanLabel"></span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -47,6 +55,8 @@
             <button class="search-clear" id="searchClearBtn" type="button">Esc</button>
           </div>
         </div>
+
+        <div class="rhythm-wrap" id="rhythmWrap"></div>
 
         <div class="composer-area">
           <div class="quick-add" id="qaBar">

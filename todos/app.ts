@@ -67,6 +67,14 @@ const IC = {
   check: `<svg class="opt-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>`,
   eye: `<svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`,
   eyeOff: `<svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`,
+  navToday: `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/></svg>`,
+  navInProgress: `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="7.5"/><path d="M12 4.5a7.5 7.5 0 0 1 0 15V4.5z" fill="currentColor" opacity="0.38"/></svg>`,
+  navNext7: `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="15" rx="3"/><path d="M8 3v4M16 3v4M4 10h16"/></svg>`,
+  navInbox: `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13l2-7.5A2 2 0 0 1 7.9 4h8.2a2 2 0 0 1 1.9 1.5L20 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-5z"/><path d="M4 13h4.5l1.5 2.5h4L15.5 13H20"/></svg>`,
+  navScheduled: `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.8 1.8"/></svg>`,
+  navAll: `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="4" y="4" width="6.5" height="6.5" rx="2"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="2"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="2"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="2"/></svg>`,
+  navDone: `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M8.5 12.2l2.3 2.3 4.7-5"/></svg>`,
+  folder: `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>`,
 };
 
 function renderProgressRing(done: number, total: number): string {
@@ -259,6 +267,20 @@ const COPY = {
     monthHeader: (y: number, m: number) => `${y}年 ${m + 1}月`,
     formatMD: (m: number, d: number) => `${m}月${d}日`,
     dblClickEdit: "双击编辑",
+    rhythmTitle: "7 日日程节奏",
+    rhythmCollapse: "收起日历 ▴",
+    rhythmExpand: "展开日历 ▾",
+    rhythmFiltered: (label: string) => `已按 ${label} 筛选（点击取消）`,
+    prioShort: ["高优", "中优", "低优", "常规"] as const,
+    railShort: {
+      today: "今天",
+      in_progress: "进行",
+      next7: "7天",
+      inbox: "收集",
+      scheduled: "排期",
+      all: "全部",
+      completed: "完成",
+    } as Record<string, string>,
   },
   en: {
     allProjects: "All Projects",
@@ -408,6 +430,20 @@ const COPY = {
     monthHeader: (y: number, m: number) => `${y}-${String(m + 1).padStart(2, "0")}`,
     formatMD: (m: number, d: number) => `${m}/${d}`,
     dblClickEdit: "Double-click to edit",
+    rhythmTitle: "7-Day Rhythm",
+    rhythmCollapse: "Hide ▴",
+    rhythmExpand: "Calendar ▾",
+    rhythmFiltered: (label: string) => `Filtered: ${label} (click to clear)`,
+    prioShort: ["High", "Med", "Low", "None"] as const,
+    railShort: {
+      today: "Today",
+      in_progress: "Doing",
+      next7: "7d",
+      inbox: "Inbox",
+      scheduled: "Plan",
+      all: "All",
+      completed: "Done",
+    } as Record<string, string>,
   },
 };
 
@@ -466,6 +502,8 @@ interface AppState {
   projects: ProjectRef[];
   filterProjectId: string;
   activeNav: string;
+  selectedDayYmd: string | null;
+  rhythmCollapsed: boolean;
   viewMode: "list" | "kanban";
   sortBy: SortMode;
   searchOpen: boolean;
@@ -495,8 +533,8 @@ interface AppState {
   syncCfg: SyncConfig;
 }
 
-const PANEL_WIDTH_STORAGE_KEY = "mcode-todos-panel-widths";
-const PANEL_WIDTH_KV_KEY = "todos.panelWidths";
+const PANEL_WIDTH_STORAGE_KEY = "mcode-todos-panel-widths-v2";
+const PANEL_WIDTH_KV_KEY = "todos.panelWidths.v2";
 const UI_STATE_STORAGE_KEY = "mcode-todos-ui-state-v1";
 const LIVE_PATCH_STORAGE_KEY = "mcode-todos-live-patch-v1";
 const LAST_FOCUS_SYNC_KEY = "mcode-todos-last-focus-sync";
@@ -514,6 +552,8 @@ interface UiSessionSnapshot {
   savedAt: number;
   filterProjectId: string;
   activeNav: string;
+  selectedDayYmd?: string | null;
+  rhythmCollapsed?: boolean;
   viewMode: "list" | "kanban";
   searchOpen: boolean;
   search: string;
@@ -734,13 +774,13 @@ function setReaderMode(mode: "split" | "preview"): void {
   document.getElementById("readerSplit")?.classList.toggle("preview-only", previewOnly);
 }
 const PANEL_BOUNDS = {
-  navDefault: 196,
-  navMin: 150,
-  navMax: 340,
-  detailDefault: 396,
-  detailMin: 280,
+  navDefault: 70,
+  navMin: 68,
+  navMax: 260,
+  detailDefault: 400,
+  detailMin: 296,
   detailMax: 680,
-  listMin: 250,
+  listMin: 240,
 } as const;
 
 function clampNum(v: number, min: number, max: number): number {
@@ -788,6 +828,8 @@ const state: AppState = {
   projects: [],
   filterProjectId: "__all__",
   activeNav: "all",
+  selectedDayYmd: null,
+  rhythmCollapsed: false,
   viewMode: "list",
   sortBy: "date",
   searchOpen: false,
@@ -1477,6 +1519,10 @@ function applyPanelWidths(): void {
   const { nav, detail } = getEffectivePanelWidths();
   shell.style.setProperty("--nav-width", `${nav}px`);
   shell.style.setProperty("--detail-width", `${detail}px`);
+  const navCol = document.getElementById("navCol");
+  if (navCol) {
+    navCol.dataset.rail = nav < 126 ? "slim" : "wide";
+  }
 }
 
 interface DetailReturnEntry {
@@ -1573,10 +1619,10 @@ function updateResponsiveLayout(): void {
       resetDetailDrawerStack();
       setDetailDrawerOpen(false);
     }
+    renderRhythmStrip();
     renderTaskList();
   }
   applyPanelWidths();
-  fitSidebarFilterStrip();
 }
 
 /* ── Filtering & Sorting ── */
@@ -1608,14 +1654,28 @@ function sortKeyDate(t: TodoNode): string {
   return `${d} ${tm}`;
 }
 
+function isTaskActiveOnDay(task: TodoNode, ymd: string): boolean {
+  const s = task.startDate;
+  const e = task.dueDate;
+  let selfHit = false;
+  if (s && e) selfHit = ymd >= s && ymd <= e;
+  else if (s) selfHit = ymd === s;
+  else if (e) selfHit = ymd === e;
+  else if (task.repeat === "daily") selfHit = true;
+  if (selfHit) return true;
+  return task.children.some((kid) => isTaskActiveOnDay(kid, ymd));
+}
+
 function getFilteredTopTasks(): TodoNode[] {
   const today = todayYMD();
   const nav = state.activeNav;
   const q = state.search.trim();
+  const dayFilter = state.selectedDayYmd;
 
   return getProjectScopedTasks()
     .filter((t) => {
       if (!matchesSearch(t, q)) return false;
+      if (dayFilter && !isTaskActiveOnDay(t, dayFilter)) return false;
       if (nav === "completed") return t.done;
       if (nav === "in_progress") return isInProgress(t);
       if (!state.showCompleted && t.done && nav !== "all") return false;
@@ -1693,8 +1753,11 @@ function applyStaticLabels(): void {
   const toggleViewModeBtn = document.getElementById("toggleViewModeBtn");
   if (toggleViewModeBtn) {
     toggleViewModeBtn.title = c.viewModeTip;
-    toggleViewModeBtn.classList.toggle("active", state.viewMode === "kanban");
   }
+  setText("modeListLabel", c.listView);
+  setText("modeKanbanLabel", c.kanbanView);
+  document.getElementById("modeListBtn")?.classList.toggle("active", state.viewMode === "list");
+  document.getElementById("modeKanbanBtn")?.classList.toggle("active", state.viewMode === "kanban");
   const sortBtn = document.getElementById("sortBtn");
   if (sortBtn) sortBtn.title = c.sortTip;
   const searchInput = document.getElementById("searchInput") as HTMLInputElement | null;
@@ -1847,13 +1910,13 @@ function renderNav(): void {
   };
 
   const smartItems = [
-    { id: "today", dot: "#38bdf8", label: c.today, count: counts.today },
-    { id: "in_progress", dot: "#0ea5e9", label: c.inProgress, count: counts.inProgress },
-    { id: "next7", dot: "#a78bfa", label: c.next7, count: counts.next7 },
-    { id: "inbox", dot: "#10b981", label: c.inbox, count: counts.inbox },
-    { id: "scheduled", dot: "#fbbf24", label: c.scheduled, count: counts.scheduled },
-    { id: "all", dot: "#9ca3b2", label: c.all, count: counts.all },
-    { id: "completed", dot: "#10b981", label: c.completed, count: counts.completed },
+    { id: "all", dot: "#7cb6f2", icon: IC.navAll, label: c.all, short: c.railShort.all, count: counts.all },
+    { id: "today", dot: "#7cb6f2", icon: IC.navToday, label: c.today, short: c.railShort.today, count: counts.today },
+    { id: "in_progress", dot: "#7cb6f2", icon: IC.navInProgress, label: c.inProgress, short: c.railShort.in_progress, count: counts.inProgress },
+    { id: "next7", dot: "#ada0f2", icon: IC.navNext7, label: c.next7, short: c.railShort.next7, count: counts.next7 },
+    { id: "inbox", dot: "#6ecaa0", icon: IC.navInbox, label: c.inbox, short: c.railShort.inbox, count: counts.inbox },
+    { id: "scheduled", dot: "#e8be74", icon: IC.navScheduled, label: c.scheduled, short: c.railShort.scheduled, count: counts.scheduled },
+    { id: "completed", dot: "#6ecaa0", icon: IC.navDone, label: c.completed, short: c.railShort.completed, count: counts.completed },
   ];
 
   const allTags = Array.from(new Set(flattenTasks(scoped).flatMap((t) => t.tags)));
@@ -1870,7 +1933,8 @@ function renderNav(): void {
       ${
         state.projects.length > 0
           ? `<div class="project-select-wrap">
-              <button class="project-select-btn" id="projectScopeBtn">
+              <button class="project-select-btn" id="projectScopeBtn" title="${escapeHtml(currentProjectLabel)}">
+                <span class="nav-proj-ic">${IC.folder}</span>
                 <span class="sel-text">${escapeHtml(currentProjectLabel)}</span>
                 ${IC.chevron}
               </button>
@@ -1878,15 +1942,15 @@ function renderNav(): void {
           : ""
       }
 
-      <div>
+      <div class="nav-block">
         <div class="nav-section-title"><span>${escapeHtml(c.smartViews)}</span></div>
         <div class="nav-list">
           ${smartItems
             .map(
               (item) => `
-            <button class="nav-item ${state.activeNav === item.id ? "active" : ""}" data-nav="${item.id}">
-              <span class="list-dot" style="background:${item.dot}"></span>
-              <span class="label">${escapeHtml(item.label)}</span>
+            <button class="nav-item ${state.activeNav === item.id ? "active" : ""}" data-nav="${item.id}" title="${escapeHtml(item.label)}${item.count > 0 ? ` (${item.count})` : ""}">
+              <span class="nav-svg-ic">${item.icon}</span>
+              <span class="label" data-short="${escapeHtml(item.short)}">${escapeHtml(item.label)}</span>
               ${item.count > 0 ? `<span class="count">${item.count}</span>` : ""}
             </button>`,
             )
@@ -1894,18 +1958,20 @@ function renderNav(): void {
         </div>
       </div>
 
-      <div>
+      <div class="rail-sep"></div>
+
+      <div class="nav-block">
         <div class="nav-section-title">
           <span>${escapeHtml(c.listsTitle)}</span>
-          <button class="icon-btn" style="width:22px;height:22px" id="openNewListBtn" title="${escapeHtml(c.addListTip)}">${IC.plus}</button>
+          <button class="icon-btn nav-add-list-btn" id="openNewListBtn" title="${escapeHtml(c.addListTip)}">${IC.plus}</button>
         </div>
-        <div class="nav-list">
+        <div class="nav-list nav-lists-orbs">
           ${customLists
             .map((l) => {
               const cnt = openTasks.filter((t) => t.listId === l.id).length;
               const key = `list:${l.id}`;
               return `
-                <button class="nav-item ${state.activeNav === key ? "active" : ""}" data-nav="${escapeHtml(key)}">
+                <button class="nav-item nav-list-item ${state.activeNav === key ? "active" : ""}" data-nav="${escapeHtml(key)}" title="${escapeHtml(l.name)}${cnt > 0 ? ` (${cnt})` : ""}">
                   <span class="list-dot" style="background:${escapeHtml(l.color)}"></span>
                   <span class="label">${escapeHtml(l.name)}</span>
                   ${cnt > 0 ? `<span class="count">${cnt}</span>` : ""}
@@ -1913,6 +1979,7 @@ function renderNav(): void {
                 </button>`;
             })
             .join("")}
+          <button class="rail-add-orb" id="openNewListBtnSlim" type="button" title="${escapeHtml(c.addListTip)}">${IC.plus}</button>
         </div>
         ${
           state.addingList
@@ -1926,7 +1993,7 @@ function renderNav(): void {
 
       ${
         allTags.length > 0
-          ? `<div>
+          ? `<div class="nav-block nav-tags-block">
               <div class="nav-section-title"><span>${escapeHtml(c.tagsTitle)}</span></div>
               <div class="tag-cloud">
                 ${allTags
@@ -1942,40 +2009,42 @@ function renderNav(): void {
     `;
   }
 
-  // Sidebar compact underline tabs (auto-collapses overflowing tabs into "More")
+  // Inline header tags (visible in wide mode next to title)
+  const headerTagsEl = document.getElementById("headerTagsInline");
+  if (headerTagsEl) {
+    headerTagsEl.innerHTML = allTags
+      .map((tg) => {
+        const key = `tag:${tg}`;
+        return `<button class="header-tag-pill ${state.activeNav === key ? "active" : ""}" data-nav="${escapeHtml(key)}" type="button">#${escapeHtml(tg)}</button>`;
+      })
+      .join("");
+  }
+
+  // Medium & Sidebar horizontal scrollable soft capsule filter strip
   const strip = document.getElementById("sidebarFilterStrip");
   if (strip) {
-    stripPrimaryItems = [
-      { id: "today", label: c.today, count: counts.today },
-      { id: "in_progress", label: c.inProgress, count: counts.inProgress },
-      { id: "all", label: c.all, count: counts.all },
-      { id: "inbox", label: c.inbox, count: counts.inbox },
-      { id: "next7", label: c.next7, count: counts.next7 },
-    ];
-    stripExtraItems = [
-      { value: "scheduled", label: `${c.scheduled}${counts.scheduled ? ` ${counts.scheduled}` : ""}`, dotColor: "#fbbf24" },
-      { value: "completed", label: `${c.completed}${counts.completed ? ` ${counts.completed}` : ""}`, dotColor: "#10b981" },
-      ...customLists.map((l) => {
-        const cnt = openTasks.filter((t) => t.listId === l.id).length;
-        return {
-          value: `list:${l.id}`,
-          label: `${l.name}${cnt ? ` ${cnt}` : ""}`,
-          dotColor: l.color,
-        };
-      }),
-      ...allTags.map((tg) => ({ value: `tag:${tg}`, label: `#${tg}` })),
-    ];
-
+    stripPrimaryItems = smartItems.map((s) => ({ id: s.id, label: s.label, count: s.count }));
+    stripExtraItems = [];
     strip.innerHTML =
-      stripPrimaryItems
+      smartItems
         .map(
           (s) =>
-            `<button class="chip ${state.activeNav === s.id ? "active" : ""}" data-strip-chip="${s.id}" data-nav="${s.id}"><span>${escapeHtml(s.label)}</span>${s.count > 0 ? `<span class="chip-num">${s.count}</span>` : ""}</button>`,
+            `<button class="chip ${state.activeNav === s.id ? "active" : ""}" data-nav="${s.id}" type="button"><span>${escapeHtml(s.label)}</span>${s.count > 0 ? `<span class="chip-num">${s.count}</span>` : ""}</button>`,
         )
         .join("") +
-      `<button class="chip chip-more" id="filterStripMoreBtn" style="display:none"></button>`;
-
-    fitSidebarFilterStrip();
+      customLists
+        .map((l) => {
+          const cnt = openTasks.filter((t) => t.listId === l.id).length;
+          const key = `list:${l.id}`;
+          return `<button class="chip ${state.activeNav === key ? "active" : ""}" data-nav="${escapeHtml(key)}" type="button"><span class="chip-dot" style="background:${escapeHtml(l.color)}"></span><span>${escapeHtml(l.name)}</span>${cnt > 0 ? `<span class="chip-num">${cnt}</span>` : ""}</button>`;
+        })
+        .join("") +
+      allTags
+        .map((tg) => {
+          const key = `tag:${tg}`;
+          return `<button class="chip ${state.activeNav === key ? "active" : ""}" data-nav="${escapeHtml(key)}" type="button">#${escapeHtml(tg)}</button>`;
+        })
+        .join("");
   }
 
   // Full view switcher options for header title trigger (in sidebar / medium)
@@ -2039,6 +2108,73 @@ function renderNav(): void {
       qaListBtn.innerHTML = `<span class="list-dot" style="background:${escapeHtml(curList.color)}"></span><span class="sel-text">${escapeHtml(listDisplayName(curList))}</span>${IC.chevron}`;
     }
   }
+}
+
+/* ── Interactive 7-Day Date Rhythm Strip ── */
+
+function renderRhythmStrip(): void {
+  const wrap = document.getElementById("rhythmWrap");
+  if (!wrap) return;
+  const c = L();
+  const today = todayYMD();
+  const isNarrow = document.documentElement.dataset.layout === "sidebar";
+  const allScoped = flattenTasks(getProjectScopedTasks());
+
+  const days = [-2, -1, 0, 1, 2, 3, 4].map((offset) => {
+    const ymd = addDaysYMD(today, offset);
+    const [y, m, d] = ymd.split("-").map(Number);
+    const dt = new Date(y, m - 1, d);
+    const wd = c.weekdays[dt.getDay()];
+    const isToday = offset === 0;
+    const wkFull = isToday ? c.today : state.locale === "zh" ? `周${wd}` : wd;
+    const wkShort = isToday ? (state.locale === "zh" ? "今" : "T") : wd;
+
+    // Collect up to 3 semantic dots for tasks active on this day
+    const dots: string[] = [];
+    for (const t of allScoped) {
+      if (dots.length >= 3) break;
+      const s = t.startDate;
+      const e = t.dueDate;
+      const hit = s && e ? ymd >= s && ymd <= e : s ? ymd === s : e ? ymd === e : false;
+      if (!hit) continue;
+      const col = t.done
+        ? "var(--success)"
+        : isInProgress(t)
+          ? "var(--accent)"
+          : t.priority === 0
+            ? "var(--p0)"
+            : t.priority === 1
+              ? "var(--p1)"
+              : "var(--accent)";
+      if (!dots.includes(col)) dots.push(col);
+    }
+
+    return { ymd, dayNum: String(d), wkFull, wkShort, isToday, dots };
+  });
+
+  const selectedLabel = state.selectedDayYmd ? formatDayShort(state.selectedDayYmd) : "";
+  const headerText = state.selectedDayYmd ? c.rhythmFiltered(selectedLabel) : c.rhythmTitle;
+
+  wrap.innerHTML = `
+    <div class="rhythm-head-mini ${state.selectedDayYmd ? "has-filter" : ""}">
+      <span class="rhythm-label">${escapeHtml(headerText)}</span>
+      <button class="rhythm-toggle-btn" id="toggleRhythmBtn" type="button">
+        ${escapeHtml(state.rhythmCollapsed ? c.rhythmExpand : c.rhythmCollapse)}
+      </button>
+    </div>
+    <div class="day-strip ${isNarrow && state.rhythmCollapsed ? "collapsed" : ""}">
+      ${days
+        .map(
+          (d) => `
+        <button class="day-pill ${d.isToday ? "is-today" : ""} ${state.selectedDayYmd === d.ymd ? "selected-day" : ""}" data-rhythm-day="${d.ymd}" type="button" title="${escapeHtml(d.ymd)}">
+          <span class="day-wk">${escapeHtml(isNarrow ? d.wkShort : d.wkFull)}</span>
+          <span class="day-num">${escapeHtml(d.dayNum)}</span>
+          <span class="day-dots">${d.dots.map((col) => `<i style="background:${state.selectedDayYmd === d.ymd ? "currentColor" : col}"></i>`).join("")}</span>
+        </button>`,
+        )
+        .join("")}
+    </div>
+  `;
 }
 
 /* ── Column 2: Clean Recursive Task Tree & Kanban ── */
@@ -2107,8 +2243,9 @@ function renderTaskNode(task: TodoNode, depth: number, today: string): string {
       : "";
 
   const status = getTaskStatus(task);
+  const rootCls = depth === 0 ? "is-root" : "is-sub";
   return `
-    <div class="task-node" data-node="${escapeHtml(task.id)}">
+    <div class="task-node ${rootCls} ${status === "done" ? "node-done" : ""} ${isSelected ? "node-selected" : ""} ${hasKids && isExpanded ? "node-expanded" : ""}" data-node="${escapeHtml(task.id)}">
       <div class="task-row ${isSelected ? "selected" : ""} ${status === "done" ? "done" : ""} ${status === "in_progress" ? "in-progress" : ""}" draggable="true" data-drag-task="${escapeHtml(task.id)}" data-select="${escapeHtml(task.id)}">
         <div class="task-row-lead">
           ${renderStatusCircle(task)}
@@ -2194,7 +2331,7 @@ function renderTaskList(): void {
     return;
   }
 
-  if (state.viewMode === "kanban" && document.documentElement.dataset.layout !== "sidebar") {
+  if (state.viewMode === "kanban") {
     const cols: Array<{ prio: PriorityNum; dot: string; title: string; items: TodoNode[] }> = [
       { prio: 0, dot: "var(--p0)", title: c.kanbanHigh, items: items.filter((t) => !t.done && t.priority === 0) },
       { prio: 1, dot: "var(--p1)", title: c.kanbanMid, items: items.filter((t) => !t.done && t.priority === 1) },
@@ -2328,16 +2465,20 @@ function renderDetailSubTree(children: TodoNode[], parentId: string): string {
     return `
       <div>
         <div class="detail-sub-row ${kidStatus === "done" ? "done" : ""} ${kidStatus === "in_progress" ? "in-progress" : ""}">
-          ${renderStatusCircle(kid)}
-          <span class="detail-sub-title" data-select="${escapeHtml(kid.id)}">${escapeHtml(kid.title)}</span>
-          ${kidStatus === "in_progress" ? `<span class="status-badge in-progress">${renderStatusGlyph("in_progress")}<span>${escapeHtml(c.inProgress)}</span></span>` : ""}
-          ${kid.tags.slice(0, 2).map((tg) => `<span class="tag-dot">#${escapeHtml(tg)}</span>`).join("")}
-          ${sched ? `<span style="font-size:11.5px;color:var(--content-subtle)">${escapeHtml(sched)}</span>` : ""}
-          ${subStat.total ? `<span style="font-size:11.5px;color:var(--content-subtle)">${subStat.done}/${subStat.total}</span>` : ""}
-          ${kid.images.length ? `<span style="font-size:11.5px;color:var(--content-subtle)">${IC.image} ${kid.images.length}</span>` : ""}
-          <div class="detail-sub-actions">
-            <button class="icon-btn" style="width:22px;height:22px" data-detail-sub-child="${escapeHtml(kid.id)}" title="${escapeHtml(c.addSubtask)}">${IC.plus}</button>
-            <button class="icon-btn danger" style="width:22px;height:22px" data-del-task="${escapeHtml(kid.id)}" title="${escapeHtml(c.deleteBtn)}">${IC.trash}</button>
+          <div class="detail-sub-lead">
+            ${renderStatusCircle(kid)}
+            <span class="detail-sub-title" data-select="${escapeHtml(kid.id)}">${escapeHtml(kid.title)}</span>
+          </div>
+          <div class="detail-sub-trail">
+            ${kidStatus === "in_progress" ? `<span class="status-badge in-progress">${renderStatusGlyph("in_progress")}<span>${escapeHtml(c.inProgress)}</span></span>` : ""}
+            ${kid.tags.slice(0, 2).map((tg) => `<span class="tag-dot">#${escapeHtml(tg)}</span>`).join("")}
+            ${sched ? `<span class="detail-sub-date">${escapeHtml(sched)}</span>` : ""}
+            ${subStat.total ? `<span class="detail-sub-date">${subStat.done}/${subStat.total}</span>` : ""}
+            ${kid.images.length ? `<span class="detail-sub-date">${IC.image} ${kid.images.length}</span>` : ""}
+            <div class="detail-sub-actions">
+              <button class="icon-btn" style="width:22px;height:22px" data-detail-sub-child="${escapeHtml(kid.id)}" title="${escapeHtml(c.addSubtask)}">${IC.plus}</button>
+              <button class="icon-btn danger" style="width:22px;height:22px" data-del-task="${escapeHtml(kid.id)}" title="${escapeHtml(c.deleteBtn)}">${IC.trash}</button>
+            </div>
           </div>
         </div>
         ${kid.children.length > 0 ? `<div class="detail-sub-children">${renderDetailSubTree(kid.children, kid.id)}</div>` : ""}
@@ -2432,7 +2573,7 @@ function renderDetail(opts?: { preserveFocus?: boolean }): void {
     : c.unassignedProject;
 
   const taskStatus = getTaskStatus(task);
-  const statusBtnCls = taskStatus === "in_progress" ? "status-in-progress" : taskStatus === "done" ? "status-done" : "";
+  const prioOrder: PriorityNum[] = [3, 2, 1, 0];
 
   col.innerHTML = `
     <div class="detail-topbar">
@@ -2454,21 +2595,35 @@ function renderDetail(opts?: { preserveFocus?: boolean }): void {
     <div class="detail-body">
       ${breadcrumbHtml}
 
-      <div>
+      <div class="detail-head-block">
         <textarea class="detail-title-input" id="detailTitleInput" rows="1">${escapeHtml(task.title)}</textarea>
+
+        <!-- 3-Stage Tactile Status Control -->
+        <div class="seg-status-control" role="group">
+          ${(["todo", "in_progress", "done"] as TaskStatus[])
+            .map(
+              (st) => `
+            <button class="seg-status-opt ${taskStatus === st ? "active" : ""}" data-detail-set-status="${st}" data-st="${st}" type="button">
+              ${escapeHtml(c.statusLabels[st])}
+            </button>`,
+            )
+            .join("")}
+        </div>
+
+        <!-- Visual Segmented Priority + List & Tags -->
         <div class="detail-meta-strip">
-          <button class="prop-select-btn ${statusBtnCls}" id="detailStatusBtn">
-            ${renderStatusGlyph(taskStatus)}
-            <span class="sel-text">${escapeHtml(c.statusLabels[taskStatus])}</span>
-            ${IC.chevron}
-          </button>
-          <button class="prop-select-btn" id="detailPriorityBtn">
-            <span class="list-dot" style="background:${PRIORITY_DOTS[task.priority]}"></span>
-            <span class="sel-text">${escapeHtml(c.priorityDetail[task.priority])}</span>
-            ${IC.chevron}
-          </button>
+          <div class="seg-prio-group" role="group">
+            ${prioOrder
+              .map(
+                (pr) => `
+              <button class="seg-prio-btn ${task.priority === pr ? "active" : ""}" data-detail-set-prio="${pr}" data-pr="${pr}" type="button" title="${escapeHtml(c.priorityDetail[pr])}">
+                ${escapeHtml(c.prioShort[pr])}
+              </button>`,
+              )
+              .join("")}
+          </div>
           <button class="prop-select-btn" id="detailListBtn">
-            <span class="list-dot" style="background:${escapeHtml(taskListObj?.color ?? "#38bdf8")}"></span>
+            <span class="list-dot" style="background:${escapeHtml(taskListObj?.color ?? "#7cb6f2")}"></span>
             <span class="sel-text">${escapeHtml(taskListObj ? listDisplayName(taskListObj) : c.inbox)}</span>
             ${IC.chevron}
           </button>
@@ -2489,13 +2644,13 @@ function renderDetail(opts?: { preserveFocus?: boolean }): void {
           ${
             state.addingTag
               ? `<input class="inline-tag-input" id="inlineTagInput" type="text" placeholder="${escapeHtml(c.tagPlaceholder)}" />`
-              : `<button class="ghost-btn" style="padding:2px 8px" id="addTagBtn">${escapeHtml(c.addTag)}</button>`
+              : `<button class="ghost-btn tag-add-btn" id="addTagBtn">${escapeHtml(c.addTag)}</button>`
           }
         </div>
       </div>
 
       <!-- 1. Notes (with integrated image upload, paste, drag-drop & preview) -->
-      <div class="detail-section">
+      <div class="detail-section detail-card-section">
         <div class="section-head">
           <span class="section-label">${IC.doc}<span>${escapeHtml(c.longTextTitle)}</span></span>
           <div class="section-tools">
@@ -2504,8 +2659,10 @@ function renderDetail(opts?: { preserveFocus?: boolean }): void {
                 ? `<button class="ghost-btn" id="uploadImgBtn" type="button" title="${escapeHtml(c.dropHint)}">${IC.image}<span>${escapeHtml(c.uploadImg)}</span></button>`
                 : ""
             }
-            <button class="ghost-btn ${state.notesMode === "preview" ? "active" : ""}" data-notes-mode="preview">${escapeHtml(c.previewTab)}</button>
-            <button class="ghost-btn ${state.notesMode === "edit" ? "active" : ""}" data-notes-mode="edit">${escapeHtml(c.editTab)}</button>
+            <div class="mini-seg-tabs">
+              <button class="mini-seg-btn ${state.notesMode === "preview" ? "active" : ""}" data-notes-mode="preview" type="button">${escapeHtml(c.previewTab)}</button>
+              <button class="mini-seg-btn ${state.notesMode === "edit" ? "active" : ""}" data-notes-mode="edit" type="button">${escapeHtml(c.editTab)}</button>
+            </div>
           </div>
         </div>
         <div class="notes-box" id="imgDropzone">
@@ -2532,9 +2689,10 @@ function renderDetail(opts?: { preserveFocus?: boolean }): void {
       </div>
 
       <!-- 2. Nested Subtasks -->
-      <div class="detail-section">
+      <div class="detail-section detail-card-section">
         <div class="section-head">
           <span class="section-label">${IC.branch}<span>${escapeHtml(c.subtasksTitle)} ${subStat.total ? `(${subStat.done}/${subStat.total})` : ""}</span></span>
+          ${subStat.total > 0 ? `<span class="sub-pct-badge">${pct}%</span>` : ""}
         </div>
         ${subStat.total > 0 ? `<div class="sub-progress-bar"><i style="width:${pct}%"></i></div>` : ""}
         <div class="detail-sub-tree">
@@ -4052,6 +4210,7 @@ function renderSyncModal(): void {
 function renderAll(opts?: { preserveFocus?: boolean }): void {
   applyStaticLabels();
   renderNav();
+  renderRhythmStrip();
   renderTaskList();
   renderDetail(opts);
   updateQuickAddBadges();
@@ -4254,13 +4413,48 @@ function bindEvents(): void {
       return;
     }
 
-    // Open inline new-list form
-    if (target.closest("#openNewListBtn")) {
+    // Open inline new-list form (from either wide header or slim rail orb)
+    if (target.closest("#openNewListBtn") || target.closest("#openNewListBtnSlim")) {
       state.addingList = !state.addingList;
       renderNav();
       if (state.addingList) {
         (document.getElementById("newListNameInput") as HTMLInputElement | null)?.focus();
       }
+      return;
+    }
+
+    // 3-Stage Segmented Status Control in Detail Inspector
+    const segStatusBtn = target.closest<HTMLElement>("[data-detail-set-status]");
+    if (segStatusBtn && segStatusBtn.dataset.detailSetStatus && state.selectedId) {
+      setTaskStatus(state.selectedId, segStatusBtn.dataset.detailSetStatus as TaskStatus);
+      return;
+    }
+
+    // Visual Segmented Priority Control in Detail Inspector
+    const segPrioBtn = target.closest<HTMLElement>("[data-detail-set-prio]");
+    if (segPrioBtn && segPrioBtn.dataset.detailSetPrio !== undefined && state.selectedId) {
+      const found = findTaskWithPath(state.selectedId, state.tasks);
+      if (found) {
+        found.task.priority = Number(segPrioBtn.dataset.detailSetPrio) as PriorityNum;
+        found.task.updatedAt = Date.now();
+        schedulePersist();
+        renderAll();
+      }
+      return;
+    }
+
+    // Interactive 7-Day Rhythm Strip day filter & narrow collapse toggle
+    const rhythmDayBtn = target.closest<HTMLElement>("[data-rhythm-day]");
+    if (rhythmDayBtn && rhythmDayBtn.dataset.rhythmDay) {
+      const ymd = rhythmDayBtn.dataset.rhythmDay;
+      state.selectedDayYmd = state.selectedDayYmd === ymd ? null : ymd;
+      renderRhythmStrip();
+      renderTaskList();
+      return;
+    }
+    if (target.closest("#toggleRhythmBtn")) {
+      state.rhythmCollapsed = !state.rhythmCollapsed;
+      renderRhythmStrip();
       return;
     }
 
@@ -4271,10 +4465,16 @@ function bindEvents(): void {
       return;
     }
 
-    // Nav selection
+    // Nav selection (toggle tag/list back to "all" when clicked again)
     const navBtn = target.closest<HTMLElement>("[data-nav]");
     if (navBtn && navBtn.dataset.nav) {
-      state.activeNav = navBtn.dataset.nav;
+      const next = navBtn.dataset.nav;
+      if ((next.startsWith("tag:") || next.startsWith("list:")) && state.activeNav === next) {
+        state.activeNav = "all";
+      } else {
+        state.activeNav = next;
+      }
+      state.selectedDayYmd = null;
       renderAll();
       return;
     }
@@ -4415,11 +4615,17 @@ function bindEvents(): void {
       return;
     }
 
-    // View mode toggle (list / kanban)
-    if (target.closest("#toggleViewModeBtn")) {
-      state.viewMode = state.viewMode === "list" ? "kanban" : "list";
-      document.getElementById("toggleViewModeBtn")?.classList.toggle("active", state.viewMode === "kanban");
-      renderTaskList();
+    // View mode segmented switch (list / kanban)
+    const modeSwitchBtn = target.closest<HTMLElement>("[data-set-view-mode]");
+    if (modeSwitchBtn && modeSwitchBtn.dataset.setViewMode) {
+      const nextMode = modeSwitchBtn.dataset.setViewMode === "kanban" ? "kanban" : "list";
+      if (state.viewMode !== nextMode) {
+        state.viewMode = nextMode;
+        document.getElementById("modeListBtn")?.classList.toggle("active", state.viewMode === "list");
+        document.getElementById("modeKanbanBtn")?.classList.toggle("active", state.viewMode === "kanban");
+        renderTaskList();
+        scheduleUiSessionSave();
+      }
       return;
     }
 
@@ -5647,12 +5853,6 @@ function bindEvents(): void {
     try { window.localStorage.setItem(LAST_FOCUS_SYNC_KEY, String(lastFocusSyncAt)); } catch {}
     void runCloudSync(true);
   });
-
-  const stripEl = document.getElementById("sidebarFilterStrip");
-  if (stripEl && typeof ResizeObserver !== "undefined") {
-    const ro = new ResizeObserver(() => fitSidebarFilterStrip());
-    ro.observe(stripEl);
-  }
 }
 
 /* ── Boot ── */
@@ -5724,7 +5924,9 @@ async function boot(): Promise<void> {
       state.sortBy = snap.sortBy;
     }
     if (snap.panelWidths) {
-      state.panelWidths = normalizePanelWidths(snap.panelWidths);
+      const hasV2Cache = Boolean(window.localStorage.getItem(PANEL_WIDTH_STORAGE_KEY));
+      const migratedNav = !hasV2Cache && snap.panelWidths.nav === 196 ? PANEL_BOUNDS.navDefault : snap.panelWidths.nav;
+      state.panelWidths = normalizePanelWidths({ ...snap.panelWidths, nav: migratedNav });
     }
     if (snap.tombstones && typeof snap.tombstones === "object") {
       state.tombstones = snap.tombstones;

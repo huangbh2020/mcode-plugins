@@ -1,0 +1,772 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>方案二 · 静谧文档流 (Top Dock &amp; Editorial Split) — Todos 重塑设计稿</title>
+  <style>
+    /* =====================================================================
+       方案二：静谧文档流 (Top Dock + Editorial Split Canvas)
+       灵感参考：Craft × Superlist × Notion
+       背景色严格贴合 Mcode 宿主 (#1e2128 / #252932 / #2c313c)
+       核心革新：
+       1. 彻底取消传统左栏！改用「顶部悬浮胶囊导航坞」+ 清单/标签筛选芯片，空间瞬间宽敞呼吸
+       2. 采用 50/50 宽幅双栏：左侧极简手账任务流 + 右侧独立悬浮「文档纸片」
+       3. 主任务以「项目胶囊卡」呈现，自带纤细柔和进度条，子任务无杂乱框线
+       4. 右侧文档卡顶部带极细柔和情绪光带、清晰元数据表与沉浸式渲染笔记
+       ===================================================================== */
+    :root {
+      --bg-shell: #1e2128;
+      --bg-canvas: #252932;
+      --bg-sheet: #2a2f3a;
+      --bg-card: #2c313d;
+      --bg-card-hover: #323846;
+      --bg-well: #20242d;
+
+      --rim-faint: rgba(255, 255, 255, 0.05);
+      --rim-soft: rgba(255, 255, 255, 0.09);
+
+      --ink-1: #f0f3f8;
+      --ink-2: #c1c8d6;
+      --ink-3: #8790a3;
+      --ink-4: #61697c;
+
+      --accent: #82b4f5;
+      --accent-soft: rgba(130, 180, 245, 0.13);
+      --mint: #6ecaa0;
+      --mint-soft: rgba(110, 202, 160, 0.13);
+      --amber: #e8be74;
+      --amber-soft: rgba(232, 190, 116, 0.14);
+      --rose: #e68995;
+      --rose-soft: rgba(230, 137, 149, 0.14);
+      --violet: #b0a2f2;
+      --violet-soft: rgba(176, 162, 242, 0.14);
+
+      --shadow-sheet: 0 12px 32px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+      --shadow-soft: 0 3px 12px rgba(0, 0, 0, 0.15), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+      background: var(--bg-canvas);
+      color: var(--ink-1);
+      font-size: 13.5px;
+      line-height: 1.58;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.1); border-radius: 99px; }
+
+    button, input, textarea { font-family: inherit; font-size: inherit; color: inherit; outline: none; }
+    button { border: none; background: none; cursor: pointer; }
+
+    /* Top Design Switcher */
+    .design-bar {
+      height: 36px; padding: 0 18px;
+      background: #191c22;
+      border-bottom: 1px solid var(--rim-faint);
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 12px; color: var(--ink-3);
+    }
+    .design-bar-l { display: flex; align-items: center; gap: 10px; }
+    .design-pill {
+      padding: 2px 10px; border-radius: 999px;
+      background: var(--violet-soft); color: var(--violet); font-weight: 500; font-size: 11.5px;
+    }
+    .design-nav { display: flex; align-items: center; gap: 4px; }
+    .design-nav a {
+      padding: 3px 10px; border-radius: 999px; color: var(--ink-3);
+      text-decoration: none; font-size: 11.5px; transition: all 0.16s;
+    }
+    .design-nav a:hover { color: var(--ink-1); background: rgba(255, 255, 255, 0.05); }
+    .design-nav a.active { color: var(--ink-1); background: var(--bg-card); font-weight: 500; }
+
+    /* Main Container */
+    .app {
+      height: calc(100vh - 36px);
+      display: flex; flex-direction: column;
+      background: var(--bg-canvas);
+    }
+
+    /* ── Top Floating Navigation Dock (Replaces Traditional Sidebar!) ── */
+    .top-dock {
+      padding: 12px 24px 10px;
+      background: var(--bg-shell);
+      border-bottom: 1px solid var(--rim-faint);
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      flex-shrink: 0;
+    }
+    .dock-tabs {
+      display: inline-flex; align-items: center; gap: 3px;
+      background: var(--bg-canvas); padding: 4px; border-radius: 13px;
+      border: 1px solid var(--rim-faint);
+    }
+    .dock-tab {
+      padding: 6px 13px; border-radius: 9px;
+      font-size: 12.5px; color: var(--ink-3);
+      display: inline-flex; align-items: center; gap: 6px;
+      transition: all 0.18s ease;
+    }
+    .dock-tab:hover { color: var(--ink-1); }
+    .dock-tab.active {
+      background: var(--bg-card-hover);
+      color: var(--ink-1); font-weight: 500;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    }
+    .tab-badge {
+      font-size: 11px; padding: 0 6px; border-radius: 99px;
+      background: rgba(255, 255, 255, 0.07); color: var(--ink-2);
+    }
+    .dock-tab.active .tab-badge { background: var(--accent-soft); color: var(--accent); }
+
+    .dock-right { display: flex; align-items: center; gap: 8px; }
+    .filter-chip {
+      padding: 6px 12px; border-radius: 10px;
+      background: var(--bg-canvas); border: 1px solid var(--rim-faint);
+      font-size: 12px; color: var(--ink-2);
+      display: inline-flex; align-items: center; gap: 6px;
+      transition: all 0.15s;
+    }
+    .filter-chip:hover { background: var(--bg-card); color: var(--ink-1); }
+    .filter-chip.active { background: var(--accent-soft); border-color: rgba(130, 180, 245, 0.35); color: var(--accent); }
+    .dot-xs { width: 7px; height: 7px; border-radius: 50%; }
+
+    .search-pill {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 6px 12px; border-radius: 10px;
+      background: var(--bg-canvas); border: 1px solid var(--rim-faint);
+      color: var(--ink-3); font-size: 12px; width: 170px;
+    }
+    .search-pill input { width: 100%; border: none; background: transparent; font-size: 12px; }
+    .search-pill input::placeholder { color: var(--ink-4); }
+
+    /* ── 52 / 48 Editorial Split Workspace ── */
+    .split-stage {
+      flex: 1; min-height: 0;
+      display: grid;
+      grid-template-columns: 1.08fr 0.92fr;
+      overflow: hidden;
+    }
+
+    /* Left: Spacious Journal Stream */
+    .journal-col {
+      padding: 24px 32px 32px;
+      overflow-y: auto;
+      display: flex; flex-direction: column; gap: 20px;
+    }
+
+    .editorial-head {
+      display: flex; align-items: flex-end; justify-content: space-between;
+    }
+    .ed-date { font-size: 12px; color: var(--accent); font-weight: 500; margin-bottom: 3px; }
+    .ed-title { font-size: 24px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.25; }
+    .ed-summary { font-size: 12.5px; color: var(--ink-3); }
+
+    /* Spotlight Composer */
+    .composer-card {
+      background: var(--bg-well);
+      border: 1px solid var(--rim-faint);
+      border-radius: 16px;
+      padding: 13px 16px;
+      display: flex; align-items: center; gap: 12px;
+      transition: all 0.2s;
+    }
+    .composer-card:focus-within {
+      background: var(--bg-card);
+      border-color: rgba(130, 180, 245, 0.34);
+      box-shadow: 0 6px 22px rgba(0, 0, 0, 0.18);
+    }
+    .composer-ic {
+      width: 26px; height: 26px; border-radius: 50%;
+      background: var(--accent-soft); color: var(--accent);
+      display: grid; place-items: center; flex-shrink: 0;
+    }
+    .composer-card input { flex: 1; border: none; background: transparent; font-size: 14px; }
+    .composer-card input::placeholder { color: var(--ink-4); }
+    .composer-kbd {
+      font-size: 11px; color: var(--ink-4); padding: 2px 8px;
+      border-radius: 7px; background: rgba(255, 255, 255, 0.04);
+    }
+
+    /* Project Card & Clean Rows */
+    .group-label {
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 12px; font-weight: 600; color: var(--ink-3);
+      margin-bottom: 10px; padding: 0 2px; cursor: pointer;
+    }
+
+    .proj-card {
+      background: var(--bg-card);
+      border-radius: 18px;
+      padding: 16px 18px;
+      border: 1px solid var(--rim-faint);
+      box-shadow: var(--shadow-soft);
+      transition: all 0.2s ease;
+      cursor: pointer;
+      margin-bottom: 10px;
+    }
+    .proj-card:hover { background: var(--bg-card-hover); }
+    .proj-card.selected {
+      border-color: rgba(130, 180, 245, 0.34);
+      box-shadow: 0 8px 26px rgba(0, 0, 0, 0.22), 0 0 0 1px rgba(130, 180, 245, 0.2);
+    }
+
+    .proj-top { display: flex; align-items: flex-start; gap: 13px; }
+    .circle-chk {
+      width: 20px; height: 20px; margin-top: 2px;
+      border-radius: 50%; flex-shrink: 0;
+      border: 1.8px solid var(--ink-4);
+      display: grid; place-items: center;
+      transition: all 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+    .circle-chk:hover { transform: scale(1.1); }
+    .circle-chk[data-p="1"] { border-color: var(--amber); background: var(--amber-soft); }
+    .circle-chk[data-status="in_progress"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+    .circle-chk[data-status="done"] { border-color: var(--mint); background: var(--mint); color: #16261f; }
+
+    .proj-info { flex: 1; min-width: 0; }
+    .proj-title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .proj-title { font-size: 15px; font-weight: 600; color: var(--ink-1); }
+    .proj-date { font-size: 12px; color: var(--accent); font-weight: 500; white-space: nowrap; }
+
+    /* Inline Thin Progress Bar right under Project Title */
+    .proj-prog-row {
+      display: flex; align-items: center; gap: 10px; margin-top: 8px;
+    }
+    .thin-bar { flex: 1; height: 4px; border-radius: 99px; background: var(--bg-well); overflow: hidden; }
+    .thin-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--accent), var(--mint)); }
+    .prog-txt { font-size: 11.5px; color: var(--ink-3); white-space: nowrap; }
+
+    /* Airy Borderless Subtask Rows inside Project Card */
+    .airy-subs {
+      margin-top: 12px; padding-top: 10px;
+      border-top: 1px solid var(--rim-faint);
+      display: flex; flex-direction: column; gap: 2px;
+    }
+    .airy-sub {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 7px 8px; border-radius: 10px;
+      transition: background 0.15s;
+    }
+    .airy-sub:hover { background: rgba(255, 255, 255, 0.04); }
+    .airy-sub-l { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .airy-sub .circle-chk { width: 16px; height: 16px; margin-top: 0; }
+    .airy-sub-name { font-size: 13.5px; color: var(--ink-1); }
+    .airy-sub-r { display: flex; align-items: center; gap: 8px; flex-shrink: 0; font-size: 11.5px; color: var(--ink-3); }
+    .soft-badge {
+      padding: 2px 8px; border-radius: 999px;
+      background: var(--accent-soft); color: var(--accent);
+      font-size: 11px; font-weight: 500;
+      display: inline-flex; align-items: center; gap: 4px;
+    }
+    .soft-badge i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+
+    /* Clean Flat Task Row (for single tasks & completed items) */
+    .flat-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 11px 14px; border-radius: 13px;
+      background: rgba(255, 255, 255, 0.025);
+      border: 1px solid transparent;
+      cursor: pointer; transition: all 0.16s;
+      margin-bottom: 6px;
+    }
+    .flat-row:hover { background: var(--bg-card); }
+    .flat-row.selected { background: var(--bg-card); border-color: rgba(130, 180, 245, 0.3); }
+    .flat-row.done-item { background: transparent; padding: 8px 12px; margin-bottom: 2px; }
+    .flat-row.done-item:hover { background: rgba(255, 255, 255, 0.03); }
+    .flat-l { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .flat-title { font-size: 14px; color: var(--ink-1); }
+    .done-item .flat-title { color: var(--ink-3); text-decoration: line-through; font-size: 13px; }
+    .flat-r { display: flex; align-items: center; gap: 8px; flex-shrink: 0; font-size: 11.5px; color: var(--ink-3); }
+    .tag-mini { padding: 1px 8px; border-radius: 99px; background: var(--bg-well); color: var(--ink-3); font-size: 11px; }
+
+    /* ── Right: Recessed Tray + Floating Editorial Document Sheet ── */
+    .sheet-tray {
+      background: var(--bg-shell);
+      padding: 16px 20px 20px 18px;
+      display: flex; flex-direction: column; overflow: hidden;
+      border-left: 1px solid var(--rim-faint);
+    }
+    .doc-sheet {
+      flex: 1; min-height: 0;
+      background: var(--bg-sheet);
+      border-radius: 20px;
+      border: 1px solid var(--rim-soft);
+      box-shadow: var(--shadow-sheet);
+      display: flex; flex-direction: column; overflow: hidden;
+      position: relative;
+    }
+    .sheet-accent-bar {
+      height: 3px; width: 100%;
+      background: linear-gradient(90deg, var(--accent), var(--violet), var(--mint));
+      opacity: 0.75;
+    }
+
+    .sheet-header {
+      padding: 14px 24px;
+      display: flex; align-items: center; justify-content: space-between;
+      border-bottom: 1px solid var(--rim-faint);
+    }
+    .sheet-breadcrumb {
+      display: inline-flex; align-items: center; gap: 8px;
+      font-size: 12px; color: var(--ink-3);
+    }
+    .sheet-actions { display: flex; align-items: center; gap: 6px; }
+    .sheet-btn {
+      padding: 5px 11px; border-radius: 9px; font-size: 12px; color: var(--ink-3);
+      transition: all 0.15s;
+    }
+    .sheet-btn:hover { background: rgba(255, 255, 255, 0.06); color: var(--ink-1); }
+    .sheet-btn.del:hover { background: var(--rose-soft); color: var(--rose); }
+
+    .sheet-scroll {
+      flex: 1; overflow-y: auto;
+      padding: 24px 28px 32px;
+      display: flex; flex-direction: column; gap: 22px;
+    }
+
+    .sheet-title-row { display: flex; align-items: flex-start; gap: 14px; }
+    .sheet-title-row .circle-chk { width: 22px; height: 22px; margin-top: 4px; }
+    .sheet-title {
+      flex: 1; border: none; background: transparent;
+      font-size: 22px; font-weight: 600; color: var(--ink-1);
+      letter-spacing: -0.02em; line-height: 1.3;
+    }
+
+    /* Sleek Notion-style Key-Value Properties Table */
+    .meta-table {
+      display: grid; grid-template-columns: 76px 1fr 76px 1fr;
+      row-gap: 10px; column-gap: 10px; align-items: center;
+      padding: 14px 16px; border-radius: 14px;
+      background: var(--bg-well); border: 1px solid var(--rim-faint);
+      font-size: 12.5px;
+    }
+    .mt-k { color: var(--ink-3); font-size: 12px; }
+    .mt-v {
+      display: inline-flex; align-items: center; gap: 6px;
+      color: var(--ink-1); font-weight: 500;
+      padding: 3px 9px; border-radius: 8px; cursor: pointer;
+      transition: background 0.14s; width: fit-content;
+    }
+    .mt-v:hover { background: rgba(255, 255, 255, 0.05); }
+
+    /* Craft-Style Clean Document Notes */
+    .doc-notes-head {
+      display: flex; align-items: center; justify-content: space-between;
+      margin-bottom: 10px;
+    }
+    .doc-sec-title { font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+    .pill-switch {
+      display: inline-flex; padding: 2px; border-radius: 999px; background: var(--bg-well);
+    }
+    .pill-switch button {
+      padding: 3px 11px; border-radius: 999px; font-size: 11px; color: var(--ink-3);
+    }
+    .pill-switch button.active { background: var(--bg-card-hover); color: var(--ink-1); font-weight: 500; }
+
+    .doc-rendered {
+      background: rgba(255, 255, 255, 0.02);
+      border: 1px solid var(--rim-faint);
+      border-radius: 14px;
+      padding: 16px 18px;
+    }
+    .doc-rendered h4 { font-size: 13.5px; color: var(--accent); margin-bottom: 8px; font-weight: 600; }
+    .doc-rendered ol { padding-left: 18px; color: var(--ink-2); display: flex; flex-direction: column; gap: 5px; }
+    .doc-edit-area {
+      width: 100%; min-height: 136px; resize: none;
+      background: var(--bg-well); border: 1px solid var(--rim-soft);
+      border-radius: 14px; padding: 14px 16px;
+      font-size: 13.5px; line-height: 1.75; color: var(--ink-1);
+    }
+
+    /* Checklist Block */
+    .check-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+    .check-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 9px 12px; border-radius: 12px;
+      background: rgba(255, 255, 255, 0.03);
+      transition: background 0.15s;
+    }
+    .check-row:hover { background: rgba(255, 255, 255, 0.06); }
+    .check-row-l { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .check-row .circle-chk { width: 16px; height: 16px; margin-top: 0; }
+    .check-row-r { display: flex; align-items: center; gap: 8px; flex-shrink: 0; font-size: 11.5px; color: var(--ink-3); }
+
+    .inline-add-sub {
+      display: flex; align-items: center; gap: 9px;
+      padding: 9px 12px; margin-top: 6px; border-radius: 11px;
+      background: var(--bg-well); border: 1px dashed var(--rim-soft);
+    }
+    .inline-add-sub input { flex: 1; border: none; background: transparent; font-size: 12.5px; }
+    .inline-add-sub input::placeholder { color: var(--ink-4); }
+
+    svg.ic-sm { width: 14px; height: 14px; flex-shrink: 0; }
+  </style>
+</head>
+<body>
+  <header class="design-bar">
+    <div class="design-bar-l">
+      <span class="design-pill">方案二 · 静谧文档流</span>
+      <span>保留宿主底色 · 取消左栏改为顶部悬浮导航坞 + 50/50 手账流与独立文档纸片</span>
+    </div>
+    <nav class="design-nav">
+      <a href="./index.html">总览对比</a>
+      <a href="./design-1-bento-focus.html">01 焦点 Bento</a>
+      <a class="active" href="./design-2-editorial-dock.html">02 静谧文档流</a>
+      <a href="./design-3-flow-board.html">03 柔光日程流</a>
+    </nav>
+  </header>
+
+  <div class="app">
+    <!-- Top Floating Dock -->
+    <div class="top-dock">
+      <div class="dock-tabs" id="dockTabs"></div>
+      <div class="dock-right">
+        <div id="listFilters" style="display:flex;gap:6px"></div>
+        <div id="tagFilters" style="display:flex;gap:6px"></div>
+        <div class="search-pill">
+          <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+          <input id="searchBox" type="text" placeholder="快速检索任务..." />
+        </div>
+      </div>
+    </div>
+
+    <!-- Split Editorial Canvas -->
+    <div class="split-stage">
+      <!-- Left: Journal Task Stream -->
+      <section class="journal-col">
+        <div class="editorial-head">
+          <div>
+            <div class="ed-date">周三 · 12月23日</div>
+            <h1 class="ed-title" id="edTitle">全部任务</h1>
+          </div>
+          <div class="ed-summary" id="edSummary">2 项进行中 · 4 项已完成</div>
+        </div>
+
+        <div class="composer-card">
+          <span class="composer-ic">
+            <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          </span>
+          <input id="quickAdd" type="text" placeholder="记录新的待办事项，按回车即刻加入..." />
+          <span class="composer-kbd">Enter</span>
+        </div>
+
+        <div id="journalStream"></div>
+      </section>
+
+      <!-- Right: Floating Document Sheet -->
+      <aside class="sheet-tray">
+        <div class="doc-sheet" id="docSheet"></div>
+      </aside>
+    </div>
+  </div>
+
+  <script>
+    const STATE = {
+      activeView: "all",
+      activeList: null,
+      activeTag: null,
+      search: "",
+      selectedId: "t1",
+      notesMode: "preview", /* 默认展示优雅排版后的阅读视图，点击即切编辑 */
+      showDone: true,
+      tasks: [
+        {
+          id: "t1", title: "GEO-1221任务安排", group: "today", status: "todo", priority: 1,
+          list: "收集箱", listColor: "#82b4f5", dateText: "12月21日 ~ 12月25日", tags: [], hasNotes: true,
+          notes: "上周目标：\n1、提升引用率/排名率/提及率；降低错答率；\n2、官网上线；\n3、缴退费sap对接完成；\n4、云枢对接完成；",
+          completedSubCount: 8,
+          subtasks: [
+            { id: "s1", title: "geo项目架构梳理", status: "in_progress", dateText: "12月21日 ~ 12月25日" },
+            { id: "s2", title: "博明视觉材料整理入库", status: "todo", dateText: "今天 ~ 明天" },
+            { id: "s3", title: "黑马内容发布", status: "in_progress", dateText: "今天 ~ 12月25日" }
+          ]
+        },
+        {
+          id: "t2", title: "黑马官网需要切换在1月3切换回去旧官网", group: "future", status: "todo", priority: 1,
+          list: "工作研发", listColor: "#6ecaa0", dateText: "12月31日 上午", tags: [], hasNotes: false,
+          notes: "提前验证回滚配置，1月3日早上执行切回。",
+          completedSubCount: 0, subtasks: []
+        },
+        { id: "d1", title: "下班去拿云吞香菜1紫菜1", group: "done", status: "done", priority: 2, list: "日常个人", listColor: "#b0a2f2", dateText: "12月21日", tags: [], hasNotes: false, notes: "", completedSubCount: 0, subtasks: [] },
+        { id: "d2", title: "立白日常维护脚本的整理", group: "done", status: "done", priority: 2, list: "工作研发", listColor: "#6ecaa0", dateText: "今天 11:00", tags: ["立白"], hasNotes: false, notes: "", completedSubCount: 0, subtasks: [] },
+        { id: "d3", title: "各项福利预算是扣减哪个年度的", group: "done", status: "done", priority: 2, list: "工作研发", listColor: "#6ecaa0", dateText: "今天", tags: ["立白"], hasNotes: false, notes: "", completedSubCount: 0, subtasks: [] },
+        { id: "d4", title: "立白系统，对接接口请求日志记录改造", group: "done", status: "done", priority: 2, list: "工作研发", listColor: "#6ecaa0", dateText: "今天", tags: ["立白"], hasNotes: true, notes: "统一请求日志拦截改造已完成并验证。", completedSubCount: 0, subtasks: [] }
+      ]
+    };
+
+    const DOCK_VIEWS = [
+      { id: "all", label: "全部" },
+      { id: "today", label: "今天" },
+      { id: "in_progress", label: "进行中" },
+      { id: "scheduled", label: "已排期" },
+      { id: "done", label: "已完成" }
+    ];
+    const LISTS = [
+      { name: "工作研发", color: "#6ecaa0" },
+      { name: "日常个人", color: "#b0a2f2" }
+    ];
+    const TAGS = ["立白", "缴退费"];
+
+    function checkIcon(s) {
+      if (s === "done") return `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><path d="M2.5 6.3L5 8.8l4.5-5.3"/></svg>`;
+      if (s === "in_progress") return `<svg width="10" height="10" viewBox="0 0 12 12"><path d="M6 1.6a4.4 4.4 0 0 1 0 8.8V1.6z" fill="currentColor"/></svg>`;
+      return "";
+    }
+
+    function renderDock() {
+      const openCnt = STATE.tasks.filter(t => t.status !== "done").length;
+      const doneCnt = STATE.tasks.filter(t => t.status === "done").length;
+      const todayCnt = STATE.tasks.filter(t => t.group === "today" && t.status !== "done").length;
+      const progCnt = STATE.tasks.reduce((a, t) => a + t.subtasks.filter(s => s.status === "in_progress").length, 0);
+      const cntMap = { all: openCnt, today: todayCnt, in_progress: progCnt, scheduled: openCnt, done: doneCnt };
+
+      document.getElementById("dockTabs").innerHTML = DOCK_VIEWS.map(v => `
+        <button class="dock-tab ${STATE.activeView === v.id ? "active" : ""}" data-view="${v.id}" type="button">
+          ${v.label} <span class="tab-badge">${cntMap[v.id]}</span>
+        </button>`).join("");
+
+      document.getElementById("listFilters").innerHTML = LISTS.map(l => `
+        <button class="filter-chip ${STATE.activeList === l.name ? "active" : ""}" data-list="${l.name}" type="button">
+          <i class="dot-xs" style="background:${l.color}"></i>${l.name}
+        </button>`).join("");
+
+      document.getElementById("tagFilters").innerHTML = TAGS.map(tag => `
+        <button class="filter-chip ${STATE.activeTag === tag ? "active" : ""}" data-tag="${tag}" type="button">#${tag}</button>`).join("");
+    }
+
+    function filtered() {
+      return STATE.tasks.filter(t => {
+        if (STATE.search && !t.title.toLowerCase().includes(STATE.search.toLowerCase())) return false;
+        if (STATE.activeList && t.list !== STATE.activeList) return false;
+        if (STATE.activeTag && !t.tags.includes(STATE.activeTag)) return false;
+        if (STATE.activeView === "today") return t.group === "today";
+        if (STATE.activeView === "in_progress") return t.status === "in_progress" || t.subtasks.some(s => s.status === "in_progress");
+        if (STATE.activeView === "done") return t.status === "done";
+        return true;
+      });
+    }
+
+    function renderJournal() {
+      const items = filtered();
+      const open = items.filter(t => t.status !== "done");
+      const done = items.filter(t => t.status === "done");
+      const vLabel = DOCK_VIEWS.find(v => v.id === STATE.activeView)?.label || "全部";
+      document.getElementById("edTitle").textContent = STATE.activeTag ? `#${STATE.activeTag}` : STATE.activeList ? STATE.activeList : `${vLabel}任务`;
+      document.getElementById("edSummary").textContent = `${open.length} 项待推进 · ${done.length} 项已完成`;
+
+      const today = open.filter(t => t.group === "today");
+      const future = open.filter(t => t.group !== "today");
+
+      let html = "";
+      if (today.length) {
+        html += `<div><div class="group-label"><span>今日推进 · ${today.length}</span></div>${today.map(renderItem).join("")}</div>`;
+      }
+      if (future.length) {
+        html += `<div style="margin-top:14px"><div class="group-label"><span>未来排期 · ${future.length}</span></div>${future.map(renderItem).join("")}</div>`;
+      }
+      if (done.length) {
+        html += `<div style="margin-top:16px">
+          <div class="group-label" id="toggleDone"><span>已完成 · ${done.length}</span><span style="font-weight:400;color:var(--ink-4)">${STATE.showDone ? "收起 ▴" : "展开 ▾"}</span></div>
+          ${STATE.showDone ? done.map(renderItem).join("") : ""}
+        </div>`;
+      }
+      document.getElementById("journalStream").innerHTML = html || `<div style="text-align:center;padding:48px;color:var(--ink-4)">当前筛选下没有任务</div>`;
+    }
+
+    function renderItem(t) {
+      const sel = STATE.selectedId === t.id;
+      if (t.subtasks.length) {
+        const total = t.subtasks.length + t.completedSubCount;
+        const doneSubs = t.completedSubCount + t.subtasks.filter(s => s.status === "done").length;
+        const pct = Math.round((doneSubs / total) * 100);
+        return `
+          <article class="proj-card ${sel ? "selected" : ""}" data-select="${t.id}">
+            <div class="proj-top">
+              <button class="circle-chk" data-p="${t.priority}" data-status="${t.status}" data-toggle="${t.id}" type="button">${checkIcon(t.status)}</button>
+              <div class="proj-info">
+                <div class="proj-title-row">
+                  <span class="proj-title">${t.title}</span>
+                  <span class="proj-date">${t.dateText}</span>
+                </div>
+                <div class="proj-prog-row">
+                  <div class="thin-bar"><div class="thin-fill" style="width:${pct}%"></div></div>
+                  <span class="prog-txt">${doneSubs}/${total} · ${pct}%</span>
+                </div>
+              </div>
+            </div>
+            <div class="airy-subs">
+              ${t.subtasks.map(s => `
+                <div class="airy-sub">
+                  <div class="airy-sub-l">
+                    <button class="circle-chk" data-status="${s.status}" data-toggle-sub="${t.id}:${s.id}" type="button">${checkIcon(s.status)}</button>
+                    <span class="airy-sub-name" style="${s.status === "done" ? "text-decoration:line-through;color:var(--ink-3)" : ""}">${s.title}</span>
+                  </div>
+                  <div class="airy-sub-r">
+                    ${s.status === "in_progress" ? `<span class="soft-badge"><i></i>进行中</span>` : ""}
+                    <span>${s.dateText}</span>
+                  </div>
+                </div>`).join("")}
+            </div>
+          </article>`;
+      }
+
+      const isDone = t.status === "done";
+      return `
+        <div class="flat-row ${sel ? "selected" : ""} ${isDone ? "done-item" : ""}" data-select="${t.id}">
+          <div class="flat-l">
+            <button class="circle-chk" data-p="${t.priority}" data-status="${t.status}" data-toggle="${t.id}" type="button">${checkIcon(t.status)}</button>
+            <span class="flat-title">${t.title}</span>
+          </div>
+          <div class="flat-r">
+            ${t.tags.map(tag => `<span class="tag-mini">#${tag}</span>`).join("")}
+            <span>${t.dateText}</span>
+          </div>
+        </div>`;
+    }
+
+    function renderSheet() {
+      const t = STATE.tasks.find(x => x.id === STATE.selectedId) || STATE.tasks[0];
+      if (!t) return;
+      const total = t.subtasks.length + t.completedSubCount;
+      const doneSubs = t.completedSubCount + t.subtasks.filter(s => s.status === "done").length;
+      const pct = total ? Math.round((doneSubs / total) * 100) : 0;
+      const stText = t.status === "done" ? "已完成" : t.status === "in_progress" ? "进行中" : "待办";
+      const prText = t.priority === 0 ? "高优先级" : t.priority === 1 ? "中优先级" : "常规";
+      const prCol = t.priority === 0 ? "var(--rose)" : t.priority === 1 ? "var(--amber)" : "var(--ink-3)";
+
+      const lines = t.notes.split("\n").filter(Boolean);
+      const rendered = lines.length
+        ? `<h4>${lines[0]}</h4>${lines.length > 1 ? `<ol>${lines.slice(1).map(l => `<li>${l.replace(/^\d+、/, "")}</li>`).join("")}</ol>` : ""}`
+        : `<span style="color:var(--ink-4)">点击右上角「编辑」补充任务说明或复盘笔记...</span>`;
+
+      document.getElementById("docSheet").innerHTML = `
+        <div class="sheet-accent-bar"></div>
+        <div class="sheet-header">
+          <span class="sheet-breadcrumb">
+            <i class="dot-xs" style="background:${t.listColor}"></i>
+            <span>${t.list}</span>
+            <span>/</span>
+            <span style="color:var(--ink-2)">任务文档</span>
+          </span>
+          <div class="sheet-actions">
+            <button class="sheet-btn" type="button">⤢ 全屏阅读</button>
+            <button class="sheet-btn del" type="button">删除</button>
+          </div>
+        </div>
+
+        <div class="sheet-scroll">
+          <div class="sheet-title-row">
+            <button class="circle-chk" data-p="${t.priority}" data-status="${t.status}" data-toggle="${t.id}" type="button">${checkIcon(t.status)}</button>
+            <input class="sheet-title" id="sTitle" value="${t.title}" />
+          </div>
+
+          <div class="meta-table">
+            <span class="mt-k">当前状态</span>
+            <span class="mt-v" data-toggle="${t.id}"><i class="dot-xs" style="background:var(--accent)"></i>${stText}</span>
+            <span class="mt-k">排期时间</span>
+            <span class="mt-v" style="color:var(--accent)">${t.dateText || "设置日期"}</span>
+            <span class="mt-k">优先级</span>
+            <span class="mt-v"><i class="dot-xs" style="background:${prCol}"></i>${prText}</span>
+            <span class="mt-k">所属标签</span>
+            <span class="mt-v" style="color:var(--ink-3)">${t.tags.length ? t.tags.map(x => "#" + x).join(" ") : "＋ 添加标签"}</span>
+          </div>
+
+          <div>
+            <div class="doc-notes-head">
+              <span class="doc-sec-title">任务备忘与目标</span>
+              <div class="pill-switch">
+                <button class="${STATE.notesMode === "preview" ? "active" : ""}" data-nmode="preview" type="button">阅读</button>
+                <button class="${STATE.notesMode === "edit" ? "active" : ""}" data-nmode="edit" type="button">编辑</button>
+              </div>
+            </div>
+            ${STATE.notesMode === "preview"
+              ? `<div class="doc-rendered">${rendered}</div>`
+              : `<textarea class="doc-edit-area" id="sNotes" placeholder="写下详细说明...">${t.notes}</textarea>`}
+          </div>
+
+          <div>
+            <div class="doc-notes-head">
+              <span class="doc-sec-title">拆解子任务 (${doneSubs}/${total})</span>
+              ${total ? `<span style="font-size:12px;color:var(--mint);font-weight:600">${pct}%</span>` : ""}
+            </div>
+            ${total ? `<div class="thin-bar"><div class="thin-fill" style="width:${pct}%"></div></div>` : ""}
+            <div class="check-list">
+              ${t.subtasks.map(s => `
+                <div class="check-row">
+                  <div class="check-row-l">
+                    <button class="circle-chk" data-status="${s.status}" data-toggle-sub="${t.id}:${s.id}" type="button">${checkIcon(s.status)}</button>
+                    <span style="font-size:13.5px;${s.status === "done" ? "text-decoration:line-through;color:var(--ink-3)" : ""}">${s.title}</span>
+                  </div>
+                  <div class="check-row-r">
+                    ${s.status === "in_progress" ? `<span class="soft-badge"><i></i>进行中</span>` : ""}
+                    <span>${s.dateText}</span>
+                  </div>
+                </div>`).join("")}
+            </div>
+            ${t.completedSubCount ? `<div style="font-size:11.5px;color:var(--ink-3);margin-top:8px">▸ 已归档子任务 · ${t.completedSubCount} 项</div>` : ""}
+            <div class="inline-add-sub">
+              <span style="color:var(--accent)">＋</span>
+              <input id="addSub" type="text" placeholder="输入子任务，回车创建..." />
+            </div>
+          </div>
+        </div>`;
+
+      document.getElementById("sTitle").addEventListener("input", e => { t.title = e.target.value; renderJournal(); });
+      document.getElementById("sNotes")?.addEventListener("input", e => { t.notes = e.target.value; });
+      document.getElementById("addSub").addEventListener("keydown", e => {
+        if (e.key === "Enter" && e.target.value.trim()) {
+          t.subtasks.push({ id: "s" + Date.now(), title: e.target.value.trim(), status: "todo", dateText: "今天" });
+          renderAll();
+        }
+      });
+    }
+
+    function nextSt(s) { return s === "todo" ? "in_progress" : s === "in_progress" ? "done" : "todo"; }
+    function renderAll() { renderDock(); renderJournal(); renderSheet(); }
+
+    document.addEventListener("click", e => {
+      const vb = e.target.closest("[data-view]");
+      if (vb) { STATE.activeView = vb.dataset.view; renderAll(); return; }
+      const lb = e.target.closest("[data-list]");
+      if (lb) { STATE.activeList = STATE.activeList === lb.dataset.list ? null : lb.dataset.list; renderAll(); return; }
+      const tb = e.target.closest("[data-tag]");
+      if (tb) { STATE.activeTag = STATE.activeTag === tb.dataset.tag ? null : tb.dataset.tag; renderAll(); return; }
+      const ts = e.target.closest("[data-toggle-sub]");
+      if (ts) {
+        e.stopPropagation();
+        const [tid, sid] = ts.dataset.toggleSub.split(":");
+        const sub = STATE.tasks.find(x => x.id === tid)?.subtasks.find(x => x.id === sid);
+        if (sub) sub.status = nextSt(sub.status);
+        renderAll(); return;
+      }
+      const tt = e.target.closest("[data-toggle]");
+      if (tt) {
+        e.stopPropagation();
+        const task = STATE.tasks.find(x => x.id === tt.dataset.toggle);
+        if (task) task.status = nextSt(task.status);
+        renderAll(); return;
+      }
+      const nm = e.target.closest("[data-nmode]");
+      if (nm) { STATE.notesMode = nm.dataset.nmode; renderSheet(); return; }
+      if (e.target.closest("#toggleDone")) { STATE.showDone = !STATE.showDone; renderJournal(); return; }
+      const sel = e.target.closest("[data-select]");
+      if (sel) { STATE.selectedId = sel.dataset.select; renderAll(); }
+    });
+
+    document.getElementById("searchBox").addEventListener("input", e => { STATE.search = e.target.value; renderJournal(); });
+    document.getElementById("quickAdd").addEventListener("keydown", e => {
+      if (e.key === "Enter" && e.target.value.trim()) {
+        const nt = { id: "t" + Date.now(), title: e.target.value.trim(), group: "today", status: "todo", priority: 1, list: "收集箱", listColor: "#82b4f5", dateText: "今天", tags: [], hasNotes: false, notes: "", completedSubCount: 0, subtasks: [] };
+        STATE.tasks.unshift(nt); STATE.selectedId = nt.id; e.target.value = ""; renderAll();
+      }
+    });
+
+    renderAll();
+  </script>
+</body>
+</html>
