@@ -42,8 +42,8 @@ interface TransferInfo { transferId: string; profileId: string; kind: "upload" |
 interface HistoryEntry { ts: number; profileId: string; profileName: string; source: "user" | "ai"; where: string; tool: string; cmd: string; exitCode: number | null; durationMs: number; blocked: boolean; reason: string; out: string }
 interface HostKeyInfo { host: string; port: number; keyType: string; keyTypeName: string; fingerprint: string; old?: { fingerprint: string; keyTypeName?: string; firstSeenAt?: number } }
 interface TermTab { id: string; streamId: string | null; profileId: string; title: string; label?: string; status: "opening" | "open" | "exited"; page: HTMLDivElement | null; term: Terminal | null; fit: FitAddon | null; search: SearchAddon | null; openedAt: number; lastExit?: string; needsSnapshot?: boolean; cachedScroll?: string; lastStreamId?: string }
-interface UploadJob { id: string; profileId: string; file: File; localName: string; remotePath: string; size: number; transferId: string; state: "queued" | "active" | "conflict" | "done" | "skipped" | "error" | "cancelled"; seq: number; offset: number; unacked: Set<number>; startAt: number; note: string; error?: string; ended?: boolean; pumping?: boolean }
-interface DirectTransferJob { id: string; profileId: string; kind: "upload" | "download"; localPath: string; remotePath: string; localName: string; size: number; transferId: string; state: "queued" | "active" | "conflict" | "done" | "skipped" | "error" | "cancelled"; note: string; error?: string }
+interface UploadJob { id: string; profileId: string; file: File; localName: string; remotePath: string; size: number; transferId: string; state: "queued" | "active" | "conflict" | "done" | "skipped" | "error" | "cancelled"; seq: number; offset: number; unacked: Set<number>; startAt: number; note: string; error?: string; ended?: boolean; pumping?: boolean; createdAt: number }
+interface DirectTransferJob { id: string; profileId: string; kind: "upload" | "download"; localPath: string; remotePath: string; localName: string; size: number; transferId: string; state: "queued" | "active" | "conflict" | "done" | "skipped" | "error" | "cancelled"; note: string; error?: string; dirReady?: boolean; createdAt: number }
 interface SecretsMap { [profileId: string]: { password?: string; passphrase?: string; privateKey?: string } }
 
 const $ = <T extends Element = HTMLElement>(s: string, r: ParentNode = document) => r.querySelector(s) as T | null;
@@ -183,6 +183,9 @@ const state = {
   directJobs: new Map<string, DirectTransferJob>(),
   directQueue: [] as DirectTransferJob[],
   directRunning: 0,
+  xferFilter: "all" as "all" | "active" | "done" | "error",
+  xferConcurrency: 6,
+  xferBatch: null as { total: number; done: number; error: number; skipped: number; cancelled: number; kind?: "upload" | "download"; singleName?: string; singleSize?: number } | null,
   settings: { confirmDangerousCommand: true, aiDefaultPolicy: "auto" as "auto" | AiPolicy, aiMaskHost: true, scrollbackLines: 10000, copyOnSelect: false, keepaliveSec: 15, maxDownloadMiB: 512 },
   placement: "mainTab" as "mainTab" | "sidebar",
   layout: "wide" as "wide" | "medium" | "narrow",
@@ -235,10 +238,14 @@ async function saveSecretsMap(map: SecretsMap): Promise<void> {
 }
 
 /* ── UI helpers ── */
-function showToast(msg: string, tone: "" | "ok" | "err" | "warn" | "ai" = "", action?: { label: string; onClick: () => void }) {
+function showToast(msg: string, tone: "" | "ok" | "err" | "warn" | "ai" = "", action?: { label: string; onClick: () => void }, opts?: { key?: string }) {
   const wrap = $("#toastWrap"); if (!wrap) return;
+  if (opts?.key) {
+    wrap.querySelectorAll<HTMLElement>(`.toast[data-tkey="${opts.key}"]`).forEach((old) => old.remove());
+  }
   const el = document.createElement("div");
   el.className = `toast ${tone}`;
+  if (opts?.key) el.dataset.tkey = opts.key;
   el.innerHTML = `${icon(tone === "err" ? "alert" : tone === "ai" ? "sparkles" : tone === "warn" ? "alert" : "check", "ic-sm", "ti")}<span>${esc(msg)}</span>${action ? `<button class="act" type="button">${esc(action.label)}</button>` : ""}`;
   if (action) ($(".act", el) as HTMLButtonElement).addEventListener("click", () => { action.onClick(); el.remove(); });
   wrap.appendChild(el);
@@ -1287,55 +1294,302 @@ async function completePath(value: string): Promise<string> {
   return dirPart + out + (names.length === 1 && hit && (isDirEntry(hit) || (hit.type === "link" && !hit.linkTo)) ? "/" : "");
 }
 /* ── Rendering: transfers / history / dock / status ── */
+const directJobByTid = new Map<string, DirectTransferJob>();
+const uploadJobByTid = new Map<string, UploadJob>();
+function findDirectJob(id: string): DirectTransferJob | undefined {
+  return state.directJobs.get(id) || directJobByTid.get(id);
+}
+function findUploadJob(id: string): UploadJob | undefined {
+  return state.uploads.get(id) || uploadJobByTid.get(id);
+}
+
+const XFER_ROW_H = 46;
+const XFER_STATE_RANK: Record<string, number> = { conflict: 0, active: 1, error: 2, queued: 3, cancelled: 4, done: 5, skipped: 6 };
+let xferRenderTimer = 0;
+let xferScrollRaf = 0;
+let xferScrollIdleTimer = 0;
+let xferScrollingUntil = 0;
+let xferNeedsRefreshAfterScroll = false;
+let xferBarSig = "";
+let xferFilteredRows: Array<TransferInfo & { queued?: boolean }> = [];
+let xferRowPool: HTMLDivElement[] = [];
+let xferDomReady = false;
+let xferBarEl: HTMLDivElement | null = null;
+let xferListWrapEl: HTMLDivElement | null = null;
+let xferSpacerEl: HTMLDivElement | null = null;
+let xferViewportEl: HTMLDivElement | null = null;
+let xferEmptyEl: HTMLDivElement | null = null;
+
+function ensureXferDom() {
+  if (xferDomReady) return;
+  const dock = $("#dockXfer")!;
+  dock.innerHTML = `<div class="xfer-bar" id="xferBar" style="display:none"></div><div class="xfer-list-wrap" id="xferListWrap" style="display:none"><div class="xfer-spacer" id="xferSpacer"><div class="xfer-viewport" id="xferViewport"></div></div></div><div class="xfer-empty" id="xferEmpty">暂无传输 · 在「文件传输」视图中拖拽文件或点击「上传/下载」</div>`;
+  xferBarEl = $<HTMLDivElement>("#xferBar", dock);
+  xferListWrapEl = $<HTMLDivElement>("#xferListWrap", dock);
+  xferSpacerEl = $<HTMLDivElement>("#xferSpacer", dock);
+  xferViewportEl = $<HTMLDivElement>("#xferViewport", dock);
+  xferEmptyEl = $<HTMLDivElement>("#xferEmpty", dock);
+  xferRowPool = [];
+  xferBarSig = "";
+  xferListWrapEl?.addEventListener("scroll", () => {
+    xferScrollingUntil = Date.now() + 220;
+    if (!xferScrollRaf) {
+      xferScrollRaf = requestAnimationFrame(() => {
+        xferScrollRaf = 0;
+        renderXferViewport();
+      });
+    }
+    if (xferScrollIdleTimer) window.clearTimeout(xferScrollIdleTimer);
+    xferScrollIdleTimer = window.setTimeout(() => {
+      xferScrollIdleTimer = 0;
+      if (xferNeedsRefreshAfterScroll) {
+        xferNeedsRefreshAfterScroll = false;
+        renderXfer({ forceList: true });
+      }
+    }, 240);
+  }, { passive: true });
+  if (xferListWrapEl && typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(() => {
+      if (state.dock === "xfer") renderXferViewport();
+    }).observe(xferListWrapEl);
+  }
+  xferDomReady = true;
+}
+
+function scheduleRenderXfer() {
+  if (xferRenderTimer) return;
+  xferRenderTimer = window.setTimeout(() => { xferRenderTimer = 0; renderXfer(); }, 200);
+}
 function allXferRows(): Array<TransferInfo & { queued?: boolean }> {
   const rows: Array<TransferInfo & { queued?: boolean }> = [];
   for (const t of state.transfers.values()) rows.push(t);
-  for (const j of state.uploads.values()) if (!j.transferId && j.state === "queued") rows.push({ transferId: j.id, profileId: j.profileId, kind: "upload", localName: j.localName, remotePath: j.remotePath, total: j.size, done: 0, state: "queued", speed: 0, error: j.error || "", startedAt: 0, finishedAt: 0, note: j.note, queued: true });
-  for (const j of state.directJobs.values()) if (!j.transferId && j.state === "queued") rows.push({ transferId: j.id, profileId: j.profileId, kind: j.kind, localName: j.localName, localPath: j.localPath, remotePath: j.remotePath, direct: true, total: j.size, done: 0, state: "queued", speed: 0, error: j.error || "", startedAt: 0, finishedAt: 0, note: j.note, queued: true });
-  return rows.sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
+  for (const j of state.uploads.values()) {
+    if (!j.transferId && (j.state === "queued" || j.state === "error" || j.state === "cancelled")) {
+      rows.push({ transferId: j.id, profileId: j.profileId, kind: "upload", localName: j.localName, remotePath: j.remotePath, total: j.size, done: 0, state: j.state, speed: 0, error: j.error || "", startedAt: j.createdAt || 0, finishedAt: 0, note: j.note, queued: j.state === "queued" });
+    }
+  }
+  for (const j of state.directJobs.values()) {
+    if (!j.transferId && (j.state === "queued" || j.state === "error" || j.state === "cancelled")) {
+      rows.push({ transferId: j.id, profileId: j.profileId, kind: j.kind, localName: j.localName, localPath: j.localPath, remotePath: j.remotePath, direct: true, total: j.size, done: 0, state: j.state, speed: 0, error: j.error || "", startedAt: j.createdAt || 0, finishedAt: 0, note: j.note, queued: j.state === "queued" });
+    }
+  }
+  return rows.sort((a, b) => {
+    const ra = XFER_STATE_RANK[a.state] ?? 9;
+    const rb = XFER_STATE_RANK[b.state] ?? 9;
+    if (ra !== rb) return ra - rb;
+    return (b.startedAt || 0) - (a.startedAt || 0);
+  });
 }
-function renderXfer() {
-  const rows = allXferRows();
-  const el = $("#dockXfer")!;
-  el.innerHTML = rows.length ? rows.map((t) => {
+function canRetryTransfer(t: TransferInfo): boolean {
+  if (t.state !== "error" && t.state !== "cancelled") return false;
+  if (findDirectJob(t.transferId)) return true;
+  if (findUploadJob(t.transferId)) return true;
+  if (t.kind === "download" && !t.direct && t.profileId && t.remotePath) return true;
+  return false;
+}
+function buildXferRowInner(t: TransferInfo, pct: number, retryable: boolean): string {
+  const live = t.state === "active";
+  const remain = live && t.speed > 0 ? `剩余 ${Math.max(0, (t.total - t.done) / t.speed).toFixed(0)} s` : "";
+  const st = t.state === "done" ? "✓ 已完成" : t.state === "error" ? "失败" : t.state === "cancelled" ? "已取消" : t.state === "skipped" ? "已跳过" : t.state === "conflict" ? "等待处理冲突" : t.state === "queued" ? "排队中" : "";
+  const isUp = t.kind === "upload";
+  const fromLabel = isUp ? (t.localPath || t.localName) : t.remotePath;
+  const toLabel = isUp ? t.remotePath : (t.localPath || t.localName);
+  const statusSpan = t.error
+    ? `<span class="err" title="${esc(t.error)}">${st ? st + " · " : ""}${esc(t.error)}</span>`
+    : live
+      ? `<span class="sp">${t.speed ? (t.speed / 1048576).toFixed(1) + " MB/s" : "…"}</span>${remain ? `<span>${remain}</span>` : ""}`
+      : `<span class="sp">${st}${t.state === "done" && t.finishedAt && t.startedAt ? " · " + fmtDur(t.finishedAt - t.startedAt) : ""}</span>`;
+  return `<span class="xd" title="${isUp ? "上传：本地 → 远程" : "下载：远程 → 本地"}">${icon(isUp ? "upload" : "download")}</span>
+    <div style="min-width:0"><div class="xf-name"><span class="nm" title="${esc(fromLabel)}">${esc(t.localName)}</span>${icon("arrowRight", "ic-xs")}<span class="to" title="${esc(toLabel)}">${esc(toLabel)}</span></div>
+    <div class="xf-meta"><span>${fmtSize(t.done)} / ${fmtSize(t.total)}</span>${t.note ? `<span>${esc(t.note)}</span>` : ""}${statusSpan}${t.state === "conflict" ? `<button class="btn-secondary-sm" data-xact="resolve" type="button" style="padding:1px 7px">处理</button>` : ""}</div></div>
+    <div class="right"><div class="progress ${t.state === "done" ? "done" : t.state === "error" ? "error" : ""}"><i style="width:${pct}%"></i></div><span class="pct ${live ? "" : "st"}">${live ? pct + "%" : ""}</span>
+    <span class="xf-acts">${live || t.state === "conflict" || t.state === "queued" ? `<button class="icon-btn" data-xact="cancel" type="button" title="取消">${icon("x", "ic-xs")}</button>` : `${retryable ? `<button class="btn-retry-sm" data-xact="retry" type="button" title="重新传输">${icon("refresh", "ic-xs")}重传</button>` : ""}<button class="icon-btn" data-xact="clear" type="button" title="清除">${icon("trash", "ic-xs")}</button>`}</span></div>`;
+}
+function renderXferViewport() {
+  if (!xferDomReady || !xferListWrapEl || !xferViewportEl) return;
+  const rows = xferFilteredRows;
+  if (!rows.length) {
+    for (const el of xferRowPool) { el.style.display = "none"; el.dataset.xid = ""; el.dataset.sig = ""; }
+    return;
+  }
+  const scrollTop = xferListWrapEl.scrollTop;
+  const viewH = xferListWrapEl.clientHeight || 220;
+  const start = Math.max(0, Math.floor(scrollTop / XFER_ROW_H) - 4);
+  const end = Math.min(rows.length, Math.ceil((scrollTop + viewH) / XFER_ROW_H) + 5);
+  const needed = end - start;
+  while (xferRowPool.length < needed) {
+    const div = document.createElement("div");
+    div.className = "xfer-row";
+    div.style.display = "none";
+    xferViewportEl.appendChild(div);
+    xferRowPool.push(div);
+  }
+  for (let slot = 0; slot < needed; slot++) {
+    const idx = start + slot;
+    const raw = rows[idx];
+    const t = state.transfers.get(raw.transferId) || raw;
+    const el = xferRowPool[slot];
+    const y = idx * XFER_ROW_H;
+    if (el.dataset.y !== String(y)) {
+      el.dataset.y = String(y);
+      el.style.transform = `translateY(${y}px)`;
+    }
     const pct = t.total ? Math.min(100, Math.round((t.done / t.total) * 100)) : (t.state === "done" ? 100 : 0);
-    const live = t.state === "active";
-    const remain = live && t.speed > 0 ? `剩余 ${Math.max(0, (t.total - t.done) / t.speed).toFixed(0)} s` : "";
-    const st = t.state === "done" ? "✓ 已完成" : t.state === "error" ? "失败" : t.state === "cancelled" ? "已取消" : t.state === "skipped" ? "已跳过" : t.state === "conflict" ? "等待处理冲突" : t.state === "queued" ? "排队中" : "";
-    const isUp = t.kind === "upload";
-    const fromLabel = isUp ? (t.localPath || t.localName) : t.remotePath;
-    const toLabel = isUp ? t.remotePath : (t.localPath || t.localName);
-    return `<div class="xfer-row ${isUp ? "up" : "down"}" data-xid="${esc(t.transferId)}">
-      <span class="xd" title="${isUp ? "上传：本地 → 远程" : "下载：远程 → 本地"}">${icon(isUp ? "upload" : "download")}</span>
-      <div style="min-width:0"><div class="xf-name"><span class="nm" title="${esc(fromLabel)}">${esc(t.localName)}</span>${icon("arrowRight", "ic-xs")}<span class="to" title="${esc(toLabel)}">${esc(toLabel)}</span></div>
-      <div class="xf-meta"><span>${fmtSize(t.done)} / ${fmtSize(t.total)}</span>${t.note ? `<span>${esc(t.note)}</span>` : ""}${live ? `<span class="sp">${t.speed ? (t.speed / 1048576).toFixed(1) + " MB/s" : "…"}</span><span>${remain}</span>` : `<span class="sp">${st}${t.state === "done" && t.finishedAt && t.startedAt ? " · " + fmtDur(t.finishedAt - t.startedAt) : ""}</span>`}${t.state === "conflict" ? `<button class="btn-secondary-sm" data-xact="resolve" type="button" style="padding:1px 7px">处理</button>` : ""}</div>
-      ${t.error ? `<div class="xf-meta"><span class="err">${esc(t.error)}</span></div>` : ""}</div>
-      <div class="right"><div class="progress ${t.state === "done" ? "done" : t.state === "error" ? "error" : ""}"><i style="width:${pct}%"></i></div><span class="pct ${live ? "" : "st"}">${live ? pct + "%" : ""}</span>
-      <span class="xf-acts">${live || t.state === "conflict" || t.state === "queued" ? `<button class="icon-btn" data-xact="cancel" type="button" title="取消">${icon("x", "ic-xs")}</button>` : `<button class="icon-btn" data-xact="clear" type="button" title="清除">${icon("trash", "ic-xs")}</button>`}</span></div>
-    </div>`;
-  }).join("") : `<div class="xfer-empty">暂无传输 · 在「文件传输」视图中拖拽文件或点击「上传/下载」</div>`;
+    const retryable = canRetryTransfer(t);
+    const speedBucket = t.state === "active" ? Math.round((t.speed || 0) / 20480) : 0;
+    const sig = `${t.transferId}|${t.state}|${pct}|${t.done}|${t.total}|${speedBucket}|${t.error || ""}|${retryable ? 1 : 0}|${t.finishedAt ? 1 : 0}`;
+    if (el.dataset.sig !== sig) {
+      el.dataset.sig = sig;
+      el.dataset.xid = t.transferId;
+      el.className = `xfer-row ${t.kind === "upload" ? "up" : "down"}${t.state === "error" ? " is-err" : ""}`;
+      el.innerHTML = buildXferRowInner(t, pct, retryable);
+    }
+    if (el.style.display === "none") el.style.display = "";
+  }
+  for (let slot = needed; slot < xferRowPool.length; slot++) {
+    const el = xferRowPool[slot];
+    if (el.style.display !== "none") {
+      el.style.display = "none";
+      el.dataset.xid = "";
+      el.dataset.sig = "";
+    }
+  }
+}
+function computeXferStats() {
+  let total = 0, doneCnt = 0, errCnt = 0, activeCnt = 0, queuedCnt = 0, cancelCnt = 0, skipCnt = 0;
+  let totalBytes = 0, doneBytes = 0, totalSpeed = 0;
+  const countOne = (st: string, tot: number, dn: number, spd: number) => {
+    total++;
+    if (st === "done") doneCnt++;
+    else if (st === "error") errCnt++;
+    else if (st === "active" || st === "conflict") activeCnt++;
+    else if (st === "queued") queuedCnt++;
+    else if (st === "cancelled") cancelCnt++;
+    else if (st === "skipped") skipCnt++;
+    if (st !== "cancelled" && st !== "skipped") {
+      totalBytes += tot || 0;
+      doneBytes += st === "done" ? (tot || dn || 0) : Math.min(tot || dn || 0, dn || 0);
+    }
+    if (st === "active") totalSpeed += spd || 0;
+  };
+  for (const t of state.transfers.values()) countOne(t.state, t.total, t.done, t.speed);
+  for (const j of state.uploads.values()) if (!j.transferId && (j.state === "queued" || j.state === "error" || j.state === "cancelled")) countOne(j.state, j.size, 0, 0);
+  for (const j of state.directJobs.values()) if (!j.transferId && (j.state === "queued" || j.state === "error" || j.state === "cancelled")) countOne(j.state, j.size, 0, 0);
+  return { total, doneCnt, errCnt, activeCnt, queuedCnt, cancelCnt, skipCnt, inFlightCnt: activeCnt + queuedCnt, totalBytes, doneBytes, totalSpeed };
+}
+function renderXfer(opts?: { forceList?: boolean }) {
+  if (xferRenderTimer) { window.clearTimeout(xferRenderTimer); xferRenderTimer = 0; }
+  const s = computeXferStats();
   const cnt = $("#xferCount")!;
-  cnt.textContent = String(rows.filter((t) => t.state !== "done" && t.state !== "skipped").length);
-  cnt.classList.toggle("live", rows.some((t) => t.state === "active"));
+  if (s.inFlightCnt > 0) {
+    cnt.textContent = String(s.inFlightCnt);
+    cnt.classList.add("live");
+    cnt.classList.remove("has-err");
+  } else if (s.errCnt > 0) {
+    cnt.textContent = String(s.errCnt);
+    cnt.classList.remove("live");
+    cnt.classList.add("has-err");
+  } else {
+    cnt.textContent = "0";
+    cnt.classList.remove("live", "has-err");
+  }
   renderDockHead();
+  if (state.dock !== "xfer") return;
+
+  ensureXferDom();
+  const barEl = xferBarEl!, wrapEl = xferListWrapEl!, spacerEl = xferSpacerEl!, emptyEl = xferEmptyEl!;
+  if (!s.total) {
+    barEl.style.display = "none";
+    wrapEl.style.display = "none";
+    emptyEl.style.display = "";
+    emptyEl.textContent = "暂无传输 · 在「文件传输」视图中拖拽文件或点击「上传/下载」";
+    xferFilteredRows = [];
+    xferBarSig = "";
+    renderXferViewport();
+    return;
+  }
+
+  const overallPct = s.totalBytes > 0 ? Math.min(100, Math.round((s.doneBytes / s.totalBytes) * 100)) : Math.round(((s.doneCnt + s.skipCnt) / s.total) * 100);
+  const overallCls = s.inFlightCnt === 0 && s.errCnt === 0 && s.doneCnt > 0 ? "done" : s.errCnt > 0 ? "has-err" : "";
+  const speedStr = s.totalSpeed > 0 ? (s.totalSpeed / 1048576).toFixed(1) : "";
+  const barSig = `${state.xferFilter}|${s.total}|${s.doneCnt}|${s.errCnt}|${s.activeCnt}|${s.queuedCnt}|${s.cancelCnt}|${s.skipCnt}|${overallPct}|${fmtSize(s.doneBytes)}|${fmtSize(s.totalBytes)}|${speedStr}`;
+  barEl.style.display = "";
+  if (barSig !== xferBarSig) {
+    xferBarSig = barSig;
+    barEl.innerHTML = `<div class="xfer-stats">
+        <span class="xfer-stat" title="本次队列文件总数">总计 <b id="xferStatTotal">${s.total}</b></span>
+        <span class="xfer-stat ok" title="传输成功数">成功 <b id="xferStatDone">${s.doneCnt}</b></span>
+        <span class="xfer-stat err" title="传输失败数">失败 <b id="xferStatErr">${s.errCnt}</b></span>
+        ${s.inFlightCnt ? `<span class="xfer-stat live">进行中 <b>${s.activeCnt}</b>${s.queuedCnt ? ` · 排队 <b>${s.queuedCnt}</b>` : ""}</span>` : ""}
+        <div class="xfer-overall ${overallCls}" title="总进度 ${overallPct}%"><i style="width:${overallPct}%"></i></div>
+        <span class="xfer-stat">${fmtSize(s.doneBytes)} / ${fmtSize(s.totalBytes)}${speedStr ? ` · <b>${speedStr} MB/s</b>` : ""}</span>
+      </div>
+      <div class="filter-pills">
+        <button class="pill ${state.xferFilter === "all" ? "active" : ""}" data-xfilter="all" type="button">全部 ${s.total}</button>
+        <button class="pill ${state.xferFilter === "active" ? "active" : ""}" data-xfilter="active" type="button">进行中 ${s.inFlightCnt}</button>
+        <button class="pill ok ${state.xferFilter === "done" ? "active" : ""}" data-xfilter="done" type="button">成功 ${s.doneCnt + s.skipCnt}</button>
+        <button class="pill err ${state.xferFilter === "error" ? "active" : ""}" data-xfilter="error" type="button">失败 ${s.errCnt + s.cancelCnt}</button>
+      </div>
+      <span class="spacer"></span>
+      ${s.errCnt > 0 ? `<button class="btn-retry-sm" id="btnXferRetryAll" type="button" title="重新上传/下载所有失败项">${icon("refresh", "ic-xs")}重传失败 (${s.errCnt})</button>` : ""}
+      ${s.doneCnt + s.skipCnt + s.cancelCnt > 0 ? `<button class="btn-secondary-sm" id="btnXferClearDone" type="button">清除已完成</button>` : ""}`;
+  }
+
+  // Defer re-sorting while the user is actively scrolling so rows never jump under their pointer.
+  if (!opts?.forceList && Date.now() < xferScrollingUntil) {
+    xferNeedsRefreshAfterScroll = true;
+    renderXferViewport();
+    return;
+  }
+
+  const allRows = allXferRows();
+  xferFilteredRows = allRows.filter((r) => {
+    if (state.xferFilter === "active") return r.state === "active" || r.state === "queued" || r.state === "conflict";
+    if (state.xferFilter === "done") return r.state === "done" || r.state === "skipped";
+    if (state.xferFilter === "error") return r.state === "error" || r.state === "cancelled";
+    return true;
+  });
+
+  if (!xferFilteredRows.length) {
+    wrapEl.style.display = "none";
+    emptyEl.style.display = "";
+    emptyEl.textContent = "当前筛选下暂无传输记录";
+    renderXferViewport();
+    return;
+  }
+
+  emptyEl.style.display = "none";
+  wrapEl.style.display = "";
+  const totalH = xferFilteredRows.length * XFER_ROW_H;
+  if (spacerEl.style.height !== `${totalH}px`) spacerEl.style.height = `${totalH}px`;
+  if (wrapEl.scrollTop > totalH) wrapEl.scrollTop = Math.max(0, totalH - (wrapEl.clientHeight || 200));
+  renderXferViewport();
 }
 function upsertTransfer(t: Partial<TransferInfo> & { transferId: string }) {
   const prev = state.transfers.get(t.transferId);
   const merged: TransferInfo = { ...(prev || { profileId: "", kind: "upload", localName: "", remotePath: "", total: 0, done: 0, state: "pending", speed: 0, error: "", startedAt: 0, finishedAt: 0 }), ...t, kind: t.kind || prev?.kind || "upload" };
   state.transfers.set(t.transferId, merged);
-  const job = [...state.uploads.values()].find((j) => j.transferId === t.transferId);
-  if (job && typeof t.state === "string" && t.state !== "active" && t.state !== "conflict") job.state = t.state as UploadJob["state"];
-  const dj = [...state.directJobs.values()].find((j) => j.transferId === t.transferId);
-  if (dj && typeof t.state === "string" && t.state !== "active" && t.state !== "conflict") dj.state = t.state as DirectTransferJob["state"];
-  renderXfer();
+  const job = uploadJobByTid.get(t.transferId);
+  if (job && typeof t.state === "string" && t.state !== "active" && t.state !== "conflict") { job.state = t.state as UploadJob["state"]; if (t.error !== undefined) job.error = t.error; }
+  const dj = directJobByTid.get(t.transferId);
+  if (dj && typeof t.state === "string" && t.state !== "active" && t.state !== "conflict") { dj.state = t.state as DirectTransferJob["state"]; if (t.error !== undefined) dj.error = t.error; }
+  if (merged.state === "conflict") renderXfer({ forceList: true });
+  else scheduleRenderXfer();
 }
 function removeTransfer(id: string) {
   state.transfers.delete(id);
-  const j = [...state.uploads.values()].find((x) => x.transferId === id || x.id === id);
-  if (j) state.uploads.delete(j.id);
-  const dj = [...state.directJobs.values()].find((x) => x.transferId === id || x.id === id);
-  if (dj) state.directJobs.delete(dj.id);
-  renderXfer();
+  const j = findUploadJob(id);
+  if (j) { if (j.transferId) uploadJobByTid.delete(j.transferId); state.uploads.delete(j.id); }
+  const dj = findDirectJob(id);
+  if (dj) { if (dj.transferId) directJobByTid.delete(dj.transferId); state.directJobs.delete(dj.id); }
+  renderXfer({ forceList: true });
+}
+function clearDoneTransfers() {
+  const doneStates = new Set(["done", "skipped", "cancelled"]);
+  for (const [id, t] of Array.from(state.transfers.entries())) if (doneStates.has(t.state)) state.transfers.delete(id);
+  for (const [id, j] of Array.from(state.uploads.entries())) if (doneStates.has(j.state)) { if (j.transferId) uploadJobByTid.delete(j.transferId); state.uploads.delete(id); }
+  for (const [id, j] of Array.from(state.directJobs.entries())) if (doneStates.has(j.state)) { if (j.transferId) directJobByTid.delete(j.transferId); state.directJobs.delete(id); }
+  renderXfer({ forceList: true });
 }
 async function loadHistory() {
   try { state.hist = await req<HistoryEntry[]>("history.list", { limit: 300 }); } catch { /* ignore */ }
@@ -1365,7 +1619,17 @@ function renderHist() {
 function renderDockHead() {
   const head = $("#dockHead")!;
   const d = state.dock;
-  head.innerHTML = d === "none" ? "" : `<span style="font-size:11px;color:var(--content-faint);padding:0 8px 5px">${d === "xfer" ? "传输队列 · 并发 2 · 分块 64 KiB" : "命令历史 · 全量审计（含 AI 调用）"}</span><span class="spacer"></span><button class="dock-tab active" data-dockswap="1" type="button" title="切换 传输 / 历史">${icon("chevD", "ic-xs")}</button><button class="dock-tab" data-docktab="none" type="button" title="关闭坞">${icon("x", "ic-xs")}</button>`;
+  if (head.dataset.renderedDock !== d) {
+    head.dataset.renderedDock = d;
+    if (d === "none") { head.innerHTML = ""; return; }
+    const concHtml = d === "xfer"
+      ? `<label class="dock-conc" title="同时传输的文件并发数">并发 <select id="xferConcSel">${[2, 4, 6, 8, 12].map((n) => `<option value="${n}"${state.xferConcurrency === n ? " selected" : ""}>${n}</option>`).join("")}</select></label>`
+      : "";
+    head.innerHTML = `<span style="font-size:11px;color:var(--content-faint);padding:0 8px 5px">${d === "xfer" ? "传输队列 · 64 KiB × 4路流水线" : "命令历史 · 全量审计（含 AI 调用）"}</span><span class="spacer"></span>${concHtml}<button class="dock-tab active" data-dockswap="1" type="button" title="切换 传输 / 历史">${icon("chevD", "ic-xs")}</button><button class="dock-tab" data-docktab="none" type="button" title="关闭坞">${icon("x", "ic-xs")}</button>`;
+  } else if (d === "xfer") {
+    const sel = $<HTMLSelectElement>("#xferConcSel");
+    if (sel && sel.value !== String(state.xferConcurrency)) sel.value = String(state.xferConcurrency);
+  }
 }
 function setDock(d: "none" | "xfer" | "hist") {
   state.dock = d;
@@ -1373,6 +1637,10 @@ function setDock(d: "none" | "xfer" | "hist") {
   $("#tabXfer")!.classList.toggle("active", d === "xfer");
   $("#tabHist")!.classList.toggle("active", d === "hist");
   renderDockHead();
+  if (d === "xfer") {
+    renderXfer({ forceList: true });
+    requestAnimationFrame(() => renderXferViewport());
+  }
   persistLayoutDebounced();
   requestAnimationFrame(() => fitActive());
 }
@@ -2106,6 +2374,67 @@ async function tailInTerminal(entry: FileEntry, follow = false) {
 let conflictAllChoice: string | null = null;
 let conflictPromptLock: Promise<void> = Promise.resolve();
 const directDoneWaiters = new Map<string, () => void>();
+let xferNeedsRemoteRefresh = false;
+let xferNeedsLocalRefresh = false;
+
+function isXferBusy(): boolean {
+  return state.directRunning > 0 || state.directQueue.length > 0 || state.uploading > 0 || state.uploadQueue.length > 0;
+}
+function trackBatchStart(count: number, kind?: "upload" | "download", singleName?: string, singleSize?: number) {
+  if (state.xferBatch) {
+    state.xferBatch.total += count;
+    state.xferBatch.singleName = undefined;
+  } else if (count >= 1) {
+    state.xferBatch = { total: count, done: 0, error: 0, skipped: 0, cancelled: 0, kind, singleName: count === 1 ? singleName : undefined, singleSize: count === 1 ? singleSize : undefined };
+  }
+}
+function recordBatchOutcome(kind: "done" | "error" | "skipped" | "cancelled") {
+  if (!state.xferBatch) return;
+  state.xferBatch[kind]++;
+}
+function maybeFinishBatch() {
+  if (isXferBusy()) return;
+  for (const t of state.transfers.values()) if (t.state === "active" || t.state === "conflict") return;
+  if (xferNeedsRemoteRefresh) { xferNeedsRemoteRefresh = false; scheduleFilesRefresh(); }
+  if (xferNeedsLocalRefresh) { xferNeedsLocalRefresh = false; scheduleLocalRefresh(); }
+  if (!state.xferBatch) return;
+  const b = state.xferBatch;
+  state.xferBatch = null;
+  const verb = b.kind === "download" ? "下载" : "上传";
+  if (b.error > 0) {
+    showToast(b.total === 1 && b.singleName ? `${verb} ${b.singleName} 失败（可在传输队列重传）` : `批量传输完成：成功 ${b.done}，失败 ${b.error}${b.skipped ? `，跳过 ${b.skipped}` : ""}（可点击重传）`, b.done > 0 ? "warn" : "err", undefined, { key: "xfer" });
+  } else if (b.done > 0 || b.skipped > 0) {
+    if (b.total === 1 && b.done === 1 && b.singleName) {
+      showToast(`${verb}完成：${b.singleName}${b.singleSize ? `（${fmtSize(b.singleSize)}）` : ""}`, "ok", undefined, { key: "xfer" });
+    } else if (b.done > 0) {
+      showToast(`批量传输完成：成功 ${b.done} 个文件${b.skipped ? `（跳过 ${b.skipped}）` : ""}`, "ok", undefined, { key: "xfer" });
+    }
+  }
+  renderXfer({ forceList: true });
+}
+async function mkdirParallel(dirs: string[], makeOne: (d: string) => Promise<void>, conc: number) {
+  if (!dirs.length) return;
+  const byDepth = new Map<number, string[]>();
+  for (const d of dirs) {
+    const depth = d.split("/").filter(Boolean).length;
+    let arr = byDepth.get(depth);
+    if (!arr) { arr = []; byDepth.set(depth, arr); }
+    arr.push(d);
+  }
+  const depths = Array.from(byDepth.keys()).sort((a, b) => a - b);
+  const limit = Math.max(4, Math.min(conc, 8));
+  for (const depth of depths) {
+    const list = byDepth.get(depth)!;
+    let idx = 0;
+    const workers = Array.from({ length: Math.min(limit, list.length) }, async () => {
+      while (idx < list.length) {
+        const d = list[idx++];
+        await makeOne(d).catch(() => undefined);
+      }
+    });
+    await Promise.all(workers);
+  }
+}
 
 async function enqueueLocalUploads(localPaths: string[], targetRemoteDir?: string) {
   const p = activeProfile(); if (!p || !isConnected(p.id)) { showToast("请先连接服务器", "warn"); return; }
@@ -2113,26 +2442,28 @@ async function enqueueLocalUploads(localPaths: string[], targetRemoteDir?: strin
   if (!localPaths.length) return;
   try {
     const exp = await req<{ dirs: string[]; files: Array<{ localPath: string; relPath: string; size: number }> }>("local.expand", { paths: localPaths });
-    for (const d of exp.dirs) {
-      await req("sftp.mkdir", { profileId: p.id, path: joinPath(remoteDir, d) }).catch(() => undefined);
-    }
+    await mkdirParallel(exp.dirs, (d) => req("sftp.mkdir", { profileId: p.id, path: joinPath(remoteDir, d) }).then(() => undefined), state.xferConcurrency);
     if (!exp.files.length) {
       if (exp.dirs.length) { showToast(`已创建 ${exp.dirs.length} 个远程目录`, "ok"); scheduleFilesRefresh(); }
       return;
     }
     conflictAllChoice = null;
-    for (const f of exp.files) {
+    const now = Date.now();
+    trackBatchStart(exp.files.length, "upload", exp.files.length === 1 ? localBaseName(exp.files[0].localPath) : undefined, exp.files.length === 1 ? exp.files[0].size : undefined);
+    for (let i = 0; i < exp.files.length; i++) {
+      const f = exp.files[i];
       const note = f.relPath.includes("/") ? f.relPath.split("/").slice(0, -1).join("/") + "/" : "";
       const job: DirectTransferJob = {
         id: uid("dj"), profileId: p.id, kind: "upload",
         localPath: f.localPath, remotePath: joinPath(remoteDir, f.relPath),
         localName: localBaseName(f.localPath), size: f.size, transferId: "", state: "queued", note,
+        dirReady: true, createdAt: now + i,
       };
       state.directJobs.set(job.id, job);
       state.directQueue.push(job);
     }
     setDock("xfer");
-    showToast(`已加入上传队列：${exp.files.length} 个文件`, "ok");
+    showToast(`已加入上传队列：${exp.files.length} 个文件（并发 ${state.xferConcurrency}）`, "ok", undefined, { key: "xfer" });
     void pumpDirectQueue();
   } catch (err) {
     showToast(`准备上传失败：${errText(err)}`, "err");
@@ -2146,28 +2477,32 @@ async function enqueueLocalDownloads(remotePaths: string[], targetLocalDir?: str
   if (!remotePaths.length) return;
   try {
     const exp = await req<{ dirs: string[]; files: Array<{ remotePath: string; relPath: string; size: number }> }>("sftp.expand", { profileId: p.id, paths: remotePaths });
-    for (const d of exp.dirs) {
+    await mkdirParallel(exp.dirs, (d) => {
       const localSub = d.split("/").reduce((acc, seg) => joinLocal(acc, seg), localDir);
-      await req("local.mkdir", { path: localSub }).catch(() => undefined);
-    }
+      return req("local.mkdir", { path: localSub }).then(() => undefined);
+    }, state.xferConcurrency);
     if (!exp.files.length) {
       if (exp.dirs.length) { showToast(`已创建 ${exp.dirs.length} 个本地目录`, "ok"); scheduleLocalRefresh(); }
       return;
     }
     conflictAllChoice = null;
-    for (const f of exp.files) {
+    const now = Date.now();
+    trackBatchStart(exp.files.length, "download", exp.files.length === 1 ? basename(exp.files[0].remotePath) : undefined, exp.files.length === 1 ? exp.files[0].size : undefined);
+    for (let i = 0; i < exp.files.length; i++) {
+      const f = exp.files[i];
       const localTarget = f.relPath.split("/").reduce((acc, seg) => joinLocal(acc, seg), localDir);
       const note = f.relPath.includes("/") ? f.relPath.split("/").slice(0, -1).join("/") + "/" : "";
       const job: DirectTransferJob = {
         id: uid("dj"), profileId: p.id, kind: "download",
         localPath: localTarget, remotePath: f.remotePath,
         localName: basename(f.remotePath), size: f.size, transferId: "", state: "queued", note,
+        dirReady: true, createdAt: now + i,
       };
       state.directJobs.set(job.id, job);
       state.directQueue.push(job);
     }
     setDock("xfer");
-    showToast(`已加入下载队列：${exp.files.length} 个文件`, "ok");
+    showToast(`已加入下载队列：${exp.files.length} 个文件（并发 ${state.xferConcurrency}）`, "ok", undefined, { key: "xfer" });
     void pumpDirectQueue();
   } catch (err) {
     showToast(`准备下载失败：${errText(err)}`, "err");
@@ -2183,35 +2518,44 @@ function waitDirectTransfer(transferId: string): Promise<void> {
 }
 
 async function pumpDirectQueue() {
-  while (state.directRunning < 2 && state.directQueue.length) {
+  const conc = Math.max(1, Math.min(12, state.xferConcurrency || 6));
+  while (state.directRunning < conc && state.directQueue.length) {
     const job = state.directQueue.shift()!;
     if (job.state !== "queued") continue;
     state.directRunning++;
-    void runDirectJob(job).finally(() => { state.directRunning--; void pumpDirectQueue(); });
+    void runDirectJob(job).finally(() => {
+      state.directRunning--;
+      void pumpDirectQueue();
+      if (state.directRunning === 0 && !state.directQueue.length) { maybeFinishBatch(); renderXfer(); }
+    });
   }
-  renderXfer();
+  scheduleRenderXfer();
 }
 
 async function runDirectJob(job: DirectTransferJob) {
   try {
     job.state = "active";
+    job.error = "";
     const method = job.kind === "upload" ? "xfer.uploadLocal" : "xfer.downloadLocal";
     const r = await req<{ transferId?: string; conflict?: ConflictInfo; skipped?: boolean; startAt?: number; finalPath?: string }>(method, {
       profileId: job.profileId, localPath: job.localPath, remotePath: job.remotePath,
-      onConflict: conflictAllChoice || "ask", note: job.note,
+      onConflict: conflictAllChoice || "ask", note: job.note, dirReady: Boolean(job.dirReady),
     });
-    if (r.skipped || !r.transferId) { job.state = "skipped"; renderXfer(); return; }
+    if (r.skipped || !r.transferId) { job.state = "skipped"; recordBatchOutcome("skipped"); scheduleRenderXfer(); return; }
     job.transferId = r.transferId;
+    directJobByTid.set(r.transferId, job);
     if (r.conflict) {
       job.state = "conflict";
       upsertTransfer({ transferId: r.transferId, profileId: job.profileId, kind: job.kind, direct: true, localName: job.localName, localPath: job.localPath, remotePath: job.remotePath, total: job.size, done: 0, state: "conflict", speed: 0, error: "", conflict: r.conflict, startedAt: 0, finishedAt: 0, note: job.note });
       const choice = await askConflict({ localName: job.localName, remotePath: job.remotePath, localPath: job.localPath, size: job.size, kind: job.kind }, r.conflict);
-      if (!choice) { job.state = "cancelled"; await req("xfer.cancel", { transferId: r.transferId }).catch(() => undefined); upsertTransfer({ transferId: r.transferId, state: "cancelled", finishedAt: Date.now() }); return; }
+      if (!choice) { job.state = "cancelled"; recordBatchOutcome("cancelled"); await req("xfer.cancel", { transferId: r.transferId }).catch(() => undefined); upsertTransfer({ transferId: r.transferId, state: "cancelled", finishedAt: Date.now() }); return; }
       const r2 = await req<{ transferId?: string; startAt?: number; finalPath?: string; skipped?: boolean }>("xfer.resolve", { transferId: r.transferId, choice });
-      if (r2.skipped || !r2.transferId) { job.state = "skipped"; removeTransfer(r.transferId); state.transfers.delete(r.transferId); renderXfer(); return; }
+      if (r2.skipped || !r2.transferId) { job.state = "skipped"; recordBatchOutcome("skipped"); removeTransfer(r.transferId); state.transfers.delete(r.transferId); renderXfer(); return; }
       if ((job.state as string) === "cancelled") { await req("xfer.cancel", { transferId: r2.transferId }).catch(() => undefined); return; }
+      directJobByTid.delete(r.transferId);
       state.transfers.delete(r.transferId);
       job.transferId = r2.transferId;
+      directJobByTid.set(r2.transferId, job);
       if (job.kind === "upload" && r2.finalPath) job.remotePath = r2.finalPath;
       if (job.kind === "download" && r2.finalPath) job.localPath = r2.finalPath;
       job.state = "active";
@@ -2219,8 +2563,9 @@ async function runDirectJob(job: DirectTransferJob) {
     await waitDirectTransfer(job.transferId);
   } catch (err) {
     job.state = "error"; job.error = errText(err);
-    if (job.transferId) upsertTransfer({ transferId: job.transferId, state: "error", error: job.error, finishedAt: Date.now() }); else renderXfer();
-    showToast(`${job.kind === "upload" ? "上传" : "下载"} ${job.localName} 失败：${job.error}`, "err");
+    recordBatchOutcome("error");
+    if (job.transferId) upsertTransfer({ transferId: job.transferId, state: "error", error: job.error, finishedAt: Date.now() }); else scheduleRenderXfer();
+    if (!state.xferBatch && state.dock !== "xfer") showToast(`${job.kind === "upload" ? "上传" : "下载"} ${job.localName} 失败：${job.error}`, "err", undefined, { key: "xfer" });
   }
 }
 
@@ -2229,22 +2574,30 @@ function enqueueUploads(items: Array<{ file: File; relPath: string }>, targetRem
   if (!items.length) return;
   const remoteDir = targetRemoteDir || state.cwd || ".";
   conflictAllChoice = null;
-  for (const it of items) {
-    const job: UploadJob = { id: uid("job"), profileId: p.id, file: it.file, localName: it.file.name, remotePath: joinPath(remoteDir, it.relPath), size: it.file.size, transferId: "", state: "queued", seq: 0, offset: 0, unacked: new Set(), startAt: 0, note: it.relPath.includes("/") ? it.relPath.split("/").slice(0, -1).join("/") + "/" : "" };
+  const now = Date.now();
+  trackBatchStart(items.length, "upload", items.length === 1 ? items[0].file.name : undefined, items.length === 1 ? items[0].file.size : undefined);
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const job: UploadJob = { id: uid("job"), profileId: p.id, file: it.file, localName: it.file.name, remotePath: joinPath(remoteDir, it.relPath), size: it.file.size, transferId: "", state: "queued", seq: 0, offset: 0, unacked: new Set(), startAt: 0, note: it.relPath.includes("/") ? it.relPath.split("/").slice(0, -1).join("/") + "/" : "", createdAt: now + i };
     state.uploads.set(job.id, job); state.uploadQueue.push(job);
   }
   setDock("xfer");
-  showToast(`已加入上传队列：${items.length} 个文件`, "ok");
+  showToast(`已加入上传队列：${items.length} 个文件（并发 ${state.xferConcurrency}）`, "ok", undefined, { key: "xfer" });
   void pumpQueue();
 }
 async function pumpQueue() {
-  while (state.uploading < 2 && state.uploadQueue.length) {
+  const conc = Math.max(1, Math.min(12, state.xferConcurrency || 6));
+  while (state.uploading < conc && state.uploadQueue.length) {
     const job = state.uploadQueue.shift()!;
     if (job.state !== "queued") continue;
     state.uploading++;
-    void runUpload(job).finally(() => { state.uploading--; void pumpQueue(); });
+    void runUpload(job).finally(() => {
+      state.uploading--;
+      void pumpQueue();
+      if (state.uploading === 0 && !state.uploadQueue.length) { maybeFinishBatch(); renderXfer(); }
+    });
   }
-  renderXfer();
+  scheduleRenderXfer();
 }
 async function runUpload(job: UploadJob) {
   const p = profileById(job.profileId);
@@ -2256,18 +2609,22 @@ async function runUpload(job: UploadJob) {
       for (const seg of dir.slice(base === "/" ? 1 : base.length).split("/").filter(Boolean)) { cur = joinPath(cur === "/" ? "" : cur, seg); await req("sftp.mkdir", { profileId: p.id, path: cur }).catch(() => undefined); }
     }
     job.state = "active";
+    job.error = "";
     const r = await req<{ transferId?: string; conflict?: ConflictInfo; skipped?: boolean; startAt?: number }>("xfer.start", { profileId: job.profileId, remotePath: job.remotePath, localName: job.localName, size: job.size, onConflict: conflictAllChoice || "ask" });
-    if (r.skipped || !r.transferId) { job.state = "skipped"; renderXfer(); return; }
+    if (r.skipped || !r.transferId) { job.state = "skipped"; recordBatchOutcome("skipped"); scheduleRenderXfer(); return; }
     job.transferId = r.transferId;
+    uploadJobByTid.set(r.transferId, job);
     if (r.conflict) {
       job.state = "conflict";
       upsertTransfer({ transferId: r.transferId, profileId: job.profileId, kind: "upload", localName: job.localName, remotePath: job.remotePath, total: job.size, done: 0, state: "conflict", speed: 0, error: "", conflict: r.conflict, startedAt: 0, finishedAt: 0, note: job.note });
       const choice = await askConflict({ localName: job.localName, remotePath: job.remotePath, size: job.size, kind: "upload" }, r.conflict);
-      if (!choice) { job.state = "cancelled"; await req("xfer.cancel", { transferId: r.transferId }).catch(() => undefined); upsertTransfer({ transferId: r.transferId, state: "cancelled", finishedAt: Date.now() }); return; }
+      if (!choice) { job.state = "cancelled"; recordBatchOutcome("cancelled"); await req("xfer.cancel", { transferId: r.transferId }).catch(() => undefined); upsertTransfer({ transferId: r.transferId, state: "cancelled", finishedAt: Date.now() }); return; }
       const r2 = await req<{ transferId: string; startAt: number; finalPath: string; skipped?: boolean }>("xfer.resolve", { transferId: r.transferId, choice });
-      if (r2.skipped || !r2.transferId) { job.state = "skipped"; removeTransfer(r.transferId); state.transfers.delete(r.transferId); renderXfer(); return; }
+      if (r2.skipped || !r2.transferId) { job.state = "skipped"; recordBatchOutcome("skipped"); removeTransfer(r.transferId); state.transfers.delete(r.transferId); renderXfer(); return; }
       if ((job.state as string) === "cancelled") { await req("xfer.cancel", { transferId: r2.transferId }).catch(() => undefined); return; }
+      uploadJobByTid.delete(r.transferId);
       job.transferId = r2.transferId; job.remotePath = r2.finalPath; job.startAt = r2.startAt || 0;
+      uploadJobByTid.set(r2.transferId, job);
       job.state = "active";
       state.transfers.delete(r.transferId);
     } else job.startAt = r.startAt || 0;
@@ -2276,8 +2633,77 @@ async function runUpload(job: UploadJob) {
     await pumpChunks(job);
   } catch (err) {
     job.state = "error"; job.error = errText(err);
-    if (job.transferId) upsertTransfer({ transferId: job.transferId, state: "error", error: job.error, finishedAt: Date.now() }); else renderXfer();
-    showToast(`上传 ${job.localName} 失败：${job.error}`, "err");
+    recordBatchOutcome("error");
+    if (job.transferId) upsertTransfer({ transferId: job.transferId, state: "error", error: job.error, finishedAt: Date.now() }); else scheduleRenderXfer();
+    if (!state.xferBatch && state.dock !== "xfer") showToast(`上传 ${job.localName} 失败：${job.error}`, "err", undefined, { key: "xfer" });
+  }
+}
+
+function retryTransfer(id: string, opts?: { silent?: boolean }): boolean {
+  const dj = findDirectJob(id);
+  if (dj) {
+    if (!isConnected(dj.profileId)) { if (!opts?.silent) showToast("请先连接服务器后再重传", "warn"); return false; }
+    if (dj.transferId) {
+      const w = directDoneWaiters.get(dj.transferId); if (w) { directDoneWaiters.delete(dj.transferId); w(); }
+      directJobByTid.delete(dj.transferId);
+      state.transfers.delete(dj.transferId);
+    }
+    dj.transferId = "";
+    dj.state = "queued";
+    dj.error = "";
+    dj.dirReady = false;
+    dj.createdAt = Date.now();
+    const qi = state.directQueue.indexOf(dj); if (qi >= 0) state.directQueue.splice(qi, 1);
+    state.directQueue.push(dj);
+    if (!opts?.silent) { trackBatchStart(1, dj.kind, dj.localName, dj.size); void pumpDirectQueue(); renderXfer({ forceList: true }); showToast(`已重新加入队列：${dj.localName}`, "ok", undefined, { key: "xfer" }); }
+    return true;
+  }
+  const job = findUploadJob(id);
+  if (job) {
+    if (!isConnected(job.profileId)) { if (!opts?.silent) showToast("请先连接服务器后再重传", "warn"); return false; }
+    if (job.transferId) { uploadJobByTid.delete(job.transferId); state.transfers.delete(job.transferId); }
+    job.transferId = "";
+    job.state = "queued";
+    job.error = "";
+    job.seq = 0; job.offset = 0; job.unacked.clear(); job.startAt = 0; job.ended = false; job.pumping = false;
+    job.createdAt = Date.now();
+    const qi = state.uploadQueue.indexOf(job); if (qi >= 0) state.uploadQueue.splice(qi, 1);
+    state.uploadQueue.push(job);
+    if (!opts?.silent) { trackBatchStart(1, "upload", job.localName, job.size); void pumpQueue(); renderXfer({ forceList: true }); showToast(`已重新加入队列：${job.localName}`, "ok", undefined, { key: "xfer" }); }
+    return true;
+  }
+  const t = state.transfers.get(id);
+  if (t && t.kind === "download" && !t.direct && t.profileId && t.remotePath) {
+    if (!isConnected(t.profileId)) { if (!opts?.silent) showToast("请先连接服务器后再重传", "warn"); return false; }
+    state.transfers.delete(id);
+    void req<{ transferId: string; total: number; localName: string }>("xfer.download", { profileId: t.profileId, remotePath: t.remotePath, localName: t.localName, maxBytes: state.settings.maxDownloadMiB * 1048576 })
+      .then((r) => {
+        state.downloads.set(r.transferId, { info: { transferId: r.transferId, profileId: t.profileId, kind: "download", localName: r.localName, remotePath: t.remotePath, total: r.total, done: 0, state: "active", speed: 0, error: "", startedAt: Date.now(), finishedAt: 0 }, parts: new Map() });
+        renderXfer({ forceList: true });
+      })
+      .catch((err) => showToast(`重传下载失败：${errText(err)}`, "err", undefined, { key: "xfer" }));
+    return true;
+  }
+  return false;
+}
+function retryAllFailed() {
+  const failed = allXferRows().filter((r) => r.state === "error");
+  if (!failed.length) return;
+  conflictAllChoice = null;
+  let retried = 0;
+  let disconnected = 0;
+  for (const r of failed) {
+    if (retryTransfer(r.transferId, { silent: true })) retried++;
+    else if (r.profileId && !isConnected(r.profileId)) disconnected++;
+  }
+  if (retried > 0) {
+    trackBatchStart(retried);
+    void pumpDirectQueue();
+    void pumpQueue();
+    renderXfer({ forceList: true });
+    showToast(`已将 ${retried} 个失败任务重新加入队列`, "ok", undefined, { key: "xfer" });
+  } else if (disconnected > 0) {
+    showToast("请先连接对应服务器后再重传", "warn");
   }
 }
 async function pumpChunks(job: UploadJob) {
@@ -2398,7 +2824,7 @@ function finishDownload(transferId: string, ok: boolean) {
     const seqs = [...d.parts.keys()].sort((a, b) => a - b);
     const blob = new Blob(seqs.map((s) => d.parts.get(s)!), { type: "application/octet-stream" });
     triggerDownload(blob, d.info.localName);
-    showToast(`已下载 ${d.info.localName}（${fmtSize(d.info.total)}）`, "ok");
+    showToast(`已下载 ${d.info.localName}（${fmtSize(d.info.total)}）`, "ok", undefined, { key: "xfer" });
   }
 }
 
@@ -2468,24 +2894,33 @@ function applySessionPayload(p: { bootId: string; sessions: SessionInfo[]; shell
 }
 function onTransferFinished(ev: string, p: TransferInfo) {
   const st = ev === "xfer.done" ? (p.state === "skipped" ? "skipped" : "done") : ev === "xfer.cancelled" ? "cancelled" : "error";
+  const dj = directJobByTid.get(p.transferId);
+  if (dj) { dj.state = st as DirectTransferJob["state"]; dj.error = p.error || ""; }
   const waiter = directDoneWaiters.get(p.transferId);
   if (waiter) { directDoneWaiters.delete(p.transferId); waiter(); }
+  if (st === "done" || st === "error" || st === "skipped" || st === "cancelled") recordBatchOutcome(st);
+  const quiet = Boolean(state.xferBatch) || state.dock === "xfer" || isXferBusy();
   if (p.kind === "download") {
     if (p.direct) {
-      if (st === "done") { showToast(`下载完成 ${p.localName} → ${p.localPath || state.localCwd}${p.total ? `（${fmtSize(p.total)}）` : ""}`, "ok"); scheduleLocalRefresh(); }
-      else if (st === "error") showToast(`下载 ${p.localName} 失败：${p.error || "未知错误"}`, "err");
+      if (st === "done") {
+        if (!quiet) showToast(`下载完成 ${p.localName}${p.total ? `（${fmtSize(p.total)}）` : ""}`, "ok", undefined, { key: "xfer" });
+        if (isXferBusy()) xferNeedsLocalRefresh = true; else scheduleLocalRefresh();
+      } else if (st === "error" && !quiet) showToast(`下载 ${p.localName} 失败：${p.error || "未知错误"}`, "err", undefined, { key: "xfer" });
     } else {
       finishDownload(p.transferId, st === "done");
-      if (st !== "done") showToast(`下载 ${p.localName} 失败：${p.error || "已取消"}`, st === "error" ? "err" : "warn");
+      if (st !== "done" && !quiet) showToast(`下载 ${p.localName} 失败：${p.error || "已取消"}`, st === "error" ? "err" : "warn", undefined, { key: "xfer" });
     }
   } else {
-    const job = [...state.uploads.values()].find((j) => j.transferId === p.transferId);
+    const job = uploadJobByTid.get(p.transferId);
     if (job) { job.state = st as UploadJob["state"]; job.error = p.error || ""; }
-    if (st === "done") { showToast(`上传完成 ${p.localName} → ${p.remotePath}${p.total ? `（${fmtSize(p.total)}）` : ""}`, "ok"); scheduleFilesRefresh(); }
-    else if (st === "error") showToast(`上传 ${p.localName} 失败：${p.error}`, "err");
+    if (st === "done") {
+      if (!quiet) showToast(`上传完成 ${p.localName}${p.total ? `（${fmtSize(p.total)}）` : ""}`, "ok", undefined, { key: "xfer" });
+      if (isXferBusy()) xferNeedsRemoteRefresh = true; else scheduleFilesRefresh();
+    } else if (st === "error" && !quiet) showToast(`上传 ${p.localName} 失败：${p.error}`, "err", undefined, { key: "xfer" });
   }
-  if (st === "skipped") { removeTransfer(p.transferId); return; }
+  if (st === "skipped") { removeTransfer(p.transferId); maybeFinishBatch(); return; }
   upsertTransfer({ ...p, state: st, finishedAt: p.finishedAt || Date.now() });
+  maybeFinishBatch();
 }
 
 /* ── UI Session Snapshot & Layout (survives host tab switches & sidebar ↔ mainTab remounts) ── */
@@ -2522,7 +2957,7 @@ function saveUiSnapshot() {
     scroll: {
       srvList: $("#srvList")?.scrollTop || 0,
       dockHist: $("#dockHist")?.scrollTop || 0,
-      dockXfer: $("#dockXfer")?.scrollTop || 0,
+      dockXfer: xferListWrapEl?.scrollTop || 0,
     },
   };
   lsSet(KEY_UI_STATE, snap);
@@ -2561,6 +2996,7 @@ async function persistLayout() {
     sort: state.sort,
     localSort: state.localSort,
     view: state.view,
+    xferConcurrency: state.xferConcurrency,
   });
 }
 async function restoreLayout() {
@@ -2576,6 +3012,8 @@ async function restoreLayout() {
   state.remoteTreeOpen = l.remoteTreeOpen !== false;
   state.showHidden = l.showHidden !== false;
   state.localShowHidden = l.localShowHidden !== false;
+  const conc = Number(l.xferConcurrency);
+  if ([2, 4, 6, 8, 12].includes(conc)) state.xferConcurrency = conc;
   const validSort = (k: unknown): k is SortKey => k === "name" || k === "size" || k === "type" || k === "mtime";
   const sort = l.sort as { key?: string; desc?: boolean } | undefined;
   if (sort && validSort(sort.key)) state.sort = { key: sort.key, desc: Boolean(sort.desc) };
@@ -2853,7 +3291,23 @@ function bindStatic() {
     const hf = t.closest<HTMLElement>("[data-hfilter]"); if (hf) { state.hfilter = hf.dataset.hfilter as typeof state.hfilter; renderHist(); scheduleUiSave(); return; }
     if (t.closest("#histClear")) { void (async () => { if (await askConfirm("清空审计历史", "所有命令记录（含 AI 调用）将被删除。", { danger: true, okLabel: "清空" })) { await req("history.clear").catch(() => undefined); await loadHistory(); } })(); return; }
     const ha = t.closest<HTMLElement>("[data-hact]"); if (ha) { const rows = state.hist.filter((h) => (state.hfilter === "all" || h.source === state.hfilter) && (!state.histQuery.trim() || h.cmd.toLowerCase().includes(state.histQuery.trim().toLowerCase()))); const h = rows[Number(ha.dataset.hi)]; if (h) void onHistoryAction(ha.dataset.hact!, h); return; }
+    const xf = t.closest<HTMLElement>("[data-xfilter]"); if (xf) { state.xferFilter = xf.dataset.xfilter as typeof state.xferFilter; if (xferListWrapEl) xferListWrapEl.scrollTop = 0; renderXfer({ forceList: true }); return; }
+    if (t.closest("#btnXferRetryAll")) { retryAllFailed(); return; }
+    if (t.closest("#btnXferClearDone")) { clearDoneTransfers(); return; }
     const xa = t.closest<HTMLElement>("[data-xact]"); if (xa) { const row = xa.closest<HTMLElement>("[data-xid]"); if (row) void onXferAction(xa.dataset.xact!, row.dataset.xid!); return; }
+  });
+  document.addEventListener("change", (e) => {
+    const t = e.target as HTMLSelectElement | null;
+    if (t?.id === "xferConcSel") {
+      const v = Number(t.value);
+      if ([2, 4, 6, 8, 12].includes(v)) {
+        state.xferConcurrency = v;
+        persistLayoutDebounced();
+        void pumpDirectQueue();
+        void pumpQueue();
+        showToast(`传输并发已调整为 ${v}`, "ok");
+      }
+    }
   });
   document.addEventListener("dblclick", (e) => {
     const t = e.target as HTMLElement;
@@ -3003,7 +3457,7 @@ function bindStatic() {
   $("#fileSearch")?.addEventListener("input", (e) => { state.fileQuery = (e.target as HTMLInputElement).value; renderFiles(); scheduleUiSave(); });
   $("#btnFileSearchClear")?.addEventListener("click", () => { state.fileQuery = ""; const inp = $<HTMLInputElement>("#fileSearch"); if (inp) inp.value = ""; renderFiles(); scheduleUiSave(); });
   $("#dockHist")?.addEventListener("input", (e) => { const inp = e.target as HTMLInputElement; if (inp.id !== "histSearch") return; state.histQuery = inp.value; const pos = inp.selectionStart; renderHist(); const next = $<HTMLInputElement>("#histSearch"); if (next) { next.focus(); next.setSelectionRange(pos, pos); } scheduleUiSave(); });
-  ["#srvList", "#fileList", "#dockHist", "#dockXfer"].forEach((sel) => {
+  ["#srvList", "#fileList", "#dockHist"].forEach((sel) => {
     $(sel)?.addEventListener("scroll", () => scheduleUiSave(), { passive: true });
   });
   $("#btnHidden")?.addEventListener("click", toggleHidden);
@@ -3176,16 +3630,17 @@ async function onHistoryAction(act: string, h: HistoryEntry) {
 }
 async function onXferAction(act: string, id: string) {
   if (act === "clear") { removeTransfer(id); return; }
+  if (act === "retry") { retryTransfer(id); return; }
   if (act === "resolve") {
     const t = state.transfers.get(id);
-    const job = [...state.uploads.values()].find((j) => j.transferId === id);
-    const dj = [...state.directJobs.values()].find((j) => j.transferId === id);
+    const job = uploadJobByTid.get(id);
+    const dj = directJobByTid.get(id);
     if (t && dj) {
       const choice = await askConflict({ localName: dj.localName, remotePath: dj.remotePath, localPath: dj.localPath, size: dj.size, kind: dj.kind }, t.conflict || { remoteSize: 0, remoteMtime: 0 });
       if (choice) {
         const r2 = await req<{ transferId?: string; finalPath?: string; skipped?: boolean }>("xfer.resolve", { transferId: id, choice }).catch(() => null);
         if (r2?.skipped) { dj.state = "skipped"; removeTransfer(id); return; }
-        if (r2?.transferId) { state.transfers.delete(id); dj.transferId = r2.transferId; dj.state = "active"; }
+        if (r2?.transferId) { directJobByTid.delete(id); state.transfers.delete(id); dj.transferId = r2.transferId; directJobByTid.set(r2.transferId, dj); dj.state = "active"; }
       }
       return;
     }
@@ -3194,26 +3649,41 @@ async function onXferAction(act: string, id: string) {
       if (choice) {
         const r2 = await req<{ transferId?: string; startAt?: number; finalPath?: string; skipped?: boolean }>("xfer.resolve", { transferId: id, choice }).catch(() => null);
         if (r2?.skipped) { job.state = "skipped"; removeTransfer(id); return; }
-        if (r2?.transferId) { state.transfers.delete(id); job.transferId = r2.transferId; job.remotePath = r2.finalPath || job.remotePath; job.startAt = r2.startAt || 0; job.offset = job.startAt; job.seq = 0; job.ended = false; job.state = "active"; upsertTransfer({ transferId: r2.transferId, profileId: job.profileId, kind: "upload", localName: job.localName, remotePath: job.remotePath, total: job.size, done: job.offset, state: "active", speed: 0, error: "", startedAt: Date.now(), finishedAt: 0, note: job.note }); void pumpChunks(job); }
+        if (r2?.transferId) { uploadJobByTid.delete(id); state.transfers.delete(id); job.transferId = r2.transferId; uploadJobByTid.set(r2.transferId, job); job.remotePath = r2.finalPath || job.remotePath; job.startAt = r2.startAt || 0; job.offset = job.startAt; job.seq = 0; job.ended = false; job.state = "active"; upsertTransfer({ transferId: r2.transferId, profileId: job.profileId, kind: "upload", localName: job.localName, remotePath: job.remotePath, total: job.size, done: job.offset, state: "active", speed: 0, error: "", startedAt: Date.now(), finishedAt: 0, note: job.note }); void pumpChunks(job); }
       }
     }
     return;
   }
   if (act === "cancel") {
-    const dj = [...state.directJobs.values()].find((j) => j.id === id || j.transferId === id);
+    const dj = findDirectJob(id);
     if (dj) {
       dj.state = "cancelled";
       const qi = state.directQueue.indexOf(dj); if (qi >= 0) state.directQueue.splice(qi, 1);
       if (dj.transferId) {
         const w = directDoneWaiters.get(dj.transferId); if (w) { directDoneWaiters.delete(dj.transferId); w(); }
         await req("xfer.cancel", { transferId: dj.transferId }).catch(() => undefined);
+        upsertTransfer({ transferId: dj.transferId, state: "cancelled", finishedAt: Date.now() });
+      } else {
+        recordBatchOutcome("cancelled");
+        renderXfer({ forceList: true });
+        maybeFinishBatch();
       }
-      upsertTransfer({ transferId: dj.transferId || id, state: "cancelled", finishedAt: Date.now() });
-      if (!dj.transferId) renderXfer();
       return;
     }
-    const job = [...state.uploads.values()].find((j) => j.id === id || j.transferId === id);
-    if (job) { job.state = "cancelled"; const qi = state.uploadQueue.indexOf(job); if (qi >= 0) state.uploadQueue.splice(qi, 1); if (job.transferId) await req("xfer.cancel", { transferId: job.transferId }).catch(() => undefined); upsertTransfer({ transferId: job.transferId || id, state: "cancelled", finishedAt: Date.now() }); if (!job.transferId) renderXfer(); return; }
+    const job = findUploadJob(id);
+    if (job) {
+      job.state = "cancelled";
+      const qi = state.uploadQueue.indexOf(job); if (qi >= 0) state.uploadQueue.splice(qi, 1);
+      if (job.transferId) {
+        await req("xfer.cancel", { transferId: job.transferId }).catch(() => undefined);
+        upsertTransfer({ transferId: job.transferId, state: "cancelled", finishedAt: Date.now() });
+      } else {
+        recordBatchOutcome("cancelled");
+        renderXfer({ forceList: true });
+        maybeFinishBatch();
+      }
+      return;
+    }
     const t = state.transfers.get(id);
     if (t) { await req("xfer.cancel", { transferId: id }).catch(() => undefined); upsertTransfer({ transferId: id, state: "cancelled", finishedAt: Date.now() }); }
   }
@@ -3247,7 +3717,7 @@ async function init() {
           else if (ev === "term.data") { const tab = tabForStream(String(p.streamId)); if (tab) writeTerm(tab, b64ToU8(String(p.b64 || ""))); }
           else if (ev === "term.exited") { const tab = tabForStream(String(p.streamId)); if (tab?.term) tab.term.write(`\r\n\x1b[90m[进程已退出：exit ${p.exitCode ?? 0}${p.signal ? " " + p.signal : ""}]\x1b[0m\r\n`); if (tab) tab.lastExit = `exit ${p.exitCode ?? 0}`; }
           else if (ev === "term.closed") { const tab = tabForStream(String(p.streamId)); if (tab) { streamToTab.delete(String(p.streamId)); tab.lastStreamId = String(p.streamId); tab.streamId = null; tab.status = "exited"; tab.lastExit = "会话已关闭"; renderTabs(); renderStatus(); persistTabs(); } }
-          else if (ev === "xfer.ack") { const job = [...state.uploads.values()].find((j) => j.transferId === p.transferId); if (job) { job.unacked.delete(Number(p.seq)); void pumpChunks(job); } upsertTransfer({ transferId: String(p.transferId), done: Number(p.done) || 0 }); }
+          else if (ev === "xfer.ack") { const job = uploadJobByTid.get(String(p.transferId)); if (job) { job.unacked.delete(Number(p.seq)); void pumpChunks(job); } upsertTransfer({ transferId: String(p.transferId), done: Number(p.done) || 0 }); }
           else if (ev === "xfer.progress") upsertTransfer(p as TransferInfo);
           else if (ev === "xfer.chunk") { const d = state.downloads.get(String(p.transferId)); if (d) { d.parts.set(Number(p.seq), b64ToU8(String(p.b64 || ""))); post("xfer.ackDownload", { transferId: p.transferId, seq: p.seq }); upsertTransfer({ transferId: String(p.transferId), done: Number(p.done) || 0, total: Number(p.total) || 0, state: "active", kind: "download" }); } }
           else if (ev === "xfer.done" || ev === "xfer.failed" || ev === "xfer.cancelled") onTransferFinished(ev, p as TransferInfo);
@@ -3317,7 +3787,7 @@ async function init() {
     }
     requestAnimationFrame(() => {
       if (uiSnap.scroll?.srvList) { const el = $("#srvList"); if (el) el.scrollTop = uiSnap.scroll.srvList; }
-      if (uiSnap.scroll?.dockXfer) { const el = $("#dockXfer"); if (el) el.scrollTop = uiSnap.scroll.dockXfer; }
+      if (uiSnap.scroll?.dockXfer && xferListWrapEl) { xferListWrapEl.scrollTop = uiSnap.scroll.dockXfer; renderXferViewport(); }
     });
   }
   state.uiRestoring = false;

@@ -1019,8 +1019,9 @@ async function sftpReadText(profileId, path, { maxBytes = 64 * 1024, offsetLine 
 }
 
 /* ── Local filesystem (for dual-pane file transfer) ── */
-const EXPAND_MAX = 5000;
-const DIRECT_CHUNK = 128 * 1024;
+const EXPAND_MAX = 20000;
+const DIRECT_CHUNK = 64 * 1024;
+const DIRECT_PIPELINE = 4;
 
 function normalizeLocal(raw) {
   let s = String(raw || "").trim();
@@ -1325,7 +1326,7 @@ async function beginUpload(fields) {
   return { transferId: t.id, startAt, finalPath };
 }
 
-async function startLocalUpload({ profileId, localPath, remotePath, mode, onConflict = "ask", note = "" }) {
+async function startLocalUpload({ profileId, localPath, remotePath, mode, onConflict = "ask", note = "", dirReady = false }) {
   const sftp = await getSftp(profileId);
   const src = normalizeLocal(localPath);
   const target = String(remotePath || "").trim();
@@ -1334,7 +1335,7 @@ async function startLocalUpload({ profileId, localPath, remotePath, mode, onConf
   if (localSt.isDirectory()) throw new SshConsoleError("IS_DIRECTORY", "请先展开目录再上传文件");
   const total = Number(localSt.size) || 0;
   const st = await sftpCall(sftp.stat.bind(sftp), target).catch(() => null);
-  const base = { profileId, kind: "upload", direct: true, localPath: src, remotePath: target, localName: basename(src), total, mode, note };
+  const base = { profileId, kind: "upload", direct: true, localPath: src, remotePath: target, localName: basename(src), total, mode, note, dirReady: Boolean(dirReady) };
   if (st) {
     if (onConflict === "skip") return { skipped: true, remotePath: target };
     if (onConflict === "ask") {
@@ -1360,11 +1361,20 @@ async function beginDirectUpload(fields) {
   const finalPath = fields.finalPath || fields.remotePath;
   const startAt = Number(fields.startAt) || 0;
   const slash = finalPath.lastIndexOf("/");
-  if (slash > 0) await sftpMkdirP(sftp, finalPath.slice(0, slash));
+  if (!fields.dirReady && slash > 0) await sftpMkdirP(sftp, finalPath.slice(0, slash));
   const localFh = await fsOpen(fields.localPath, "r");
   let handle = null;
   try {
-    handle = await sftpCall(sftp.open.bind(sftp), finalPath, startAt > 0 ? "r+" : "w", 0o644);
+    try {
+      handle = await sftpCall(sftp.open.bind(sftp), finalPath, startAt > 0 ? "r+" : "w", 0o644);
+    } catch (firstErr) {
+      if (fields.dirReady && slash > 0) {
+        await sftpMkdirP(sftp, finalPath.slice(0, slash));
+        handle = await sftpCall(sftp.open.bind(sftp), finalPath, startAt > 0 ? "r+" : "w", 0o644);
+      } else {
+        throw firstErr;
+      }
+    }
   } catch (err) {
     await localFh.close().catch(() => {});
     throw err;
@@ -1376,20 +1386,32 @@ async function beginDirectUpload(fields) {
 }
 
 async function runDirectUpload(t) {
-  const buf = Buffer.allocUnsafe(DIRECT_CHUNK);
+  let nextPos = t.pos;
+  let failedErr = null;
+  const slots = Math.min(DIRECT_PIPELINE, Math.max(1, Math.ceil((t.total - t.pos) / DIRECT_CHUNK)));
   try {
-    while (t.state === "active" && t.pos < t.total) {
-      const toRead = Math.min(DIRECT_CHUNK, t.total - t.pos);
-      const { bytesRead } = await t.localFh.read(buf, 0, toRead, t.pos);
-      if (bytesRead <= 0) break;
-      if (t.state !== "active") break;
-      const chunk = bytesRead === buf.length ? buf : buf.subarray(0, bytesRead);
-      const pos = t.pos;
-      await new Promise((resolve, reject) => t.sftp.write(t.handle, chunk, 0, bytesRead, pos, (err) => (err ? reject(err) : resolve())));
-      t.pos = pos + bytesRead;
-      t.done = t.pos;
-      emitProgress(t);
-    }
+    await Promise.all(
+      Array.from({ length: slots }, async () => {
+        const buf = Buffer.allocUnsafe(DIRECT_CHUNK);
+        try {
+          while (t.state === "active" && !failedErr) {
+            const pos = nextPos;
+            if (pos >= t.total) break;
+            const toRead = Math.min(DIRECT_CHUNK, t.total - pos);
+            nextPos += toRead;
+            const { bytesRead } = await t.localFh.read(buf, 0, toRead, pos);
+            if (bytesRead <= 0 || t.state !== "active" || failedErr) break;
+            const chunk = bytesRead === buf.length ? buf : buf.subarray(0, bytesRead);
+            await new Promise((resolve, reject) => t.sftp.write(t.handle, chunk, 0, bytesRead, pos, (err) => (err ? reject(err) : resolve())));
+            t.done = Math.min(t.total, t.done + bytesRead);
+            emitProgress(t);
+          }
+        } catch (err) {
+          if (!failedErr) failedErr = err;
+        }
+      }),
+    );
+    if (failedErr) throw failedErr;
     if (t.state !== "active") {
       await closeTransferHandles(t);
       return;
@@ -1412,7 +1434,7 @@ async function runDirectUpload(t) {
   }
 }
 
-async function startLocalDownload({ profileId, remotePath, localPath, onConflict = "ask", note = "" }) {
+async function startLocalDownload({ profileId, remotePath, localPath, onConflict = "ask", note = "", dirReady = false }) {
   const sftp = await getSftp(profileId);
   const src = String(remotePath || "").trim();
   if (!src) throw new SshConsoleError("INVALID_PATH", "缺少远程路径");
@@ -1422,7 +1444,7 @@ async function startLocalDownload({ profileId, remotePath, localPath, onConflict
   const total = Number(st.size) || 0;
   const srcMtime = (Number(st.mtime) || 0) * 1000;
   const localSt = await fsStat(dest).catch(() => null);
-  const base = { profileId, kind: "download", direct: true, remotePath: src, localPath: dest, localName: basename(src), total, note };
+  const base = { profileId, kind: "download", direct: true, remotePath: src, localPath: dest, localName: basename(src), total, note, dirReady: Boolean(dirReady) };
   if (localSt) {
     if (onConflict === "skip") return { skipped: true, localPath: dest };
     if (onConflict === "ask") {
@@ -1447,11 +1469,20 @@ async function beginDirectDownload(fields) {
   const sftp = await getSftp(fields.profileId);
   const finalLocalPath = fields.finalLocalPath || fields.localPath;
   const startAt = Number(fields.startAt) || 0;
-  await fsMkdir(dirname(finalLocalPath), { recursive: true });
+  if (!fields.dirReady) await fsMkdir(dirname(finalLocalPath), { recursive: true });
   const handle = await sftpCall(sftp.open.bind(sftp), fields.remotePath, "r");
   let localFh = null;
   try {
-    localFh = await fsOpen(finalLocalPath, startAt > 0 ? "r+" : "w");
+    try {
+      localFh = await fsOpen(finalLocalPath, startAt > 0 ? "r+" : "w");
+    } catch (firstErr) {
+      if (fields.dirReady) {
+        await fsMkdir(dirname(finalLocalPath), { recursive: true });
+        localFh = await fsOpen(finalLocalPath, startAt > 0 ? "r+" : "w");
+      } else {
+        throw firstErr;
+      }
+    }
   } catch (err) {
     await sftpCall(sftp.close.bind(sftp), handle).catch(() => {});
     throw err;
@@ -1463,18 +1494,36 @@ async function beginDirectDownload(fields) {
 }
 
 async function runDirectDownload(t) {
-  const buf = Buffer.allocUnsafe(DIRECT_CHUNK);
+  let nextPos = t.pos;
+  let failedErr = null;
+  const slots = Math.min(DIRECT_PIPELINE, Math.max(1, Math.ceil((t.total - t.pos) / DIRECT_CHUNK)));
   try {
-    while (t.state === "active" && t.pos < t.total) {
-      const toRead = Math.min(DIRECT_CHUNK, t.total - t.pos);
-      const n = await new Promise((resolve, reject) => t.sftp.read(t.handle, buf, 0, toRead, t.pos, (err, bytesRead) => (err ? reject(err) : resolve(bytesRead))));
-      if (n <= 0) break;
-      if (t.state !== "active") break;
-      await t.localFh.write(buf, 0, n, t.pos);
-      t.pos += n;
-      t.done = t.pos;
-      emitProgress(t);
-    }
+    await Promise.all(
+      Array.from({ length: slots }, async () => {
+        const buf = Buffer.allocUnsafe(DIRECT_CHUNK);
+        try {
+          while (t.state === "active" && !failedErr) {
+            const basePos = nextPos;
+            if (basePos >= t.total) break;
+            const want = Math.min(DIRECT_CHUNK, t.total - basePos);
+            nextPos += want;
+            let got = 0;
+            while (got < want && t.state === "active" && !failedErr) {
+              const n = await new Promise((resolve, reject) => t.sftp.read(t.handle, buf, got, want - got, basePos + got, (err, bytesRead) => (err ? reject(err) : resolve(bytesRead))));
+              if (n <= 0) break;
+              got += n;
+            }
+            if (got <= 0 || t.state !== "active" || failedErr) break;
+            await t.localFh.write(buf, 0, got, basePos);
+            t.done = Math.min(t.total, t.done + got);
+            emitProgress(t);
+          }
+        } catch (err) {
+          if (!failedErr) failedErr = err;
+        }
+      }),
+    );
+    if (failedErr) throw failedErr;
     if (t.state !== "active") {
       await closeTransferHandles(t);
       return;
@@ -1502,13 +1551,13 @@ async function resolveUploadConflict({ transferId, choice }) {
     return { skipped: true };
   }
   if (t.direct && t.kind === "download") {
-    const fields = { profileId: t.profileId, kind: "download", direct: true, remotePath: t.remotePath, localPath: t.localPath, localName: t.localName, total: t.total, note: t.note };
+    const fields = { profileId: t.profileId, kind: "download", direct: true, remotePath: t.remotePath, localPath: t.localPath, localName: t.localName, total: t.total, note: t.note, dirReady: t.dirReady };
     if (choice === "rename") fields.finalLocalPath = localRenameCandidate(t.localPath);
     else if (choice === "resume") fields.startAt = t.conflict.remoteSize;
     return await beginDirectDownload(fields);
   }
   if (t.direct && t.kind === "upload") {
-    const fields = { profileId: t.profileId, kind: "upload", direct: true, localPath: t.localPath, remotePath: t.remotePath, localName: t.localName, total: t.total, mode: t.mode, note: t.note };
+    const fields = { profileId: t.profileId, kind: "upload", direct: true, localPath: t.localPath, remotePath: t.remotePath, localName: t.localName, total: t.total, mode: t.mode, note: t.note, dirReady: t.dirReady };
     if (choice === "rename") fields.finalPath = renameCandidate(t.remotePath);
     else if (choice === "resume") fields.startAt = t.conflict.remoteSize;
     return await beginDirectUpload(fields);

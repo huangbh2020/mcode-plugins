@@ -320,6 +320,26 @@ try {
   const sexp = await call("sftp.expand", { profileId: pid, paths: ["/var/www/app/dist"] });
   ok(sexp.dirs.includes("dist") && sexp.files.length === 1, "sftp.expand walks remote folder", sexp);
 
+  // Pipelined multi-chunk direct upload & download (>256 KiB across 4 pipeline slots) + 6-way concurrent upload burst
+  const bigBuf = Buffer.alloc(420 * 1024 + 17);
+  for (let i = 0; i < bigBuf.length; i++) bigBuf[i] = (i * 29 + 7) & 255;
+  const bigLocal = path.join(localRoot, "dist/big-pipe.bin");
+  fs.writeFileSync(bigLocal, bigBuf);
+  const bigUp = await call("xfer.uploadLocal", { profileId: pid, localPath: bigLocal, remotePath: "/var/www/app/dist/big-pipe.bin", onConflict: "overwrite", dirReady: true });
+  const bigUpDone = await waitEvent("xfer.done", (p) => p.transferId === bigUp.transferId, 15000);
+  ok(bigUpDone.state === "done" && fs.readFileSync(SANDBOX + "/var/www/app/dist/big-pipe.bin").equals(bigBuf), "pipelined 420 KiB direct upload matches bytes exactly", bigUpDone);
+  const bigDlPath = path.join(localRoot, "dist/big-pipe-dl.bin");
+  const bigDl = await call("xfer.downloadLocal", { profileId: pid, remotePath: "/var/www/app/dist/big-pipe.bin", localPath: bigDlPath, onConflict: "overwrite", dirReady: true });
+  const bigDlDone = await waitEvent("xfer.done", (p) => p.transferId === bigDl.transferId, 15000);
+  ok(bigDlDone.state === "done" && fs.readFileSync(bigDlPath).equals(bigBuf), "pipelined 420 KiB direct download matches bytes exactly", bigDlDone);
+  const burstStarts = await Promise.all(Array.from({ length: 6 }, (_, i) => {
+    const lp = path.join(localRoot, `dist/burst-${i}.txt`);
+    fs.writeFileSync(lp, `burst-payload-${i}-` + "x".repeat(4096));
+    return call("xfer.uploadLocal", { profileId: pid, localPath: lp, remotePath: `/var/www/app/dist/burst-${i}.txt`, onConflict: "overwrite", dirReady: true });
+  }));
+  const burstDone = await Promise.all(burstStarts.map((b) => waitEvent("xfer.done", (p) => p.transferId === b.transferId, 15000)));
+  ok(burstDone.every((d, i) => d.state === "done" && fs.readFileSync(SANDBOX + `/var/www/app/dist/burst-${i}.txt`, "utf8").startsWith(`burst-payload-${i}-`)), "6 concurrent direct uploads all succeed with exact bytes");
+
   /* download */
   const dl = await call("xfer.download", { profileId: pid, remotePath: "/var/www/app/upload.bin", localName: "upload.bin", maxBytes: 1024 * 1024 });
   ok(dl.total === payload.length, "xfer.download started", dl);

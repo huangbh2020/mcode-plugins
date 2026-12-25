@@ -252,6 +252,84 @@ const ok = (cond, label, extra) => { if (cond) { passed++; console.log("  ✓", 
     ok(fs.readFileSync(SANDBOX + "/home/tester/ui-up2.bin", "utf8") === "new-up2-content", "skip leaves remote file untouched");
     ok(!(await js(`[...document.querySelectorAll('#dockXfer .xfer-row[data-xid]')].some((x) => /should-not-write|16 B/.test(x.textContent) && /已完成/.test(x.textContent))`)), "skip does not add false completed row");
 
+    console.log("\n[ui] 5c. bulk folder upload stats, virtual scroll, deduplicated toast, configurable concurrency, and failure retry");
+    ok((await js(`document.querySelector('#xferConcSel')?.value`)) === "6", "default transfer concurrency is 6");
+    await js(`(() => { const s = document.querySelector('#xferConcSel'); s.value = '8'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    ok((await js(`document.querySelector('#xferConcSel')?.value`)) === "8", "transfer concurrency can be raised to 8");
+    await click("#btnXferClearDone");
+    await waitFor(`document.querySelectorAll('#dockXfer .xfer-row[data-xid]:not([style*="display: none"])').length === 0`, 5000, "cleared done transfers");
+    // Create a 60-file nested folder locally and upload via left pane
+    const batchDir = path.join(localWork, "batch60");
+    fs.mkdirSync(path.join(batchDir, "sub1"), { recursive: true });
+    fs.mkdirSync(path.join(batchDir, "sub2"), { recursive: true });
+    fs.mkdirSync(path.join(batchDir, "sub3"), { recursive: true });
+    for (let i = 0; i < 60; i++) {
+      const sub = i < 20 ? "sub1" : i < 40 ? "sub2" : "sub3";
+      fs.writeFileSync(path.join(batchDir, sub, `f${String(i).padStart(2, "0")}.txt`), `batch-file-${i}`);
+    }
+    await click("#btnLocalRefresh");
+    await waitFor(`!!document.querySelector('#localFileList .file-row[data-name="batch60"]')`, 10000, "batch60 listed locally");
+    await click('#localFileList .file-row[data-name="batch60"]');
+    await click("#btnLocalUpload");
+    await waitFor(`document.querySelector('#xferStatTotal')?.textContent === '60' && document.querySelector('#xferStatDone')?.textContent === '60' && document.querySelector('#xferStatErr')?.textContent === '0'`, 30000, "60-file batch upload stats");
+    let all60Ok = true;
+    for (let i = 0; i < 60; i++) {
+      const sub = i < 20 ? "sub1" : i < 40 ? "sub2" : "sub3";
+      const fp = SANDBOX + `/home/tester/batch60/${sub}/f${String(i).padStart(2, "0")}.txt`;
+      if (!fs.existsSync(fp) || fs.readFileSync(fp, "utf8") !== `batch-file-${i}`) all60Ok = false;
+    }
+    ok(all60Ok, "60-file folder uploaded with high concurrency and accurate total/done/err stats");
+    // Verify deduplicated toast (at most 1 transfer toast in top-right, no spam)
+    const xferToasts = await js(`[...document.querySelectorAll('#toastWrap .toast[data-tkey="xfer"]')].map(e => e.textContent)`);
+    ok(xferToasts.length <= 1 && (!xferToasts.length || /成功 60/.test(xferToasts[0])), "bulk upload shows single deduplicated summary toast (no toast spam)", xferToasts);
+    // Verify virtual scrolling: spacer height matches 60 * 46px, mounted visible rows <= 20, and scrolling updates transform smoothly
+    const vInfo = await js(`(() => {
+      const wrap = document.querySelector('#xferListWrap');
+      const spacer = document.querySelector('#xferSpacer');
+      const mounted = document.querySelectorAll('#xferViewport .xfer-row').length;
+      wrap.scrollTop = 2000;
+      wrap.dispatchEvent(new Event('scroll'));
+      return { spacerH: spacer.style.height, mounted };
+    })()`);
+    await sleep(60);
+    const vAfter = await js(`(() => {
+      const rows = [...document.querySelectorAll('#xferViewport .xfer-row')].filter(e => e.style.display !== 'none');
+      const ys = rows.map(e => Number(e.dataset.y || 0));
+      return { count: rows.length, minY: Math.min(...ys), maxY: Math.max(...ys) };
+    })()`);
+    ok(vInfo.spacerH === `${60 * 46}px` && vInfo.mounted <= 22 && vAfter.count > 0 && vAfter.minY >= 1500, "transfer queue uses virtual scrolling (only visible rows mounted, smooth scroll to bottom)", { vInfo, vAfter });
+    await js(`document.querySelector('#xferListWrap').scrollTop = 0; document.querySelector('#xferListWrap').dispatchEvent(new Event('scroll'));`);
+
+    // Simulate upload failures (remote path blocked by a regular file named retry-dir) → verify failed count + per-row retry + batch retry
+    await click("#btnXferClearDone");
+    const retryDir = path.join(localWork, "retry-dir");
+    fs.mkdirSync(retryDir, { recursive: true });
+    fs.writeFileSync(path.join(retryDir, "r1.txt"), "retry-payload-1");
+    fs.writeFileSync(path.join(retryDir, "r2.txt"), "retry-payload-2");
+    fs.writeFileSync(SANDBOX + "/home/tester/retry-dir", "blocking-file-not-a-dir");
+    await click("#btnLocalRefresh");
+    await waitFor(`!!document.querySelector('#localFileList .file-row[data-name="retry-dir"]')`, 10000, "retry-dir listed locally");
+    await click('#localFileList .file-row[data-name="retry-dir"]');
+    await click("#btnLocalUpload");
+    await waitFor(`document.querySelector('#xferStatTotal')?.textContent === '2' && document.querySelector('#xferStatErr')?.textContent === '2' && !!document.querySelector('#btnXferRetryAll')`, 20000, "2 failed uploads shown with retry-all button");
+    ok(await js(`document.querySelector('#xferCount').classList.contains('has-err') && document.querySelector('#xferCount').textContent === '2'`), "transfer badge highlights 2 failed items");
+    ok((await js(`document.querySelectorAll('#dockXfer .xfer-row:not([style*="display: none"]) [data-xact="retry"]').length`)) === 2, "each failed row displays a retry button");
+    // Capture screenshot of the transfer dock showing stats bar + failed items + retry controls + single deduplicated toast
+    await sleep(120);
+    const shotXfer = await win.webContents.capturePage();
+    fs.writeFileSync(path.join(BUILD, "harness", "xfer-retry-dark.png"), shotXfer.toPNG());
+    // Unblock remote path, test filter + single-row retry, then batch retry-all
+    fs.unlinkSync(SANDBOX + "/home/tester/retry-dir");
+    await click('#dockXfer [data-xfilter="error"]');
+    ok((await js(`document.querySelectorAll('#dockXfer .xfer-row:not([style*="display: none"])').length`)) === 2, "error filter shows the 2 failed rows");
+    await click('#dockXfer .xfer-row:not([style*="display: none"]) [data-xact="retry"]');
+    await waitFor(`document.querySelector('#xferStatDone')?.textContent === '1' && document.querySelector('#xferStatErr')?.textContent === '1'`, 20000, "single-row retry succeeded");
+    ok(true, "single-row retry succeeded and updated stats (done=1, err=1)");
+    await click("#btnXferRetryAll");
+    await waitFor(`document.querySelector('#xferStatDone')?.textContent === '2' && document.querySelector('#xferStatErr')?.textContent === '0' && !document.querySelector('#btnXferRetryAll')`, 20000, "batch retry-all succeeded");
+    ok(fs.readFileSync(SANDBOX + "/home/tester/retry-dir/r1.txt", "utf8") === "retry-payload-1" && fs.readFileSync(SANDBOX + "/home/tester/retry-dir/r2.txt", "utf8") === "retry-payload-2", "both retried files wrote exact content to remote disk");
+    await click('#dockXfer [data-xfilter="all"]');
+
     // Switch back to terminal tab for terminal tests
     await click("#termTabs .term-tab");
     await waitFor(`document.documentElement.dataset.view === "term"`, 5000, "switched back to terminal view");

@@ -1,0 +1,131 @@
+{
+  "$schema": "../schemas/mcode-plugin.v1.schema.json",
+  "id": "excalidraw",
+  "version": "1.0.0",
+  "displayName": {
+    "zh": "AI 手绘白板",
+    "en": "Excalidraw AI Whiteboard"
+  },
+  "description": {
+    "zh": "基于开源 Excalidraw 的离线 AI 白板工作台与 .excalidraw 文件编辑器：多画板与工作区图纸管理、面板内 AI 一句话生成/编辑手绘图、Mermaid 转可编辑矢量图、PNG/SVG 导出；支持主对话 @draw 提及画布语义结构及受控 AI 画图工具。",
+    "en": "Offline Excalidraw AI whiteboard workbench & .excalidraw custom editor: private & workspace board library, in-panel AI diagram generation, Mermaid-to-Excalidraw conversion, PNG/SVG export, plus @draw chat mentions and controlled AI drawing tools."
+  },
+  "icon": "icon.svg",
+  "engines": {
+    "mcode": ">=0.1.0"
+  },
+  "pluginApi": 1,
+  "execution": "trusted-worker",
+  "main": "worker.mjs",
+  "capabilities": [
+    "ui:panel",
+    "ui:editor",
+    "workspace:read",
+    "storage:own",
+    "settings:own",
+    "chat:mention",
+    "chat:tools",
+    "ai:complete"
+  ],
+  "contributes": {
+    "mentions": [
+      {
+        "id": "draw",
+        "prefix": "draw",
+        "title": {
+          "zh": "白板画布",
+          "en": "Whiteboard"
+        },
+        "description": {
+          "zh": "引用私有画板或工作区 .excalidraw 图纸结构（节点、文本、连线），并激活 AI 画图与读图工具",
+          "en": "Reference a whiteboard or workspace .excalidraw diagram (nodes, text, links) and activate AI drawing tools"
+        },
+        "icon": "board"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": "whiteboard",
+      "title": {
+        "zh": "白板",
+        "en": "Whiteboard"
+      },
+      "entry": "panel.html",
+      "icon": "icon.svg",
+      "allowMainTab": true,
+      "defaultPlacement": "mainTab"
+    }
+  ],
+  "customEditors": [
+    {
+      "id": "excalidraw-editor",
+      "title": {
+        "zh": "Excalidraw 画板",
+        "en": "Excalidraw Editor"
+      },
+      "extensions": [".excalidraw"],
+      "entry": "editor.html",
+      "contentKind": "text"
+    }
+  ],
+  "settings": [
+    {
+      "key": "gridModeEnabled",
+      "title": {
+        "zh": "默认开启网格背景",
+        "en": "Enable Grid by Default"
+      },
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "key": "exportWithBackground",
+      "title": {
+        "zh": "导出图片包含背景色",
+        "en": "Include Background on Export"
+      },
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "autoRevealOnAiDraw",
+      "title": {
+        "zh": "AI 绘图后自动打开白板",
+        "en": "Auto-Reveal Whiteboard After AI Draw"
+      },
+      "description": {
+        "zh": "主对话 AI 创建或更新画布后，自动在主编辑区打开并聚焦白板面板",
+        "en": "Automatically open and focus the whiteboard tab when chat AI creates or updates a diagram"
+      },
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "scanWorkspaceFiles",
+      "title": {
+        "zh": "自动扫描工作区 .excalidraw 文件",
+        "en": "Scan Workspace .excalidraw Files"
+      },
+      "description": {
+        "zh": "在白板侧栏与 @draw 提及中自动发现当前工作区项目内的 .excalidraw 图纸",
+        "en": "Discover .excalidraw files inside open workspace projects in the sidebar and @draw mentions"
+      },
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "defaultStorageDir",
+      "title": {
+        "zh": "私有画板本地存储目录",
+        "en": "Private Boards Storage Directory"
+      },
+      "description": {
+        "zh": "留空则默认保存在 ~/.mcode/excalidraw-boards/",
+        "en": "Leave blank to store private boards in ~/.mcode/excalidraw-boards/"
+      },
+      "type": "string",
+      "default": ""
+    }
+  ]
+}
