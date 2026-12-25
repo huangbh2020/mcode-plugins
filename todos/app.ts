@@ -1689,6 +1689,9 @@ function updateResponsiveLayout(): void {
     renderTaskList();
   }
   applyPanelWidths();
+  if (document.getElementById("datePopover")?.classList.contains("open")) {
+    positionDatePopover();
+  }
 }
 
 /* ── Filtering & Sorting ── */
@@ -2987,10 +2990,29 @@ function getTimeModeTab(cur: ScheduleFields): "allday" | "am" | "pm" | "exact" {
   return "allday";
 }
 
+function resolveDatePickerAnchor(): HTMLElement | null {
+  if (datePickerAnchor && datePickerAnchor.isConnected) return datePickerAnchor;
+  if (!datePickerTarget) return null;
+  let resolved: HTMLElement | null = null;
+  if (datePickerTarget.mode === "qa") {
+    resolved = document.getElementById("qaDateBtn");
+  } else if (datePickerTarget.mode === "detailSub") {
+    resolved = document.getElementById("detailSubDateBtn");
+  } else if (datePickerTarget.mode === "inlineSub") {
+    resolved = document.getElementById("inlineSubDateBtn");
+  } else if (state.selectedId === datePickerTarget.taskId) {
+    resolved = document.getElementById("detailDateBtn");
+  }
+  if (resolved) datePickerAnchor = resolved;
+  return resolved;
+}
+
 function positionDatePopover(): void {
   const pop = document.getElementById("datePopover");
-  if (!pop || !datePickerAnchor) return;
-  const rect = datePickerAnchor.getBoundingClientRect();
+  const anchor = resolveDatePickerAnchor();
+  if (!pop || !anchor) return;
+  const rect = anchor.getBoundingClientRect();
+  if (rect.width === 0 && rect.height === 0) return;
   const popW = pop.offsetWidth || 332;
   const popH = Math.min(pop.offsetHeight || 420, window.innerHeight - 20);
   const left = Math.min(window.innerWidth - popW - 10, Math.max(8, rect.left));
@@ -3555,14 +3577,11 @@ async function addImagesToSelectedTask(fileList: FileList | File[]): Promise<voi
   const files = Array.from(fileList).filter((f) => f.type.startsWith("image/"));
   if (files.length === 0) return;
 
-  const snippets: string[] = [];
   let added = 0;
   for (const file of files) {
     try {
       const meta = await processAndStoreImage(file);
       found.task.images.push(meta);
-      const safeAlt = (meta.name || "image").replace(/[\[\]\r\n]/g, "").trim() || "image";
-      snippets.push(`![${safeAlt}](img:${meta.id})`);
       added++;
     } catch (err) {
       window.mcode.log.error(`Failed to store image: ${String(err)}`);
@@ -3570,47 +3589,25 @@ async function addImagesToSelectedTask(fileList: FileList | File[]): Promise<voi
   }
   if (added === 0) return;
 
-  const insertBlock = snippets.join("\n");
   const readerOpen = Boolean(document.getElementById("readerModalMask")?.classList.contains("open"));
-  const readerTa = readerOpen
-    ? (document.getElementById("readerTextarea") as HTMLTextAreaElement | null)
-    : null;
   const detailTa =
     !readerOpen && state.notesMode === "edit"
       ? (document.getElementById("detailNotesInput") as HTMLTextAreaElement | null)
       : null;
 
-  const insertIntoTextarea = (ta: HTMLTextAreaElement) => {
-    const start = ta.selectionStart ?? ta.value.length;
-    const end = ta.selectionEnd ?? ta.value.length;
-    const before = ta.value.slice(0, start);
-    const after = ta.value.slice(end);
-    const lead = before && !before.endsWith("\n") ? "\n" : "";
-    const trail = after && !after.startsWith("\n") ? "\n" : "";
-    const ins = `${lead}${insertBlock}${trail}`;
-    ta.value = before + ins + after;
-    const caret = before.length + ins.length;
-    ta.setSelectionRange(caret, caret);
-    found.task.notes = ta.value;
-    lastLocalNoteEditAt = Date.now();
-  };
-
-  if (readerTa) {
-    insertIntoTextarea(readerTa);
+  if (readerOpen) {
     const prev = document.getElementById("readerPreview");
     if (prev) prev.innerHTML = renderTaskNotesPreview(found.task);
     found.task.updatedAt = Date.now();
     await persistNow();
+    renderNav();
+    renderTaskList();
     hydrateVisibleImages();
-    readerTa.focus();
     showToast(L().toastImgAdded(added));
     return;
   }
 
   if (detailTa) {
-    insertIntoTextarea(detailTa);
-    const cc = document.getElementById("notesCharCount");
-    if (cc) cc.textContent = L().charsCount(detailTa.value.length);
     const footer = document.getElementById("notesEditImgFooter");
     if (footer) footer.innerHTML = renderNotesImgStrip(found.task.images, true);
     found.task.updatedAt = Date.now();
@@ -3623,9 +3620,7 @@ async function addImagesToSelectedTask(fileList: FileList | File[]): Promise<voi
     return;
   }
 
-  // Preview mode: append image markdown directly to notes so it displays inline.
-  const base = found.task.notes;
-  found.task.notes = base ? `${base.replace(/\s*$/, "")}\n${insertBlock}` : insertBlock;
+  // Preview mode: images are rendered directly in the attachment strip.
   found.task.updatedAt = Date.now();
   await persistNow();
   renderAll();
@@ -4352,6 +4347,9 @@ function renderAll(opts?: { preserveFocus?: boolean }): void {
   renderTaskList();
   renderDetail(opts);
   updateQuickAddBadges();
+  if (document.getElementById("datePopover")?.classList.contains("open")) {
+    positionDatePopover();
+  }
   scheduleUiSessionSave();
 }
 
@@ -5184,6 +5182,7 @@ function bindEvents(): void {
         calYear--;
       }
       renderDatePopover();
+      positionDatePopover();
       return;
     }
     if (target.closest("#calNext")) {
@@ -5193,6 +5192,7 @@ function bindEvents(): void {
         calYear++;
       }
       renderDatePopover();
+      positionDatePopover();
       return;
     }
 
@@ -5268,6 +5268,11 @@ function bindEvents(): void {
         void deleteImageBlob(imgId);
         schedulePersist();
         renderAll();
+        if (document.getElementById("readerModalMask")?.classList.contains("open")) {
+          const prev = document.getElementById("readerPreview");
+          if (prev) prev.innerHTML = renderTaskNotesPreview(found.task);
+          hydrateVisibleImages();
+        }
         showToast(L().toastImgRemoved);
       }
       return;

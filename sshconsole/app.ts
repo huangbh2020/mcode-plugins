@@ -36,11 +36,14 @@ interface Profile {
 interface SessionInfo { profileId: string; connectedAt: number; lastActivityAt: number; authMethod: string; facts?: Record<string, string> | null }
 interface ShellInfo { streamId: string; profileId: string; alive: boolean; rows: number; cols: number; openedAt: number }
 interface FileEntry { name: string; type: "dir" | "file" | "link" | "other"; size: number; mode: number; perms: string; uid: number | null; gid: number | null; owner: string; group: string; mtime: number; target?: string; linkTo?: "dir" | "file" | "other" }
-interface TransferInfo { transferId: string; profileId: string; kind: "upload" | "download"; localName: string; remotePath: string; total: number; done: number; state: string; speed: number; error: string; conflict?: { remoteSize: number; remoteMtime: number } | null; startedAt: number; finishedAt: number; note?: string }
+interface LocalEntry { name: string; type: "dir" | "file" | "link" | "other"; size: number; mtime: number; ext: string; linkTo?: "dir" | "file" | "other" }
+interface ConflictInfo { remoteSize: number; remoteMtime: number; sourceSize?: number; sourceMtime?: number; direction?: "upload" | "download" }
+interface TransferInfo { transferId: string; profileId: string; kind: "upload" | "download"; localName: string; localPath?: string; remotePath: string; direct?: boolean; total: number; done: number; state: string; speed: number; error: string; conflict?: ConflictInfo | null; startedAt: number; finishedAt: number; note?: string }
 interface HistoryEntry { ts: number; profileId: string; profileName: string; source: "user" | "ai"; where: string; tool: string; cmd: string; exitCode: number | null; durationMs: number; blocked: boolean; reason: string; out: string }
 interface HostKeyInfo { host: string; port: number; keyType: string; keyTypeName: string; fingerprint: string; old?: { fingerprint: string; keyTypeName?: string; firstSeenAt?: number } }
 interface TermTab { id: string; streamId: string | null; profileId: string; title: string; label?: string; status: "opening" | "open" | "exited"; page: HTMLDivElement | null; term: Terminal | null; fit: FitAddon | null; search: SearchAddon | null; openedAt: number; lastExit?: string; needsSnapshot?: boolean; cachedScroll?: string; lastStreamId?: string }
 interface UploadJob { id: string; profileId: string; file: File; localName: string; remotePath: string; size: number; transferId: string; state: "queued" | "active" | "conflict" | "done" | "skipped" | "error" | "cancelled"; seq: number; offset: number; unacked: Set<number>; startAt: number; note: string; error?: string; ended?: boolean; pumping?: boolean }
+interface DirectTransferJob { id: string; profileId: string; kind: "upload" | "download"; localPath: string; remotePath: string; localName: string; size: number; transferId: string; state: "queued" | "active" | "conflict" | "done" | "skipped" | "error" | "cancelled"; note: string; error?: string }
 interface SecretsMap { [profileId: string]: { password?: string; passphrase?: string; privateKey?: string } }
 
 const $ = <T extends Element = HTMLElement>(s: string, r: ParentNode = document) => r.querySelector(s) as T | null;
@@ -123,33 +126,63 @@ const state = {
   shells: new Map<string, ShellInfo>(),
   bootId: "",
   activeProfileId: "",
+  view: "term" as "term" | "files",
   tabs: [] as TermTab[],
   activeTabId: "",
   dock: "none" as "none" | "xfer" | "hist",
   hfilter: "all" as "all" | "user" | "ai",
   histQuery: "",
   hist: [] as HistoryEntry[],
+  /* Remote file pane */
   cwd: "",
   entries: [] as FileEntry[],
   sel: null as string | null,
+  remoteSel: new Set<string>(),
+  remoteAnchor: null as string | null,
   showHidden: true,
   fileQuery: "",
   fileLoading: false,
   sort: { key: "name" as SortKey, desc: false },
-  /** File pane navigation history (back / forward), each step remembering selection and scroll offset. */
   navBack: [] as NavStep[],
   navFwd: [] as NavStep[],
-  /** Per-server file pane state so switching servers or host tabs preserves cwd, history, filter, selection and scroll. */
-  fileStates: {} as Record<string, { cwd: string; sel: string | null; fileQuery: string; navBack: NavStep[]; navFwd: NavStep[]; top: number }>,
+  remoteTreeOpen: true,
+  remoteTreeExpanded: new Set<string>(["/"]),
+  remoteTreeChildren: new Map<string, string[]>(),
+  /* Local file pane */
+  localPlatform: "win32",
+  localSep: "\\",
+  localHome: "",
+  localDrives: [] as string[],
+  localCwd: "",
+  localParent: null as string | null,
+  localRoot: "",
+  localEntries: [] as LocalEntry[],
+  localSel: new Set<string>(),
+  localAnchor: null as string | null,
+  localShowHidden: true,
+  localQuery: "",
+  localLoading: false,
+  localSort: { key: "name" as SortKey, desc: false },
+  localNavBack: [] as NavStep[],
+  localNavFwd: [] as NavStep[],
+  localPathEditing: false,
+  localTreeOpen: true,
+  localTreeExpanded: new Set<string>(),
+  localTreeChildren: new Map<string, string[]>(),
+  /** Per-server file pane state so switching servers or host tabs preserves cwd, localCwd, history, filter, selection and scroll. */
+  fileStates: {} as Record<string, { cwd: string; localCwd?: string; sel: string | null; fileQuery: string; navBack: NavStep[]; navFwd: NavStep[]; top: number }>,
   /** Guard preventing premature snapshot writes while init() is restoring saved UI state. */
   uiRestoring: true,
-  /** True while the path bar shows its text input. */
+  /** True while the remote path bar shows its text input. */
   pathEditing: false,
   transfers: new Map<string, TransferInfo>(),
   uploads: new Map<string, UploadJob>(),
   downloads: new Map<string, { info: TransferInfo; parts: Map<number, Uint8Array> }>(),
   uploadQueue: [] as UploadJob[],
   uploading: 0,
+  directJobs: new Map<string, DirectTransferJob>(),
+  directQueue: [] as DirectTransferJob[],
+  directRunning: 0,
   settings: { confirmDangerousCommand: true, aiDefaultPolicy: "auto" as "auto" | AiPolicy, aiMaskHost: true, scrollbackLines: 10000, copyOnSelect: false, keepaliveSec: 15, maxDownloadMiB: 512 },
   placement: "mainTab" as "mainTab" | "sidebar",
   layout: "wide" as "wide" | "medium" | "narrow",
@@ -375,6 +408,7 @@ function captureCurrentServerFileState() {
   if (!state.activeProfileId) return;
   state.fileStates[state.activeProfileId] = {
     cwd: state.cwd,
+    localCwd: state.localCwd,
     sel: state.sel,
     fileQuery: state.fileQuery,
     navBack: state.navBack.slice(-40),
@@ -389,10 +423,15 @@ async function selectServer(id: string) {
   state.activeProfileId = id;
   const savedFs = state.fileStates[id];
   state.sel = savedFs?.sel ?? null;
+  state.remoteSel.clear();
+  if (state.sel) state.remoteSel.add(state.sel);
+  state.remoteAnchor = state.sel;
   state.fileQuery = savedFs?.fileQuery ?? "";
   const fsInp = $<HTMLInputElement>("#fileSearch");
   if (fsInp) fsInp.value = state.fileQuery;
   state.cwd = ""; state.entries = []; state.fileLoading = false;
+  state.remoteTreeExpanded = new Set(["/"]);
+  state.remoteTreeChildren.clear();
   state.navBack = savedFs?.navBack ? savedFs.navBack.slice() : [];
   state.navFwd = savedFs?.navFwd ? savedFs.navFwd.slice() : [];
   lsSet(KEY_ACTIVE, { id });
@@ -401,7 +440,7 @@ async function selectServer(id: string) {
   const curTab = activeTab();
   if (!curTab || curTab.profileId !== id) {
     const tab = state.tabs.find((t) => t.profileId === id && t.status === "open") || state.tabs.find((t) => t.profileId === id);
-    if (tab) setActiveTab(tab.id, false);
+    if (tab) setActiveTab(tab.id, false, false);
   }
   refreshOverlay();
   if (isConnected(id)) {
@@ -409,6 +448,10 @@ async function selectServer(id: string) {
     const targetPath = savedFs?.cwd || paths[id] || p.lastPath || ".";
     void loadFiles(targetPath, true, { sel: savedFs?.sel ?? null, scroll: "keep", top: savedFs?.top || 0 });
   }
+  const localPaths = lsGet<Record<string, string>>("localPaths") || {};
+  const targetLocal = savedFs?.localCwd || localPaths[id] || state.localCwd || state.localHome;
+  if (targetLocal && targetLocal !== state.localCwd) void loadLocalFiles(targetLocal, true);
+  else if (!state.localCwd) void ensureLocalLoaded();
   scheduleUiSave();
 }
 async function disconnectProfile(id: string) {
@@ -423,14 +466,36 @@ async function forgetHostKey(p: Profile) {
   try { await req("hostkey.forget", { host: p.host, port: p.port }); showToast(`已忘记 ${p.host} 的指纹，下次连接将重新确认`, "ok"); }
   catch (err) { showToast(errText(err), "err"); }
 }
-/* ── Rendering: terminal tabs ── */
+/* ── Rendering: terminal tabs & workspace view mode ── */
 function activeTab() { return state.tabs.find((t) => t.id === state.activeTabId) || null; }
+function setView(view: "term" | "files") {
+  state.view = view;
+  document.documentElement.dataset.view = view;
+  $("#tabFiles")?.classList.toggle("active", view === "files");
+  $("#btnFilesToggle")?.classList.toggle("active", view === "files");
+  renderTabs();
+  if (view === "files") {
+    void ensureLocalLoaded();
+    const p = activeProfile();
+    if (p && isConnected(p.id) && !state.cwd && !state.fileLoading) void loadFiles(p.lastPath || ".", true);
+    renderLocalFiles();
+    renderFiles();
+  } else {
+    const t = activeTab();
+    if (t?.page) requestAnimationFrame(() => { try { t.fit?.fit(); } catch { /* ignore */ } t.term?.focus(); });
+  }
+  persistLayoutDebounced();
+  scheduleUiSave();
+}
 function renderTabs() {
   const host = $("#termTabs")!;
+  const inTerm = state.view === "term";
+  $("#tabFiles")?.classList.toggle("active", !inTerm);
+  $("#btnFilesToggle")?.classList.toggle("active", !inTerm);
   host.innerHTML = state.tabs.map((t) => {
     const p = profileById(t.profileId);
     const label = t.label || `${p ? shortName(p) : t.profileId}${countLabel(t)}`;
-    return `<button class="term-tab ${t.id === state.activeTabId ? "active" : ""}${t.label ? " preview" : ""}" type="button" data-tab="${esc(t.id)}" title="${esc(t.label ? `${p?.name || ""} · 预览 ${t.label}` : p?.name || "")}${t.lastExit ? " · " + esc(t.lastExit) : ""}">
+    return `<button class="term-tab ${inTerm && t.id === state.activeTabId ? "active" : ""}${t.label ? " preview" : ""}" type="button" data-tab="${esc(t.id)}" title="${esc(t.label ? `${p?.name || ""} · 预览 ${t.label}` : p?.name || "")}${t.lastExit ? " · " + esc(t.lastExit) : ""}">
       ${icon(t.label ? "scrollText" : "terminal", "ic-xs")}<span class="tt-label">${esc(label)}</span>${t.status === "exited" ? `<span class="exited" title="已退出">●</span>` : ""}<span class="tab-x" data-tabx="${esc(t.id)}" title="关闭">${icon("x", "ic-xs")}</span>
     </button>`;
   }).join("");
@@ -454,53 +519,503 @@ function syncTermEmptyHint() {
 }
 const shortName = (p: Profile) => p.name.length > 16 ? p.name.slice(0, 15) + "…" : p.name;
 function countLabel(t: TermTab) { const same = state.tabs.filter((x) => x.profileId === t.profileId); return same.length > 1 ? ` ${same.indexOf(t) + 1}` : ""; }
-function setActiveTab(id: string, focus = true) {
+function setActiveTab(id: string, focus = true, switchToTerm = true) {
   state.activeTabId = id;
+  if (switchToTerm && state.view !== "term") {
+    state.view = "term";
+    document.documentElement.dataset.view = "term";
+    persistLayoutDebounced();
+  }
   renderTabs(); persistTabs();
   const t = activeTab();
-  if (t?.page) {
+  if (state.view === "term" && t?.page) {
     requestAnimationFrame(() => { try { t.fit?.fit(); } catch { /* ignore */ } if (focus) t.term?.focus(); });
   }
   renderStatus();
 }
 
-/* ── Rendering: remote files ── */
-type SortKey = "name" | "size" | "mtime";
+/* ── Rendering: dual-pane local & remote files (FileZilla-style) ── */
+type SortKey = "name" | "size" | "type" | "mtime";
 interface NavStep { path: string; sel: string | null; top: number }
 type ScrollMode = "keep" | "top" | "sel";
 const BINARY_EXT = /\.(zip|tar|gz|tgz|bz2|xz|7z|rar|jar|war|ear|class|deb|rpm|apk|iso|img|whl|exe|dll|so|dylib|bin|db|sqlite|png|jpe?g|gif|webp|ico|bmp|pdf|docx?|xlsx?|pptx?|woff2?|ttf|otf|mp[34]|mov|avi|mkv|wasm)$/i;
-const SORT_LABEL: Record<SortKey, string> = { name: "名称", size: "大小", mtime: "修改时间" };
-/** Symlinks that point at a directory behave like directories everywhere in the pane (grouped with folders, enterable). */
-const isDirEntry = (e: FileEntry) => e.type === "dir" || (e.type === "link" && e.linkTo === "dir");
-/** Double-clicking a small text-like file previews it with `tail`; anything large or binary is downloaded instead. */
+const SORT_LABEL: Record<SortKey, string> = { name: "名称", size: "大小", type: "类型", mtime: "修改时间" };
+const TYPE_MAP: Record<string, string> = {
+  js: "JS 文件", mjs: "JS 文件", cjs: "JS 文件", ts: "TS 文件", tsx: "TSX 文件", jsx: "JSX 文件",
+  css: "CSS 样式", scss: "SCSS 样式", less: "LESS 样式", html: "HTML 文件", htm: "HTML 文件",
+  json: "JSON 文件", xml: "XML 文件", yml: "YAML 配置", yaml: "YAML 配置", toml: "TOML 配置",
+  svg: "SVG 图像", png: "PNG 图像", jpg: "JPEG 图像", jpeg: "JPEG 图像", gif: "GIF 图像", webp: "WebP 图像", ico: "图标",
+  eot: "EOT 字体", woff: "WOFF 字体", woff2: "WOFF2 字体", ttf: "TTF 字体", otf: "OTF 字体",
+  zip: "ZIP 压缩包", tar: "TAR 归档", gz: "GZIP 压缩包", tgz: "TGZ 压缩包", "7z": "7Z 压缩包", rar: "RAR 压缩包",
+  jar: "JAR 包", war: "WAR 包", sh: "Shell 脚本", bash: "Shell 脚本", bat: "批处理", ps1: "PowerShell",
+  log: "日志文件", txt: "文本文件", md: "Markdown", sql: "SQL 脚本", py: "Python", go: "Go 源码", rs: "Rust 源码", java: "Java 源码",
+  pdf: "PDF 文档", env: "环境配置", conf: "配置文件", ini: "配置文件", cfg: "配置文件", pem: "证书/密钥", key: "密钥文件",
+};
+function fileTypeLabel(name: string, type: string, linkTo?: string): string {
+  if (type === "dir" || (type === "link" && linkTo === "dir")) return "文件夹";
+  if (type === "link") return "符号链接";
+  const dot = name.lastIndexOf(".");
+  if (dot > 0 && dot < name.length - 1) {
+    const ext = name.slice(dot + 1).toLowerCase();
+    return TYPE_MAP[ext] || `${ext.toUpperCase()} 文件`;
+  }
+  return "文件";
+}
+const isDirEntry = (e: { type: string; linkTo?: string }) => e.type === "dir" || (e.type === "link" && e.linkTo === "dir");
 const canPreview = (e: FileEntry) => e.size <= 5 * 1024 * 1024 && !BINARY_EXT.test(e.name);
-function fileKind(e: FileEntry) { if (e.type !== "file") return ""; if (SECRET_FILE.test(e.name)) return "secret"; if (ARCHIVE_EXT.test(e.name)) return "archive"; if (CODE_EXT.test(e.name)) return "code"; return ""; }
-function fileOrder(a: FileEntry, b: FileEntry): number {
-  const m = state.sort.desc ? -1 : 1;
-  if (state.sort.key === "size") return m * ((a.size || 0) - (b.size || 0)) || a.name.localeCompare(b.name);
-  if (state.sort.key === "mtime") return m * ((a.mtime || 0) - (b.mtime || 0)) || a.name.localeCompare(b.name);
-  return m * a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }) || 0;
+function fileKind(e: { name: string; type: string }) { if (e.type !== "file") return ""; if (SECRET_FILE.test(e.name)) return "secret"; if (ARCHIVE_EXT.test(e.name)) return "archive"; if (CODE_EXT.test(e.name)) return "code"; return ""; }
+function sortBySpec<T extends { name: string; type: string; linkTo?: string; size: number; mtime: number }>(items: T[], spec: { key: SortKey; desc: boolean }): T[] {
+  const m = spec.desc ? -1 : 1;
+  const cmp = (a: T, b: T) => {
+    if (spec.key === "size") return m * ((a.size || 0) - (b.size || 0)) || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+    if (spec.key === "mtime") return m * ((a.mtime || 0) - (b.mtime || 0)) || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+    if (spec.key === "type") return m * fileTypeLabel(a.name, a.type, a.linkTo).localeCompare(fileTypeLabel(b.name, b.type, b.linkTo), "zh") || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+    return m * a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+  };
+  return [...items.filter(isDirEntry).sort(cmp), ...items.filter((e) => !isDirEntry(e)).sort(cmp)];
 }
 function visibleEntries(): FileEntry[] {
   const q = state.fileQuery.trim().toLowerCase();
   const items = state.entries.filter((e) => (state.showHidden || !e.name.startsWith(".")) && (!q || e.name.toLowerCase().includes(q)));
-  return [...items.filter(isDirEntry).sort(fileOrder), ...items.filter((e) => !isDirEntry(e)).sort(fileOrder)];
+  return sortBySpec(items, state.sort);
 }
-function fmtMtimeFull(ms: number) { const d = new Date(ms); const p = (n: number) => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; }
-function fileRow(e: FileEntry): string {
-  const dir = isDirEntry(e);
+function visibleLocalEntries(): LocalEntry[] {
+  const q = state.localQuery.trim().toLowerCase();
+  const items = state.localEntries.filter((e) => (state.localShowHidden || !e.name.startsWith(".")) && (!q || e.name.toLowerCase().includes(q)));
+  return sortBySpec(items, state.localSort);
+}
+function fmtMtimeFull(ms: number) {
+  if (!ms) return "";
+  const d = new Date(ms); const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function fmtBytesExact(n: number) { return Number(n || 0).toLocaleString("zh-CN"); }
+function formatPaneSummary<T extends { name: string; type: string; linkTo?: string; size: number }>(items: T[], sel: Set<string>): { left: string; right: string } {
+  const totalDirs = items.filter(isDirEntry).length;
+  const totalFiles = items.length - totalDirs;
+  const totalBytes = items.reduce((s, e) => s + (isDirEntry(e) ? 0 : Number(e.size) || 0), 0);
+  if (sel.size > 0) {
+    const picked = items.filter((e) => sel.has(e.name));
+    const pDirs = picked.filter(isDirEntry).length;
+    const pFiles = picked.length - pDirs;
+    const pBytes = picked.reduce((s, e) => s + (isDirEntry(e) ? 0 : Number(e.size) || 0), 0);
+    const parts: string[] = [];
+    if (pFiles) parts.push(`${pFiles} 个文件`);
+    if (pDirs) parts.push(`${pDirs} 个目录`);
+    const left = `已选择 ${parts.join("和") || `${sel.size} 项`}${pFiles ? ` · 大小 ${fmtSize(pBytes)}` : ""}`;
+    return { left, right: `共 ${items.length} 项` };
+  }
+  return { left: `${totalFiles} 个文件和 ${totalDirs} 个目录 · 大小总计 ${fmtSize(totalBytes)}`, right: "" };
+}
+function entryIcon(e: { name: string; type: string; linkTo?: string }) {
   const kind = fileKind(e);
-  const ic = e.type === "dir" ? icon("folder", "ic", "fi") : e.type === "link" ? icon("link", "ic", "fi link") : kind === "code" ? icon("fileCode", "ic", "fi code") : kind === "archive" ? icon("archive", "ic", "fi archive") : kind === "secret" ? icon("file", "ic", "fi secret") : icon("file", "ic", "fi");
-  const tip = `${e.name} · ${e.perms} · ${e.owner}${e.group ? ":" + e.group : ""}${dir ? "" : " · " + fmtSize(e.size)} · ${fmtMtimeFull(e.mtime)}${e.target ? "\n→ " + e.target : ""}\n${dir ? "双击或按 Enter 进入" : canPreview(e) ? "双击预览 · 可下载" : "双击下载"}`;
-  return `<div class="file-row ${dir ? "dir" : "file"}${state.sel === e.name ? " selected" : ""}" data-name="${esc(e.name)}" data-type="${e.type}" data-linkto="${e.linkTo || ""}" title="${esc(tip)}">
-      ${ic}
-      <span class="name"><span class="nm">${esc(e.name)}</span>${kind === "secret" ? `<span class="lock-ic" title="敏感文件：AI 工具不可读取">${icon("lock", "ic-xs")}</span>` : ""}${e.target ? `<span class="lk">→ ${esc(e.target)}</span>` : ""}</span>
-      <span class="rmeta"><span class="nums"><span class="size">${dir ? "—" : fmtSize(e.size)}</span><span class="mtime">${fmtMtime(e.mtime)}</span></span><span class="row-acts">${dir ? `<button class="ra go" data-fact="open" type="button" tabindex="-1" title="进入">${icon("chevR", "ic-xs")}</button>` : ""}${!dir && e.type !== "link" ? `<button class="ra" data-fact="download" type="button" tabindex="-1" title="下载">${icon("download", "ic-xs")}</button>` : ""}<button class="ra" data-fact="rename" type="button" tabindex="-1" title="重命名（F2）">${icon("pencil", "ic-xs")}</button><button class="ra" data-fact="perm" type="button" tabindex="-1" title="修改权限">${icon("key", "ic-xs")}</button><button class="ra danger" data-fact="delete" type="button" tabindex="-1" title="删除（Delete）">${icon("trash", "ic-xs")}</button></span></span>
-    </div>`;
+  return e.type === "dir" ? icon("folder", "ic-sm", "fi")
+    : e.type === "link" ? icon("link", "ic-sm", "fi link")
+    : kind === "code" ? icon("fileCode", "ic-sm", "fi code")
+    : kind === "archive" ? icon("archive", "ic-sm", "fi archive")
+    : kind === "secret" ? icon("file", "ic-sm", "fi secret")
+    : icon("file", "ic-sm", "fi");
 }
 function fileEmpty(ic: string, text: string, sub = ""): string {
   return `<div class="file-empty">${icon(ic, "ic")}<div>${text}${sub ? `<br /><span>${sub}</span>` : ""}</div></div>`;
 }
+function renderSortHeaders(headSel: string, attr: string, spec: { key: SortKey; desc: boolean }) {
+  for (const btn of $$<HTMLButtonElement>(`${headSel} .th-btn`)) {
+    const k = btn.dataset[attr] as SortKey;
+    const base = k === "name" ? "文件名" : k === "size" ? "文件大小" : k === "type" ? "文件类型" : "最近修改";
+    const active = spec.key === k;
+    btn.classList.toggle("active", active);
+    btn.textContent = active ? `${base} ${spec.desc ? "▾" : "▴"}` : base;
+  }
+}
+
+/* ── Local path helpers & tree ── */
+const isWinLocal = () => state.localPlatform === "win32";
+function joinLocal(dir: string, name: string): string {
+  const sep = state.localSep || (isWinLocal() ? "\\" : "/");
+  if (!dir) return name;
+  return dir.endsWith("\\") || dir.endsWith("/") ? dir + name : dir + sep + name;
+}
+function localBaseName(p: string): string {
+  const trimmed = p.replace(/[\\/]+$/, "");
+  const parts = trimmed.split(/[\\/]/).filter(Boolean);
+  return parts.pop() || p;
+}
+function localSplitAncestors(p: string): Array<{ label: string; path: string }> {
+  if (!p) return [];
+  if (isWinLocal()) {
+    const m = p.match(/^([A-Za-z]:)(?:\\(.*))?$/);
+    if (!m) return [{ label: p, path: p }];
+    const root = `${m[1].toUpperCase()}\\`;
+    const out = [{ label: root, path: root }];
+    const rest = (m[2] || "").split(/[\\/]/).filter(Boolean);
+    let cur = root;
+    for (const seg of rest) {
+      cur = joinLocal(cur, seg);
+      out.push({ label: seg, path: cur });
+    }
+    return out;
+  }
+  const out = [{ label: "/", path: "/" }];
+  const parts = p.split("/").filter(Boolean);
+  let cur = "";
+  for (const seg of parts) {
+    cur += "/" + seg;
+    out.push({ label: seg, path: cur });
+  }
+  return out;
+}
+function sameLocalPath(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  const na = a.replace(/[\\/]+$/, "") || a;
+  const nb = b.replace(/[\\/]+$/, "") || b;
+  return isWinLocal() ? na.toLowerCase() === nb.toLowerCase() : na === nb;
+}
+function localRow(e: LocalEntry): string {
+  const dir = isDirEntry(e);
+  const sel = state.localSel.has(e.name);
+  const typ = fileTypeLabel(e.name, e.type, e.linkTo);
+  const tip = `${e.name}${dir ? "" : ` · ${fmtSize(e.size)} (${fmtBytesExact(e.size)} 字节)`} · ${typ} · ${fmtMtimeFull(e.mtime)}\n${dir ? "双击进入目录" : "双击上传到右侧远程目录 · 可多选拖拽上传"}`;
+  return `<div class="file-row local-cols ${dir ? "dir" : "file"}${sel ? " selected" : ""}" draggable="true" data-side="local" data-name="${esc(e.name)}" data-type="${e.type}" data-linkto="${e.linkTo || ""}" title="${esc(tip)}">
+    <span class="c-name">${entryIcon(e)}<span class="nm">${esc(e.name)}</span></span>
+    <span class="c-size">${dir ? "" : fmtSize(e.size)}</span>
+    <span class="c-type">${esc(typ)}</span>
+    <span class="c-mtime">${fmtMtimeFull(e.mtime)}</span>
+  </div>`;
+}
+function remoteRow(e: FileEntry): string {
+  const dir = isDirEntry(e);
+  const kind = fileKind(e);
+  const sel = state.remoteSel.has(e.name);
+  const typ = fileTypeLabel(e.name, e.type, e.linkTo);
+  const owner = e.owner ? (e.group ? `${e.owner}:${e.group}` : e.owner) : "";
+  const tip = `${e.name} · ${e.perms} · ${owner}${dir ? "" : ` · ${fmtSize(e.size)} (${fmtBytesExact(e.size)} 字节)`} · ${fmtMtimeFull(e.mtime)}${e.target ? "\n→ " + e.target : ""}\n${dir ? "双击或按 Enter 进入目录" : "双击下载到左侧本地目录 · 右键可 tail 预览 / 改权限"}`;
+  return `<div class="file-row remote-cols ${dir ? "dir" : "file"}${sel ? " selected" : ""}" draggable="true" data-side="remote" data-name="${esc(e.name)}" data-type="${e.type}" data-linkto="${e.linkTo || ""}" title="${esc(tip)}">
+    <span class="c-name">${entryIcon(e)}<span class="nm">${esc(e.name)}</span>${kind === "secret" ? `<span class="lock-ic" title="敏感文件：AI 工具不可读取">${icon("lock", "ic-xs")}</span>` : ""}${e.target ? `<span class="lk">→ ${esc(e.target)}</span>` : ""}</span>
+    <span class="c-size">${dir ? "" : fmtSize(e.size)}</span>
+    <span class="c-type">${esc(typ)}</span>
+    <span class="c-mtime">${fmtMtimeFull(e.mtime)}</span>
+    <span class="c-perms">${esc(e.perms || "")}</span>
+    <span class="c-owner">${esc(owner)}</span>
+  </div>`;
+}
+
+function renderLocalTree() {
+  const host = $("#localTree"); if (!host) return;
+  const roots = state.localDrives.length ? state.localDrives : (state.localRoot ? [state.localRoot] : []);
+  if (!roots.length) { host.innerHTML = `<div class="tree-empty">正在读取本地磁盘…</div>`; return; }
+  const out: string[] = [];
+  const walk = (p: string, label: string, depth: number) => {
+    const expanded = state.localTreeExpanded.has(p);
+    const active = sameLocalPath(p, state.localCwd);
+    const children = state.localTreeChildren.get(p);
+    const empty = expanded && children !== undefined && children.length === 0;
+    out.push(`<div class="tree-row${active ? " active" : ""}" style="padding-left:${6 + depth * 14}px" data-ltree="${esc(p)}" title="${esc(p)}">
+      <span class="tree-twisty${expanded ? " open" : ""}${empty ? " empty" : ""}" data-ltwisty="${esc(p)}">${icon("chevR", "ic-xs")}</span>
+      ${icon(expanded ? "folderOpen" : "folder", "ic-sm", "tree-ic")}
+      <span class="tree-lbl">${esc(label)}</span>
+    </div>`);
+    if (expanded && children) {
+      for (const ch of children) {
+        if (!state.localShowHidden && ch.startsWith(".")) continue;
+        walk(joinLocal(p, ch), ch, depth + 1);
+      }
+    }
+  };
+  for (const r of roots) walk(r, r, 0);
+  host.innerHTML = out.join("");
+}
+async function ensureLocalTreeChildren(dirPath: string) {
+  if (state.localTreeChildren.has(dirPath)) return;
+  try {
+    const r = await req<{ path: string; entries: LocalEntry[] }>("local.list", { path: dirPath });
+    const dirs = r.entries.filter(isDirEntry).map((e) => e.name);
+    state.localTreeChildren.set(dirPath, dirs);
+    if (r.path !== dirPath) state.localTreeChildren.set(r.path, dirs);
+  } catch {
+    state.localTreeChildren.set(dirPath, []);
+  }
+}
+async function toggleLocalTreeNode(dirPath: string) {
+  if (state.localTreeExpanded.has(dirPath)) {
+    state.localTreeExpanded.delete(dirPath);
+    renderLocalTree();
+    return;
+  }
+  state.localTreeExpanded.add(dirPath);
+  await ensureLocalTreeChildren(dirPath);
+  renderLocalTree();
+}
+async function syncLocalTreeToPath(dirPath: string) {
+  const ancestors = localSplitAncestors(dirPath);
+  for (const a of ancestors) state.localTreeExpanded.add(a.path);
+  await Promise.all(ancestors.map((a) => ensureLocalTreeChildren(a.path)));
+  renderLocalTree();
+  requestAnimationFrame(() => { $("#localTree .tree-row.active")?.scrollIntoView({ block: "center" }); });
+}
+
+function renderRemoteTree() {
+  const host = $("#remoteTree"); if (!host) return;
+  const p = activeProfile();
+  if (!p || !isConnected(p.id)) { host.innerHTML = `<div class="tree-empty">连接后加载远程目录树</div>`; return; }
+  const out: string[] = [];
+  const walk = (dir: string, label: string, depth: number) => {
+    const expanded = state.remoteTreeExpanded.has(dir);
+    const active = dir === state.cwd;
+    const children = state.remoteTreeChildren.get(dir);
+    const empty = expanded && children !== undefined && children.length === 0;
+    out.push(`<div class="tree-row${active ? " active" : ""}" style="padding-left:${6 + depth * 14}px" data-rtree="${esc(dir)}" title="${esc(dir)}">
+      <span class="tree-twisty${expanded ? " open" : ""}${empty ? " empty" : ""}" data-rtwisty="${esc(dir)}">${icon("chevR", "ic-xs")}</span>
+      ${icon(expanded ? "folderOpen" : "folder", "ic-sm", "tree-ic")}
+      <span class="tree-lbl">${esc(label)}</span>
+    </div>`);
+    if (expanded && children) {
+      for (const ch of children) {
+        if (!state.showHidden && ch.startsWith(".")) continue;
+        walk(joinPath(dir, ch), ch, depth + 1);
+      }
+    }
+  };
+  walk("/", "/", 0);
+  host.innerHTML = out.join("");
+}
+async function ensureRemoteTreeChildren(dirPath: string) {
+  const p = activeProfile(); if (!p || !isConnected(p.id)) return;
+  if (state.remoteTreeChildren.has(dirPath)) return;
+  try {
+    const r = await req<{ path: string; entries: FileEntry[] }>("sftp.list", { profileId: p.id, path: dirPath });
+    if (state.activeProfileId !== p.id) return;
+    state.remoteTreeChildren.set(dirPath, r.entries.filter(isDirEntry).map((e) => e.name));
+  } catch {
+    state.remoteTreeChildren.set(dirPath, []);
+  }
+}
+async function toggleRemoteTreeNode(dirPath: string) {
+  if (state.remoteTreeExpanded.has(dirPath)) {
+    state.remoteTreeExpanded.delete(dirPath);
+    renderRemoteTree();
+    return;
+  }
+  state.remoteTreeExpanded.add(dirPath);
+  await ensureRemoteTreeChildren(dirPath);
+  renderRemoteTree();
+}
+async function syncRemoteTreeToPath(dirPath: string) {
+  if (!dirPath) return;
+  const parts = dirPath.split("/").filter(Boolean);
+  const ancestors = ["/"];
+  let cur = "";
+  for (const seg of parts) { cur += "/" + seg; ancestors.push(cur); }
+  for (const a of ancestors) state.remoteTreeExpanded.add(a);
+  await Promise.all(ancestors.map((a) => ensureRemoteTreeChildren(a)));
+  renderRemoteTree();
+  requestAnimationFrame(() => { $("#remoteTree .tree-row.active")?.scrollIntoView({ block: "center" }); });
+}
+
+function renderLocalCrumb() {
+  const crumb = $("#localPathCrumb")!;
+  crumb.classList.toggle("ready", Boolean(state.localCwd));
+  if (!state.localCwd) { crumb.innerHTML = `<span class="loading">${state.localLoading ? "加载中…" : "…"}</span>`; crumb.title = ""; return; }
+  crumb.title = `${state.localCwd}\n点击路径段跳转 · 点击空白处输入本地路径（Ctrl+L）`;
+  const segs = localSplitAncestors(state.localCwd);
+  const sep = isWinLocal() ? "\\" : "/";
+  const render = (n: number) => {
+    const start = Math.max(1, segs.length - n);
+    const root = `<span class="seg root${segs.length === 1 ? " cur" : " click"}" data-lnav="${esc(segs[0].path)}">${esc(segs[0].label)}</span>`;
+    const ellip = start > 1 ? `<span class="seg ellip" data-lmore="1" title="显示全部上级目录">…</span><span class="sep">${sep}</span>` : "";
+    const rest = segs.slice(start).map((s, i) => {
+      const last = start + i === segs.length - 1;
+      return `${i > 0 || start === 1 && !isWinLocal() ? `<span class="sep">${sep}</span>` : i > 0 ? `<span class="sep">${sep}</span>` : ""}<span class="seg ${last ? "cur" : "click"}" data-lnav="${esc(s.path)}">${esc(s.label)}</span>`;
+    }).join("");
+    return root + (segs.length > 1 && isWinLocal() && start > 1 ? "" : "") + ellip + rest;
+  };
+  let n = Math.max(1, segs.length - 1);
+  crumb.innerHTML = render(n);
+  while (n > 1 && crumb.scrollWidth > crumb.clientWidth + 1) { n--; crumb.innerHTML = render(n); }
+}
+function renderLocalFiles() {
+  const list = $("#localFileList"); if (!list) return;
+  const p = activeProfile();
+  const live = p !== null && isConnected(p.id);
+  const dis = (sel: string, d: boolean) => { const el = $<HTMLButtonElement>(sel); if (el) el.disabled = d; };
+  dis("#btnLocalBack", !state.localNavBack.length);
+  dis("#btnLocalForward", !state.localNavFwd.length);
+  dis("#btnLocalUp", !state.localParent);
+  const upBtn = $<HTMLButtonElement>("#btnLocalUpload");
+  if (upBtn) {
+    upBtn.disabled = !live || state.localSel.size === 0;
+    const span = $("span", upBtn);
+    if (span) span.textContent = state.localSel.size > 0 ? `上传 ${state.localSel.size} 项 →` : "上传到远程";
+  }
+  $("#btnLocalRefresh")?.classList.toggle("spinning", state.localLoading);
+  $("#btnLocalHidden")?.classList.toggle("active", state.localShowHidden);
+  $("#btnLocalTreeToggle")?.classList.toggle("active", state.localTreeOpen);
+  $("#localSplit")?.classList.toggle("tree-collapsed", !state.localTreeOpen);
+  const driveSel = $<HTMLSelectElement>("#localDriveSel");
+  if (driveSel) {
+    if (isWinLocal() && state.localDrives.length > 1) {
+      driveSel.style.display = "";
+      const sig = state.localDrives.join("|");
+      if (driveSel.dataset.sig !== sig) {
+        driveSel.dataset.sig = sig;
+        driveSel.innerHTML = state.localDrives.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join("");
+      }
+      if (state.localRoot) driveSel.value = state.localRoot;
+    } else driveSel.style.display = "none";
+  }
+  if (!state.localPathEditing) renderLocalCrumb();
+  $("#localDropPath")!.textContent = state.localCwd || "";
+  renderSortHeaders("#localThead", "lsort", state.localSort);
+  const items = visibleLocalEntries();
+  if (!state.localCwd && state.localLoading) {
+    list.innerHTML = `<div class="file-loading">${icon("refresh", "ic", "spin")}加载中…</div>`;
+  } else {
+    const top = list.scrollTop;
+    const parentHtml = state.localParent ? `<div class="file-row local-cols dir parent-row" data-side="local" data-parent="1" title="返回上级目录 (Backspace)"><span class="c-name">${icon("folder", "ic-sm", "fi")}<span class="nm">..</span></span><span class="c-size"></span><span class="c-type">上级目录</span><span class="c-mtime"></span></div>` : "";
+    const rowsHtml = items.map(localRow).join("");
+    list.innerHTML = parentHtml + (rowsHtml || (!parentHtml ? fileEmpty("folder", state.localQuery.trim() ? "没有匹配的文件" : "空目录") : ""));
+    list.scrollTop = top;
+  }
+  const sum = formatPaneSummary(items, state.localSel);
+  $("#localSummary")!.textContent = sum.left;
+  $("#localSel")!.textContent = sum.right;
+}
+function updateLocalSelection() {
+  const list = $("#localFileList"); if (!list) return;
+  for (const row of $$<HTMLElement>(".file-row[data-name]", list)) row.classList.toggle("selected", state.localSel.has(row.dataset.name!));
+  const items = visibleLocalEntries();
+  const sum = formatPaneSummary(items, state.localSel);
+  $("#localSummary")!.textContent = sum.left;
+  $("#localSel")!.textContent = sum.right;
+  const p = activeProfile();
+  const live = p !== null && isConnected(p.id);
+  const upBtn = $<HTMLButtonElement>("#btnLocalUpload");
+  if (upBtn) {
+    upBtn.disabled = !live || state.localSel.size === 0;
+    const span = $("span", upBtn);
+    if (span) span.textContent = state.localSel.size > 0 ? `上传 ${state.localSel.size} 项 →` : "上传到远程";
+  }
+}
+let localReq = 0;
+let localInfoLoaded = false;
+async function ensureLocalLoaded() {
+  if (!localInfoLoaded) {
+    try {
+      const info = await req<{ platform: string; sep: string; homedir: string; drives: string[] }>("local.info");
+      state.localPlatform = info.platform;
+      state.localSep = info.sep;
+      state.localHome = info.homedir;
+      state.localDrives = info.drives || [];
+      localInfoLoaded = true;
+    } catch (err) {
+      log("warn", `local.info failed: ${String(err)}`);
+      return;
+    }
+  }
+  if (!state.localCwd && !state.localLoading) {
+    const p = activeProfile();
+    const saved = p ? state.fileStates[p.id]?.localCwd : "";
+    const localPaths = lsGet<Record<string, string>>("localPaths") || {};
+    const target = saved || (p && localPaths[p.id]) || lsGet<string>("lastLocalPath") || state.localHome;
+    if (target) await loadLocalFiles(target, true);
+  }
+}
+async function loadLocalFiles(path: string, silent = false, opts: { sel?: string | null; scroll?: ScrollMode; top?: number } = {}) {
+  const list = $("#localFileList"); if (!list) return;
+  const keepSel = new Set(state.localSel), keepTop = list.scrollTop, prevCwd = state.localCwd;
+  const reqId = ++localReq;
+  if (!silent) state.localLoading = true;
+  cancelLocalPathEdit();
+  renderLocalFiles();
+  try {
+    const r = await req<{ path: string; parent: string | null; root: string; entries: LocalEntry[] }>("local.list", { path });
+    if (reqId !== localReq) return;
+    const same = sameLocalPath(r.path, prevCwd);
+    state.localCwd = r.path;
+    state.localParent = r.parent;
+    state.localRoot = r.root;
+    state.localEntries = r.entries;
+    state.localLoading = false;
+    state.localTreeChildren.set(r.path, r.entries.filter(isDirEntry).map((e) => e.name));
+    state.localSel.clear();
+    if (opts.sel !== undefined) {
+      if (opts.sel && r.entries.some((e) => e.name === opts.sel)) { state.localSel.add(opts.sel); state.localAnchor = opts.sel; }
+      else state.localAnchor = null;
+    } else if (same) {
+      for (const s of keepSel) if (r.entries.some((e) => e.name === s)) state.localSel.add(s);
+    } else {
+      state.localAnchor = null;
+    }
+    lsSet("lastLocalPath", r.path);
+    if (state.activeProfileId) {
+      const localPaths = lsGet<Record<string, string>>("localPaths") || {};
+      localPaths[state.activeProfileId] = r.path;
+      lsSet("localPaths", localPaths);
+    }
+    renderLocalFiles();
+    const mode: ScrollMode = opts.scroll || (same ? "keep" : "top");
+    if (mode === "sel" && state.localAnchor) list.querySelector(`.file-row[data-name="${CSS.escape(state.localAnchor)}"]`)?.scrollIntoView({ block: "nearest" });
+    else list.scrollTop = mode === "keep" ? (opts.top !== undefined ? opts.top : keepTop) : 0;
+    void syncLocalTreeToPath(r.path);
+    captureCurrentServerFileState();
+    scheduleUiSave();
+  } catch (err) {
+    if (reqId !== localReq) return;
+    state.localLoading = false; renderLocalFiles();
+    if (!silent) showToast(`读取本地目录失败：${errText(err)}`, "err");
+  }
+}
+const localNavStep = (): NavStep => ({ path: state.localCwd, sel: state.localAnchor, top: $("#localFileList")?.scrollTop || 0 });
+function goLocalPath(path: string, opts: { sel?: string | null; scroll?: ScrollMode } = {}) {
+  if (!sameLocalPath(path, state.localCwd) && state.localCwd) { state.localNavBack.push(localNavStep()); if (state.localNavBack.length > 60) state.localNavBack.shift(); state.localNavFwd = []; }
+  void loadLocalFiles(path, false, { sel: opts.sel === undefined ? null : opts.sel, scroll: opts.scroll || "top" });
+}
+async function stepLocalHistory(dir: "back" | "fwd") {
+  const from = dir === "back" ? state.localNavBack : state.localNavFwd, to = dir === "back" ? state.localNavFwd : state.localNavBack;
+  const step = from.pop(); if (!step) return;
+  to.push(localNavStep());
+  await loadLocalFiles(step.path, false, { sel: step.sel, scroll: step.sel ? "sel" : "keep", top: step.top });
+}
+const goLocalBack = () => stepLocalHistory("back");
+const goLocalForward = () => stepLocalHistory("fwd");
+function goLocalUp() { if (!state.localParent) return; goLocalPath(state.localParent, { sel: localBaseName(state.localCwd), scroll: "sel" }); }
+const goLocalHome = () => { if (state.localHome) goLocalPath(state.localHome, { sel: null, scroll: "top" }); };
+const refreshLocalFiles = () => { if (state.localCwd) { state.localTreeChildren.delete(state.localCwd); return loadLocalFiles(state.localCwd); } return ensureLocalLoaded(); };
+function beginLocalPathEdit() {
+  if (!state.localCwd || state.localPathEditing) return;
+  state.localPathEditing = true;
+  const crumb = $("#localPathCrumb")!;
+  crumb.classList.add("editing");
+  crumb.innerHTML = `<input id="localPathInput" class="path-input" spellcheck="false" autocomplete="off" placeholder="输入本地路径，Enter 跳转" value="${esc(state.localCwd)}" />`;
+  const inp = $<HTMLInputElement>("#localPathInput")!;
+  inp.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") { ev.preventDefault(); const v = inp.value.trim(); state.localPathEditing = false; crumb.classList.remove("editing"); if (v) goLocalPath(v, { sel: null, scroll: "top" }); else renderLocalCrumb(); }
+    else if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); cancelLocalPathEdit(); $("#localFileList")?.focus({ preventScroll: true }); }
+  });
+  inp.addEventListener("blur", () => { if (state.localPathEditing) cancelLocalPathEdit(); });
+  inp.focus(); inp.select();
+}
+function cancelLocalPathEdit() {
+  if (!state.localPathEditing) return;
+  state.localPathEditing = false;
+  $("#localPathCrumb")?.classList.remove("editing");
+  renderLocalCrumb();
+}
+async function openLocalEntry(e: LocalEntry) {
+  const full = joinLocal(state.localCwd, e.name);
+  if (isDirEntry(e)) { goLocalPath(full); return; }
+  const p = activeProfile();
+  if (!p || !isConnected(p.id)) { showToast("请先连接服务器后再上传", "warn"); return; }
+  await enqueueLocalUploads([full]);
+}
+function setLocalSort(key: SortKey) {
+  const desc = state.localSort.key === key ? !state.localSort.desc : false;
+  state.localSort = { key, desc };
+  renderLocalFiles();
+  persistLayoutDebounced();
+}
+
+/* ── Remote crumb, list & navigation ── */
 function renderCrumb() {
   const crumb = $("#pathCrumb")!;
   const p = activeProfile();
@@ -512,70 +1027,145 @@ function renderCrumb() {
   const render = (n: number) => {
     const start = parts.length - n;
     const root = `<span class="seg root${parts.length ? "" : " cur"}" data-nav="/">/</span>`;
-    const ellip = start > 0 ? `<span class="sep">/</span><span class="seg ellip" data-more="1" title="显示全部上级目录">…</span>` : "";
-    const segs = parts.slice(start).map((seg, i) => { const idx = start + i; const last = idx === parts.length - 1; return `<span class="sep">/</span><span class="seg ${last ? "cur" : "click"}" data-nav="${esc("/" + parts.slice(0, idx + 1).join("/"))}">${esc(seg)}</span>`; }).join("");
+    const ellip = start > 0 ? `<span class="seg ellip" data-more="1" title="显示全部上级目录">…</span><span class="sep">/</span>` : "";
+    const segs = parts.slice(start).map((seg, i) => { const idx = start + i; const last = idx === parts.length - 1; return `${i > 0 ? `<span class="sep">/</span>` : ""}<span class="seg ${last ? "cur" : "click"}" data-nav="${esc("/" + parts.slice(0, idx + 1).join("/"))}">${esc(seg)}</span>`; }).join("");
     return root + ellip + segs;
   };
   let n = parts.length;
   crumb.innerHTML = render(n);
-  // Keep the deepest segments visible when the bar is too narrow (the pane is resizable): "/var/…/app/logs".
   while (n > 1 && crumb.scrollWidth > crumb.clientWidth + 1) { n--; crumb.innerHTML = render(n); }
 }
 function renderFiles() {
   const list = $("#fileList")!; const p = activeProfile();
   const live = p !== null && isConnected(p.id);
   const dis = (sel: string, d: boolean) => { const el = $<HTMLButtonElement>(sel); if (el) el.disabled = d; };
-  // Every control that talks to the server is disabled offline, so nothing fails with "请先连接" after the fact.
   dis("#btnUpload", !live); dis("#btnUploadDir", !live); dis("#btnNewDir", !live); dis("#btnNewFile", !live); dis("#btnCdHere", !live);
   dis("#btnRefresh", !live); dis("#btnHome", !live); dis("#btnUp", !live || state.cwd === "/");
   dis("#btnBack", !live || !state.navBack.length); dis("#btnForward", !live || !state.navFwd.length);
   dis("#fileSort", !live);
+  const dlBtn = $<HTMLButtonElement>("#btnRemoteDownload");
+  if (dlBtn) {
+    dlBtn.disabled = !live || state.remoteSel.size === 0;
+    const span = $("span", dlBtn);
+    if (span) span.textContent = state.remoteSel.size > 0 ? `← 下载 ${state.remoteSel.size} 项` : "下载到本地";
+  }
+  const upBtn = $<HTMLButtonElement>("#btnLocalUpload");
+  if (upBtn) upBtn.disabled = !live || state.localSel.size === 0;
   $("#fileCol")!.classList.toggle("is-offline", !live);
   $("#btnRefresh")!.classList.toggle("spinning", state.fileLoading);
+  $("#btnRemoteTreeToggle")?.classList.toggle("active", state.remoteTreeOpen);
+  $("#remoteSplit")?.classList.toggle("tree-collapsed", !state.remoteTreeOpen);
   if (!state.pathEditing) renderCrumb();
   $("#btnHidden")!.classList.toggle("active", state.showHidden);
   $("#btnHidden")!.title = state.showHidden ? "隐藏隐藏文件" : "显示隐藏文件";
   $("#dropPath")!.textContent = state.cwd || "";
+  renderSortHeaders("#remoteThead", "rsort", state.sort);
+  renderRemoteTree();
   if (!p || !live) {
-    list.innerHTML = !p ? "" : state.connecting.has(p.id) ? fileEmpty("activity", "正在连接…") : fileEmpty("server", "未连接", "连接后可浏览远程文件");
+    list.innerHTML = !p ? "" : state.connecting.has(p.id) ? fileEmpty("activity", "正在连接…") : fileEmpty("server", "未连接", "连接后可浏览远程文件，左侧本地目录可随时浏览");
     $("#fileSummary")!.textContent = ""; $("#fileSel")!.textContent = "";
     return;
   }
   const items = visibleEntries();
-  const dirs = items.filter(isDirEntry), files = items.filter((e) => !isDirEntry(e));
   if (state.cwd === "" && state.fileLoading) list.innerHTML = `<div class="file-loading">${icon("refresh", "ic", "spin")}加载中…</div>`;
   else {
-    const top = list.scrollTop; // a plain refresh / filter change must not jump the list back to the top
-    list.innerHTML = (dirs.length ? `<div class="file-sub"><span>文件夹</span><span>${dirs.length}</span></div>` : "") + dirs.map(fileRow).join("") + (files.length ? `<div class="file-sub"><span>文件</span><span>${files.length}</span></div>` : "") + files.map(fileRow).join("") || fileEmpty("folder", state.fileQuery.trim() ? "没有匹配的文件" : "空目录");
+    const top = list.scrollTop;
+    const parentHtml = state.cwd && state.cwd !== "/" ? `<div class="file-row remote-cols dir parent-row" data-side="remote" data-parent="1" title="返回上级目录 (Backspace)"><span class="c-name">${icon("folder", "ic-sm", "fi")}<span class="nm">..</span></span><span class="c-size"></span><span class="c-type">上级目录</span><span class="c-mtime"></span><span class="c-perms"></span><span class="c-owner"></span></div>` : "";
+    const rowsHtml = items.map(remoteRow).join("");
+    list.innerHTML = parentHtml + (rowsHtml || (!parentHtml ? fileEmpty("folder", state.fileQuery.trim() ? "没有匹配的文件" : "空目录") : ""));
     list.scrollTop = top;
   }
-  $("#fileSummary")!.textContent = `${items.length} 项`;
-  $("#fileSel")!.textContent = state.sel ? `已选：${state.sel}` : "";
+  const sum = formatPaneSummary(items, state.remoteSel);
+  $("#fileSummary")!.textContent = sum.left;
+  $("#fileSel")!.textContent = sum.right;
   const sortBtn = $("#fileSort")!;
   sortBtn.textContent = `${SORT_LABEL[state.sort.key]} ${state.sort.desc ? "▾" : "▴"}`;
   sortBtn.title = `排序：按${SORT_LABEL[state.sort.key]}${state.sort.desc ? "降序" : "升序"}（点击更改）`;
 }
-/** Selection only flips a class: re-rendering the list here would reset its scroll position and break double-click. */
 function updateFileSelection() {
-  for (const row of $$(".file-row", $("#fileList")!)) row.classList.toggle("selected", row.dataset.name === state.sel);
-  $("#fileSel")!.textContent = state.sel ? `已选：${state.sel}` : "";
+  const list = $("#fileList")!;
+  for (const row of $$<HTMLElement>(".file-row[data-name]", list)) row.classList.toggle("selected", state.remoteSel.has(row.dataset.name!));
+  const items = visibleEntries();
+  const sum = formatPaneSummary(items, state.remoteSel);
+  $("#fileSummary")!.textContent = sum.left;
+  $("#fileSel")!.textContent = sum.right;
+  const p = activeProfile();
+  const live = p !== null && isConnected(p.id);
+  const dlBtn = $<HTMLButtonElement>("#btnRemoteDownload");
+  if (dlBtn) {
+    dlBtn.disabled = !live || state.remoteSel.size === 0;
+    const span = $("span", dlBtn);
+    if (span) span.textContent = state.remoteSel.size > 0 ? `← 下载 ${state.remoteSel.size} 项` : "下载到本地";
+  }
 }
-function scrollSelIntoView() { $(".file-row.selected", $("#fileList")!)?.scrollIntoView({ block: "nearest" }); }
+function selectFileRow(side: "local" | "remote", name: string, ev: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }) {
+  const list = $(side === "local" ? "#localFileList" : "#fileList")!;
+  const names = $$<HTMLElement>(".file-row[data-name]", list).map((r) => r.dataset.name!);
+  const sel = side === "local" ? state.localSel : state.remoteSel;
+  const anchor = side === "local" ? state.localAnchor : state.remoteAnchor;
+  if (ev.shiftKey && anchor && names.includes(anchor)) {
+    const a = names.indexOf(anchor), b = names.indexOf(name);
+    if (!(ev.ctrlKey || ev.metaKey)) sel.clear();
+    const [lo, hi] = a <= b ? [a, b] : [b, a];
+    for (let i = lo; i <= hi; i++) sel.add(names[i]);
+  } else if (ev.ctrlKey || ev.metaKey) {
+    if (sel.has(name)) sel.delete(name); else sel.add(name);
+    if (side === "local") state.localAnchor = name; else state.remoteAnchor = name;
+  } else {
+    sel.clear();
+    sel.add(name);
+    if (side === "local") state.localAnchor = name; else state.remoteAnchor = name;
+  }
+  if (side === "remote") {
+    state.sel = state.remoteSel.has(name) ? name : ([...state.remoteSel][0] || null);
+    updateFileSelection();
+    scheduleUiSave();
+  } else {
+    updateLocalSelection();
+  }
+}
+function selectAllRows(side: "local" | "remote") {
+  const list = $(side === "local" ? "#localFileList" : "#fileList")!;
+  const names = $$<HTMLElement>(".file-row[data-name]", list).map((r) => r.dataset.name!);
+  const sel = side === "local" ? state.localSel : state.remoteSel;
+  sel.clear();
+  for (const n of names) sel.add(n);
+  if (side === "local") { state.localAnchor = names[0] || null; updateLocalSelection(); }
+  else { state.remoteAnchor = names[0] || null; state.sel = names[0] || null; updateFileSelection(); }
+}
+function scrollSelIntoView(side: "local" | "remote" = "remote") {
+  const list = $(side === "local" ? "#localFileList" : "#fileList")!;
+  const name = side === "local" ? state.localAnchor : state.sel;
+  if (name) list.querySelector(`.file-row[data-name="${CSS.escape(name)}"]`)?.scrollIntoView({ block: "nearest" });
+}
 function selectedEntry() { return state.entries.find((e) => e.name === state.sel) || null; }
-function moveSel(delta: number) {
-  const rows = $$(".file-row", $("#fileList")!); if (!rows.length) return;
-  let idx = rows.findIndex((r) => r.dataset.name === state.sel);
+function selectedLocalEntries(): LocalEntry[] { return state.localEntries.filter((e) => state.localSel.has(e.name)); }
+function selectedRemoteEntries(): FileEntry[] { return state.entries.filter((e) => state.remoteSel.has(e.name)); }
+function moveSel(delta: number, extend = false, side: "local" | "remote" = "remote") {
+  const list = $(side === "local" ? "#localFileList" : "#fileList")!;
+  const rows = $$<HTMLElement>(".file-row[data-name]", list); if (!rows.length) return;
+  const curName = side === "local" ? state.localAnchor : state.sel;
+  let idx = rows.findIndex((r) => r.dataset.name === curName);
   idx = idx < 0 ? (delta > 0 ? -1 : rows.length) : idx;
   idx = Math.max(0, Math.min(rows.length - 1, idx + delta));
-  state.sel = rows[idx].dataset.name || null; updateFileSelection(); scrollSelIntoView();
+  const nextName = rows[idx].dataset.name!;
+  if (extend) {
+    const sel = side === "local" ? state.localSel : state.remoteSel;
+    sel.add(nextName);
+    if (side === "local") { state.localAnchor = nextName; updateLocalSelection(); }
+    else { state.sel = nextName; state.remoteAnchor = nextName; updateFileSelection(); }
+  } else {
+    selectFileRow(side, nextName, {});
+  }
+  scrollSelIntoView(side);
 }
-function setSort(key: SortKey, desc: boolean) { state.sort = { key, desc }; renderFiles(); if (state.sel) scrollSelIntoView(); persistLayoutDebounced(); }
+function setSort(key: SortKey, desc: boolean) { state.sort = { key, desc }; renderFiles(); if (state.sel) scrollSelIntoView("remote"); persistLayoutDebounced(); }
 let filesReq = 0;
 async function loadFiles(path: string, silent = false, opts: { sel?: string | null; scroll?: ScrollMode; top?: number } = {}) {
   const p = activeProfile(); if (!p || !isConnected(p.id)) { renderFiles(); return; }
   const list = $("#fileList")!;
-  const keepSel = state.sel, keepTop = list.scrollTop, prevCwd = state.cwd;
-  const reqId = ++filesReq; // only the newest navigation may apply: a slow answer for a directory we left is dropped
+  const keepSel = new Set(state.remoteSel), keepTop = list.scrollTop, prevCwd = state.cwd;
+  const reqId = ++filesReq;
   if (!silent) state.fileLoading = true;
   cancelPathEdit();
   renderFiles();
@@ -584,13 +1174,25 @@ async function loadFiles(path: string, silent = false, opts: { sel?: string | nu
     if (reqId !== filesReq || state.activeProfileId !== p.id) return;
     const same = r.path === prevCwd;
     state.cwd = r.path; state.entries = r.entries; state.fileLoading = false;
-    if (opts.sel !== undefined) state.sel = opts.sel;
-    else state.sel = same && keepSel && r.entries.some((e) => e.name === keepSel) ? keepSel : null;
+    state.remoteTreeChildren.set(r.path, r.entries.filter(isDirEntry).map((e) => e.name));
+    state.remoteSel.clear();
+    if (opts.sel !== undefined) {
+      state.sel = opts.sel && r.entries.some((e) => e.name === opts.sel) ? opts.sel : null;
+      if (state.sel) state.remoteSel.add(state.sel);
+      state.remoteAnchor = state.sel;
+    } else if (same) {
+      for (const s of keepSel) if (r.entries.some((e) => e.name === s)) state.remoteSel.add(s);
+      state.sel = [...state.remoteSel][0] || null;
+      state.remoteAnchor = state.sel;
+    } else {
+      state.sel = null; state.remoteAnchor = null;
+    }
     const paths = lsGet<Record<string, string>>("paths") || {}; paths[p.id] = r.path; lsSet("paths", paths);
     renderFiles();
     const mode: ScrollMode = opts.scroll || (same ? "keep" : "top");
-    if (mode === "sel" && state.sel) scrollSelIntoView();
+    if (mode === "sel" && state.sel) scrollSelIntoView("remote");
     else list.scrollTop = mode === "keep" ? (opts.top !== undefined ? opts.top : keepTop) : 0;
+    void syncRemoteTreeToPath(r.path);
     captureCurrentServerFileState();
     scheduleUiSave();
   } catch (err) {
@@ -615,12 +1217,11 @@ const goBack = () => stepHistory("back");
 const goForward = () => stepHistory("fwd");
 function goUp() { if (!state.cwd || state.cwd === "/") return; goPath(parentPath(state.cwd), { sel: basename(state.cwd), scroll: "sel" }); }
 const goHome = () => goPath(".", { sel: null, scroll: "top" });
-const refreshFiles = () => (isConnected(state.activeProfileId) ? loadFiles(state.cwd) : Promise.resolve());
+const refreshFiles = () => { if (!isConnected(state.activeProfileId)) return Promise.resolve(); if (state.cwd) state.remoteTreeChildren.delete(state.cwd); return loadFiles(state.cwd); };
 async function openEntry(e: FileEntry) {
   const p = activeProfile(); if (!p || !isConnected(p.id)) return;
   const full = joinPath(state.cwd, e.name);
   if (e.type === "link" && !e.linkTo) {
-    // The worker only resolves the first few symlinks of a directory; look this one up before acting on it.
     try {
       const st = await req<FileEntry>("sftp.stat", { profileId: p.id, path: full });
       e.linkTo = st.type === "dir" ? "dir" : st.type === "file" ? "file" : "other";
@@ -629,7 +1230,9 @@ async function openEntry(e: FileEntry) {
     } catch (err) { showToast(`无法读取链接目标：${errText(err)}`, "err"); return; }
   }
   if (isDirEntry(e)) { goPath(full); return; }
-  if (canPreview(e)) void tailInTerminal(e); else void startDownload(e);
+  if (state.localCwd) await enqueueLocalDownloads([full]);
+  else if (canPreview(e)) void tailInTerminal(e);
+  else void startDownload(e);
 }
 /* Click the path bar to type a path (Enter jumps, Tab completes against the remote directory). */
 const expandTilde = (v: string) => (v === "~" ? "." : v.startsWith("~/") ? v.slice(2) : v);
@@ -688,25 +1291,29 @@ function allXferRows(): Array<TransferInfo & { queued?: boolean }> {
   const rows: Array<TransferInfo & { queued?: boolean }> = [];
   for (const t of state.transfers.values()) rows.push(t);
   for (const j of state.uploads.values()) if (!j.transferId && j.state === "queued") rows.push({ transferId: j.id, profileId: j.profileId, kind: "upload", localName: j.localName, remotePath: j.remotePath, total: j.size, done: 0, state: "queued", speed: 0, error: j.error || "", startedAt: 0, finishedAt: 0, note: j.note, queued: true });
+  for (const j of state.directJobs.values()) if (!j.transferId && j.state === "queued") rows.push({ transferId: j.id, profileId: j.profileId, kind: j.kind, localName: j.localName, localPath: j.localPath, remotePath: j.remotePath, direct: true, total: j.size, done: 0, state: "queued", speed: 0, error: j.error || "", startedAt: 0, finishedAt: 0, note: j.note, queued: true });
   return rows.sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
 }
 function renderXfer() {
   const rows = allXferRows();
   const el = $("#dockXfer")!;
   el.innerHTML = rows.length ? rows.map((t) => {
-    const pct = t.total ? Math.min(100, Math.round((t.done / t.total) * 100)) : 0;
+    const pct = t.total ? Math.min(100, Math.round((t.done / t.total) * 100)) : (t.state === "done" ? 100 : 0);
     const live = t.state === "active";
     const remain = live && t.speed > 0 ? `剩余 ${Math.max(0, (t.total - t.done) / t.speed).toFixed(0)} s` : "";
     const st = t.state === "done" ? "✓ 已完成" : t.state === "error" ? "失败" : t.state === "cancelled" ? "已取消" : t.state === "skipped" ? "已跳过" : t.state === "conflict" ? "等待处理冲突" : t.state === "queued" ? "排队中" : "";
-    return `<div class="xfer-row ${t.kind}" data-xid="${esc(t.transferId)}">
-      <span class="xd">${icon(t.kind === "upload" ? "upload" : "download")}</span>
-      <div style="min-width:0"><div class="xf-name"><span class="nm">${esc(t.localName)}</span>${icon("chevD", "ic-xs")}<span class="to">${esc(t.remotePath)}</span></div>
+    const isUp = t.kind === "upload";
+    const fromLabel = isUp ? (t.localPath || t.localName) : t.remotePath;
+    const toLabel = isUp ? t.remotePath : (t.localPath || t.localName);
+    return `<div class="xfer-row ${isUp ? "up" : "down"}" data-xid="${esc(t.transferId)}">
+      <span class="xd" title="${isUp ? "上传：本地 → 远程" : "下载：远程 → 本地"}">${icon(isUp ? "upload" : "download")}</span>
+      <div style="min-width:0"><div class="xf-name"><span class="nm" title="${esc(fromLabel)}">${esc(t.localName)}</span>${icon("arrowRight", "ic-xs")}<span class="to" title="${esc(toLabel)}">${esc(toLabel)}</span></div>
       <div class="xf-meta"><span>${fmtSize(t.done)} / ${fmtSize(t.total)}</span>${t.note ? `<span>${esc(t.note)}</span>` : ""}${live ? `<span class="sp">${t.speed ? (t.speed / 1048576).toFixed(1) + " MB/s" : "…"}</span><span>${remain}</span>` : `<span class="sp">${st}${t.state === "done" && t.finishedAt && t.startedAt ? " · " + fmtDur(t.finishedAt - t.startedAt) : ""}</span>`}${t.state === "conflict" ? `<button class="btn-secondary-sm" data-xact="resolve" type="button" style="padding:1px 7px">处理</button>` : ""}</div>
       ${t.error ? `<div class="xf-meta"><span class="err">${esc(t.error)}</span></div>` : ""}</div>
       <div class="right"><div class="progress ${t.state === "done" ? "done" : t.state === "error" ? "error" : ""}"><i style="width:${pct}%"></i></div><span class="pct ${live ? "" : "st"}">${live ? pct + "%" : ""}</span>
       <span class="xf-acts">${live || t.state === "conflict" || t.state === "queued" ? `<button class="icon-btn" data-xact="cancel" type="button" title="取消">${icon("x", "ic-xs")}</button>` : `<button class="icon-btn" data-xact="clear" type="button" title="清除">${icon("trash", "ic-xs")}</button>`}</span></div>
     </div>`;
-  }).join("") : `<div class="xfer-empty">暂无传输 · 把文件拖到文件栏，或点击「上传」</div>`;
+  }).join("") : `<div class="xfer-empty">暂无传输 · 在「文件传输」视图中拖拽文件或点击「上传/下载」</div>`;
   const cnt = $("#xferCount")!;
   cnt.textContent = String(rows.filter((t) => t.state !== "done" && t.state !== "skipped").length);
   cnt.classList.toggle("live", rows.some((t) => t.state === "active"));
@@ -718,9 +1325,18 @@ function upsertTransfer(t: Partial<TransferInfo> & { transferId: string }) {
   state.transfers.set(t.transferId, merged);
   const job = [...state.uploads.values()].find((j) => j.transferId === t.transferId);
   if (job && typeof t.state === "string" && t.state !== "active" && t.state !== "conflict") job.state = t.state as UploadJob["state"];
+  const dj = [...state.directJobs.values()].find((j) => j.transferId === t.transferId);
+  if (dj && typeof t.state === "string" && t.state !== "active" && t.state !== "conflict") dj.state = t.state as DirectTransferJob["state"];
   renderXfer();
 }
-function removeTransfer(id: string) { state.transfers.delete(id); const j = [...state.uploads.values()].find((x) => x.transferId === id); if (j) state.uploads.delete(j.id); renderXfer(); }
+function removeTransfer(id: string) {
+  state.transfers.delete(id);
+  const j = [...state.uploads.values()].find((x) => x.transferId === id || x.id === id);
+  if (j) state.uploads.delete(j.id);
+  const dj = [...state.directJobs.values()].find((x) => x.transferId === id || x.id === id);
+  if (dj) state.directJobs.delete(dj.id);
+  renderXfer();
+}
 async function loadHistory() {
   try { state.hist = await req<HistoryEntry[]>("history.list", { limit: 300 }); } catch { /* ignore */ }
   renderHist();
@@ -986,7 +1602,7 @@ async function restoreTabs() {
   const savedActive = state.tabs.find((t) => t.id === saved.activeTabId);
   const target = savedActive && savedActive.status === "open" ? savedActive : state.tabs.find((t) => t.status === "open") || savedActive || state.tabs[0];
   if (target) {
-    setActiveTab(target.id);
+    setActiveTab(target.id, false, false);
     ensureTerminal(target);
     if (target.status !== "open") explainRestored(target);
   }
@@ -1300,52 +1916,154 @@ async function refreshState(skipRender = false) {
   } catch (err) { log("warn", `getState failed: ${errText(err)}`); }
 }
 
-/* ── Files pane actions ── */
+/* ── Files pane actions (remote & local) ── */
+async function deleteRemoteEntries(entries: FileEntry[]) {
+  const p = activeProfile(); if (!p || !isConnected(p.id) || !entries.length) return;
+  if (entries.length === 1) {
+    const entry = entries[0];
+    const full = joinPath(state.cwd, entry.name);
+    const isLink = entry.type === "link";
+    let recursive = false;
+    if (isDirEntry(entry)) {
+      const body = isLink
+        ? `<b>${esc(full)}</b> 是一个符号链接，只会删除链接本身，不会影响它指向的目录。`
+        : `<b>${esc(full)}</b> 及其内的全部内容将从服务器删除，不可恢复。`;
+      if (!(await askConfirm(isLink ? "删除符号链接" : "删除文件夹", body, { okLabel: "删除", danger: true }))) return;
+      recursive = !isLink;
+    } else {
+      const body = isLink
+        ? `<b>${esc(full)}</b> 是一个符号链接，只会删除链接本身，不会影响它指向的文件。`
+        : `<b>${esc(full)}</b> 将从服务器删除（${fmtSize(entry.size)}），不可恢复。`;
+      if (!(await askConfirm(isLink ? "删除符号链接" : "删除文件", body, { okLabel: "删除", danger: true }))) return;
+    }
+    await req("sftp.delete", { profileId: p.id, path: full, recursive });
+    state.remoteSel.delete(entry.name);
+    if (state.sel === entry.name) state.sel = null;
+    state.remoteTreeChildren.delete(state.cwd);
+    await loadFiles(state.cwd, true, { sel: null });
+    showToast(`已删除 ${entry.name}`, "ok");
+    return;
+  }
+  const hasDir = entries.some((e) => e.type === "dir");
+  const preview = entries.slice(0, 6).map((e) => `<code>${esc(e.name)}</code>`).join("、") + (entries.length > 6 ? ` 等共 ${entries.length} 项` : "");
+  if (!(await askConfirm(`批量删除 ${entries.length} 项`, `将从服务器删除 ${preview}${hasDir ? "（包含目录将递归删除）" : ""}，不可恢复。`, { okLabel: `删除 ${entries.length} 项`, danger: true }))) return;
+  let okCnt = 0;
+  for (const e of entries) {
+    try {
+      await req("sftp.delete", { profileId: p.id, path: joinPath(state.cwd, e.name), recursive: e.type === "dir" });
+      okCnt++;
+    } catch (err) {
+      showToast(`删除 ${e.name} 失败：${errText(err)}`, "err");
+    }
+  }
+  state.remoteSel.clear(); state.sel = null;
+  state.remoteTreeChildren.delete(state.cwd);
+  await loadFiles(state.cwd, true, { sel: null });
+  if (okCnt) showToast(`已删除 ${okCnt} 项`, "ok");
+}
 async function fileAction(act: string, entry: FileEntry) {
   const p = activeProfile(); if (!p || !isConnected(p.id)) { showToast("请先连接服务器", "warn"); return; }
   const full = joinPath(state.cwd, entry.name);
   try {
     if (act === "open") { await openEntry(entry); return; }
     if (act === "download") { await startDownload(entry); return; }
+    if (act === "downloadLocal") {
+      const picked = state.remoteSel.has(entry.name) && state.remoteSel.size > 1 ? selectedRemoteEntries() : [entry];
+      await enqueueLocalDownloads(picked.map((e) => joinPath(state.cwd, e.name)));
+      return;
+    }
     if (act === "rename") {
       const name = await askText("重命名", "新名称", entry.name, full);
       if (!name || name === entry.name) return;
       if (name.includes("/") || name === "." || name === "..") { showToast("名称不能包含 /，也不能是 . 或 ..", "warn"); return; }
       await req("sftp.rename", { profileId: p.id, from: full, to: joinPath(state.cwd, name) });
+      state.remoteTreeChildren.delete(state.cwd);
       await loadFiles(state.cwd, true, { sel: name, scroll: "sel" });
     } else if (act === "perm") {
       openPermModal(entry);
     } else if (act === "delete") {
-      // Say exactly what will be removed: a symlink is only the link itself, a folder goes with all of its content.
-      const isLink = entry.type === "link";
-      let recursive = false;
-      if (isDirEntry(entry)) {
-        const body = isLink
-          ? `<b>${esc(full)}</b> 是一个符号链接，只会删除链接本身，不会影响它指向的目录。`
-          : `<b>${esc(full)}</b> 及其内的全部内容将从服务器删除，不可恢复。`;
-        if (!(await askConfirm(isLink ? "删除符号链接" : "删除文件夹", body, { okLabel: "删除", danger: true }))) return;
-        recursive = !isLink;
-      } else {
-        const body = isLink
-          ? `<b>${esc(full)}</b> 是一个符号链接，只会删除链接本身，不会影响它指向的文件。`
-          : `<b>${esc(full)}</b> 将从服务器删除（${fmtSize(entry.size)}），不可恢复。`;
-        if (!(await askConfirm(isLink ? "删除符号链接" : "删除文件", body, { okLabel: "删除", danger: true }))) return;
-      }
-      await req("sftp.delete", { profileId: p.id, path: full, recursive });
-      if (state.sel === entry.name) state.sel = null;
-      await loadFiles(state.cwd, true, { sel: null });
-      showToast(`已删除 ${entry.name}`, "ok");
+      const picked = state.remoteSel.has(entry.name) && state.remoteSel.size > 1 ? selectedRemoteEntries() : [entry];
+      await deleteRemoteEntries(picked);
     }
   } catch (err) { showToast(`操作失败：${errText(err)}`, "err"); }
 }
 async function createNew(kind: "dir" | "file") {
   const p = activeProfile(); if (!p || !isConnected(p.id)) { showToast("请先连接服务器", "warn"); return; }
-  const name = await askText(kind === "dir" ? "新建文件夹" : "新建文件", "名称", "", `将创建在 ${state.cwd}`);
+  const name = await askText(kind === "dir" ? "新建远程文件夹" : "新建远程文件", "名称", "", `将创建在 ${state.cwd}`);
   if (!name) return;
   if (name.includes("/") || name === "." || name === "..") { showToast("名称不能包含 /，也不能是 . 或 ..", "warn"); return; }
   try {
     await req(kind === "dir" ? "sftp.mkdir" : "sftp.touch", { profileId: p.id, path: joinPath(state.cwd, name) });
+    state.remoteTreeChildren.delete(state.cwd);
     await loadFiles(state.cwd, true, { sel: name, scroll: "sel" });
+  } catch (err) { showToast(`创建失败：${errText(err)}`, "err"); }
+}
+async function deleteLocalEntries(entries: LocalEntry[]) {
+  if (!state.localCwd || !entries.length) return;
+  if (entries.length === 1) {
+    const entry = entries[0];
+    const full = joinLocal(state.localCwd, entry.name);
+    const isDir = isDirEntry(entry) && entry.type !== "link";
+    const body = isDir
+      ? `<b>${esc(full)}</b> 及其内的全部内容将从本机永久删除，不可恢复。`
+      : `<b>${esc(full)}</b> 将从本机永久删除${entry.type === "file" ? `（${fmtSize(entry.size)}）` : ""}，不可恢复。`;
+    if (!(await askConfirm(isDir ? "删除本地文件夹" : "删除本地文件", body, { okLabel: "删除", danger: true }))) return;
+    await req("local.delete", { path: full, recursive: isDir });
+    state.localSel.delete(entry.name);
+    state.localTreeChildren.delete(state.localCwd);
+    await loadLocalFiles(state.localCwd, true, { sel: null });
+    showToast(`已删除 ${entry.name}`, "ok");
+    return;
+  }
+  const hasDir = entries.some((e) => e.type === "dir");
+  const preview = entries.slice(0, 6).map((e) => `<code>${esc(e.name)}</code>`).join("、") + (entries.length > 6 ? ` 等共 ${entries.length} 项` : "");
+  if (!(await askConfirm(`批量删除 ${entries.length} 个本地项`, `将从本机永久删除 ${preview}${hasDir ? "（包含文件夹将递归删除）" : ""}，不可恢复。`, { okLabel: `删除 ${entries.length} 项`, danger: true }))) return;
+  let okCnt = 0;
+  for (const e of entries) {
+    try {
+      await req("local.delete", { path: joinLocal(state.localCwd, e.name), recursive: e.type === "dir" });
+      okCnt++;
+    } catch (err) {
+      showToast(`删除 ${e.name} 失败：${errText(err)}`, "err");
+    }
+  }
+  state.localSel.clear(); state.localAnchor = null;
+  state.localTreeChildren.delete(state.localCwd);
+  await loadLocalFiles(state.localCwd, true, { sel: null });
+  if (okCnt) showToast(`已删除 ${okCnt} 项`, "ok");
+}
+async function localFileAction(act: string, entry: LocalEntry) {
+  if (!state.localCwd) return;
+  const full = joinLocal(state.localCwd, entry.name);
+  try {
+    if (act === "open") { await openLocalEntry(entry); return; }
+    if (act === "upload") {
+      const picked = state.localSel.has(entry.name) && state.localSel.size > 1 ? selectedLocalEntries() : [entry];
+      await enqueueLocalUploads(picked.map((e) => joinLocal(state.localCwd, e.name)));
+      return;
+    }
+    if (act === "rename") {
+      const name = await askText("重命名本地项", "新名称", entry.name, full);
+      if (!name || name === entry.name) return;
+      if (/[\\/]/.test(name) || name === "." || name === "..") { showToast("名称不能包含路径分隔符，也不能是 . 或 ..", "warn"); return; }
+      await req("local.rename", { from: full, to: joinLocal(state.localCwd, name) });
+      state.localTreeChildren.delete(state.localCwd);
+      await loadLocalFiles(state.localCwd, true, { sel: name, scroll: "sel" });
+    } else if (act === "delete") {
+      const picked = state.localSel.has(entry.name) && state.localSel.size > 1 ? selectedLocalEntries() : [entry];
+      await deleteLocalEntries(picked);
+    }
+  } catch (err) { showToast(`本地操作失败：${errText(err)}`, "err"); }
+}
+async function createLocalNew(kind: "dir" | "file") {
+  if (!state.localCwd) { await ensureLocalLoaded(); if (!state.localCwd) return; }
+  const name = await askText(kind === "dir" ? "新建本地文件夹" : "新建本地文件", "名称", "", `将创建在 ${state.localCwd}`);
+  if (!name) return;
+  if (/[\\/]/.test(name) || name === "." || name === "..") { showToast("名称不能包含路径分隔符，也不能是 . 或 ..", "warn"); return; }
+  try {
+    await req(kind === "dir" ? "local.mkdir" : "local.touch", { path: joinLocal(state.localCwd, name) });
+    state.localTreeChildren.delete(state.localCwd);
+    await loadLocalFiles(state.localCwd, true, { sel: name, scroll: "sel" });
   } catch (err) { showToast(`创建失败：${errText(err)}`, "err"); }
 }
 function openPermModal(entry: FileEntry) {
@@ -1375,7 +2093,6 @@ permInputs.forEach((c) => c.addEventListener("change", () => syncPerm(false)));
 $("#permOct")!.addEventListener("input", () => syncPerm(true));
 async function cdInTerminal(path: string) {
   const p = activeProfile(); if (!p || !isConnected(p.id)) return;
-  // Reuse a real shell; a preview tab (running `tail`) is left alone.
   const tab = state.tabs.find((t) => t.profileId === p.id && t.status === "open" && !t.label) || (await openNewTab(p.id, { focus: true }));
   if (tab?.streamId) { setActiveTab(tab.id); sendToTerm(tab, `cd -- ${shellQuote(path)}\n`); tab.term?.focus(); }
 }
@@ -1385,14 +2102,135 @@ async function tailInTerminal(entry: FileEntry, follow = false) {
   const tab = await openNewTab(p.id, { focus: true, label: entry.name });
   if (tab?.streamId) sendToTerm(tab, `${follow ? "tail -n 50 -f" : "tail -n 200"} -- ${shellQuote(joinPath(state.cwd, entry.name))}\n`);
 }
-/* ── Upload engine (chunked, 4-chunk ack window) ── */
+/* ── Upload & Direct Transfer engine ── */
 let conflictAllChoice: string | null = null;
-function enqueueUploads(items: Array<{ file: File; relPath: string }>) {
+let conflictPromptLock: Promise<void> = Promise.resolve();
+const directDoneWaiters = new Map<string, () => void>();
+
+async function enqueueLocalUploads(localPaths: string[], targetRemoteDir?: string) {
+  const p = activeProfile(); if (!p || !isConnected(p.id)) { showToast("请先连接服务器", "warn"); return; }
+  const remoteDir = targetRemoteDir || state.cwd || ".";
+  if (!localPaths.length) return;
+  try {
+    const exp = await req<{ dirs: string[]; files: Array<{ localPath: string; relPath: string; size: number }> }>("local.expand", { paths: localPaths });
+    for (const d of exp.dirs) {
+      await req("sftp.mkdir", { profileId: p.id, path: joinPath(remoteDir, d) }).catch(() => undefined);
+    }
+    if (!exp.files.length) {
+      if (exp.dirs.length) { showToast(`已创建 ${exp.dirs.length} 个远程目录`, "ok"); scheduleFilesRefresh(); }
+      return;
+    }
+    conflictAllChoice = null;
+    for (const f of exp.files) {
+      const note = f.relPath.includes("/") ? f.relPath.split("/").slice(0, -1).join("/") + "/" : "";
+      const job: DirectTransferJob = {
+        id: uid("dj"), profileId: p.id, kind: "upload",
+        localPath: f.localPath, remotePath: joinPath(remoteDir, f.relPath),
+        localName: localBaseName(f.localPath), size: f.size, transferId: "", state: "queued", note,
+      };
+      state.directJobs.set(job.id, job);
+      state.directQueue.push(job);
+    }
+    setDock("xfer");
+    showToast(`已加入上传队列：${exp.files.length} 个文件`, "ok");
+    void pumpDirectQueue();
+  } catch (err) {
+    showToast(`准备上传失败：${errText(err)}`, "err");
+  }
+}
+
+async function enqueueLocalDownloads(remotePaths: string[], targetLocalDir?: string) {
+  const p = activeProfile(); if (!p || !isConnected(p.id)) { showToast("请先连接服务器", "warn"); return; }
+  const localDir = targetLocalDir || state.localCwd;
+  if (!localDir) { showToast("请先打开左侧本地目录", "warn"); return; }
+  if (!remotePaths.length) return;
+  try {
+    const exp = await req<{ dirs: string[]; files: Array<{ remotePath: string; relPath: string; size: number }> }>("sftp.expand", { profileId: p.id, paths: remotePaths });
+    for (const d of exp.dirs) {
+      const localSub = d.split("/").reduce((acc, seg) => joinLocal(acc, seg), localDir);
+      await req("local.mkdir", { path: localSub }).catch(() => undefined);
+    }
+    if (!exp.files.length) {
+      if (exp.dirs.length) { showToast(`已创建 ${exp.dirs.length} 个本地目录`, "ok"); scheduleLocalRefresh(); }
+      return;
+    }
+    conflictAllChoice = null;
+    for (const f of exp.files) {
+      const localTarget = f.relPath.split("/").reduce((acc, seg) => joinLocal(acc, seg), localDir);
+      const note = f.relPath.includes("/") ? f.relPath.split("/").slice(0, -1).join("/") + "/" : "";
+      const job: DirectTransferJob = {
+        id: uid("dj"), profileId: p.id, kind: "download",
+        localPath: localTarget, remotePath: f.remotePath,
+        localName: basename(f.remotePath), size: f.size, transferId: "", state: "queued", note,
+      };
+      state.directJobs.set(job.id, job);
+      state.directQueue.push(job);
+    }
+    setDock("xfer");
+    showToast(`已加入下载队列：${exp.files.length} 个文件`, "ok");
+    void pumpDirectQueue();
+  } catch (err) {
+    showToast(`准备下载失败：${errText(err)}`, "err");
+  }
+}
+
+function waitDirectTransfer(transferId: string): Promise<void> {
+  const cur = state.transfers.get(transferId);
+  if (cur && (cur.state === "done" || cur.state === "error" || cur.state === "cancelled" || cur.state === "skipped")) return Promise.resolve();
+  return new Promise((resolve) => {
+    directDoneWaiters.set(transferId, resolve);
+  });
+}
+
+async function pumpDirectQueue() {
+  while (state.directRunning < 2 && state.directQueue.length) {
+    const job = state.directQueue.shift()!;
+    if (job.state !== "queued") continue;
+    state.directRunning++;
+    void runDirectJob(job).finally(() => { state.directRunning--; void pumpDirectQueue(); });
+  }
+  renderXfer();
+}
+
+async function runDirectJob(job: DirectTransferJob) {
+  try {
+    job.state = "active";
+    const method = job.kind === "upload" ? "xfer.uploadLocal" : "xfer.downloadLocal";
+    const r = await req<{ transferId?: string; conflict?: ConflictInfo; skipped?: boolean; startAt?: number; finalPath?: string }>(method, {
+      profileId: job.profileId, localPath: job.localPath, remotePath: job.remotePath,
+      onConflict: conflictAllChoice || "ask", note: job.note,
+    });
+    if (r.skipped || !r.transferId) { job.state = "skipped"; renderXfer(); return; }
+    job.transferId = r.transferId;
+    if (r.conflict) {
+      job.state = "conflict";
+      upsertTransfer({ transferId: r.transferId, profileId: job.profileId, kind: job.kind, direct: true, localName: job.localName, localPath: job.localPath, remotePath: job.remotePath, total: job.size, done: 0, state: "conflict", speed: 0, error: "", conflict: r.conflict, startedAt: 0, finishedAt: 0, note: job.note });
+      const choice = await askConflict({ localName: job.localName, remotePath: job.remotePath, localPath: job.localPath, size: job.size, kind: job.kind }, r.conflict);
+      if (!choice) { job.state = "cancelled"; await req("xfer.cancel", { transferId: r.transferId }).catch(() => undefined); upsertTransfer({ transferId: r.transferId, state: "cancelled", finishedAt: Date.now() }); return; }
+      const r2 = await req<{ transferId?: string; startAt?: number; finalPath?: string; skipped?: boolean }>("xfer.resolve", { transferId: r.transferId, choice });
+      if (r2.skipped || !r2.transferId) { job.state = "skipped"; removeTransfer(r.transferId); state.transfers.delete(r.transferId); renderXfer(); return; }
+      if ((job.state as string) === "cancelled") { await req("xfer.cancel", { transferId: r2.transferId }).catch(() => undefined); return; }
+      state.transfers.delete(r.transferId);
+      job.transferId = r2.transferId;
+      if (job.kind === "upload" && r2.finalPath) job.remotePath = r2.finalPath;
+      if (job.kind === "download" && r2.finalPath) job.localPath = r2.finalPath;
+      job.state = "active";
+    }
+    await waitDirectTransfer(job.transferId);
+  } catch (err) {
+    job.state = "error"; job.error = errText(err);
+    if (job.transferId) upsertTransfer({ transferId: job.transferId, state: "error", error: job.error, finishedAt: Date.now() }); else renderXfer();
+    showToast(`${job.kind === "upload" ? "上传" : "下载"} ${job.localName} 失败：${job.error}`, "err");
+  }
+}
+
+function enqueueUploads(items: Array<{ file: File; relPath: string }>, targetRemoteDir?: string) {
   const p = activeProfile(); if (!p || !isConnected(p.id)) { showToast("请先连接服务器", "warn"); return; }
   if (!items.length) return;
+  const remoteDir = targetRemoteDir || state.cwd || ".";
   conflictAllChoice = null;
   for (const it of items) {
-    const job: UploadJob = { id: uid("job"), profileId: p.id, file: it.file, localName: it.file.name, remotePath: joinPath(state.cwd, it.relPath), size: it.file.size, transferId: "", state: "queued", seq: 0, offset: 0, unacked: new Set(), startAt: 0, note: it.relPath.includes("/") ? it.relPath.split("/").slice(0, -1).join("/") + "/" : "" };
+    const job: UploadJob = { id: uid("job"), profileId: p.id, file: it.file, localName: it.file.name, remotePath: joinPath(remoteDir, it.relPath), size: it.file.size, transferId: "", state: "queued", seq: 0, offset: 0, unacked: new Set(), startAt: 0, note: it.relPath.includes("/") ? it.relPath.split("/").slice(0, -1).join("/") + "/" : "" };
     state.uploads.set(job.id, job); state.uploadQueue.push(job);
   }
   setDock("xfer");
@@ -1418,17 +2256,19 @@ async function runUpload(job: UploadJob) {
       for (const seg of dir.slice(base === "/" ? 1 : base.length).split("/").filter(Boolean)) { cur = joinPath(cur === "/" ? "" : cur, seg); await req("sftp.mkdir", { profileId: p.id, path: cur }).catch(() => undefined); }
     }
     job.state = "active";
-    const r = await req<{ transferId?: string; conflict?: { remoteSize: number; remoteMtime: number }; skipped?: boolean; startAt?: number }>("xfer.start", { profileId: job.profileId, remotePath: job.remotePath, localName: job.localName, size: job.size, onConflict: conflictAllChoice || "ask" });
+    const r = await req<{ transferId?: string; conflict?: ConflictInfo; skipped?: boolean; startAt?: number }>("xfer.start", { profileId: job.profileId, remotePath: job.remotePath, localName: job.localName, size: job.size, onConflict: conflictAllChoice || "ask" });
     if (r.skipped || !r.transferId) { job.state = "skipped"; renderXfer(); return; }
     job.transferId = r.transferId;
     if (r.conflict) {
       job.state = "conflict";
       upsertTransfer({ transferId: r.transferId, profileId: job.profileId, kind: "upload", localName: job.localName, remotePath: job.remotePath, total: job.size, done: 0, state: "conflict", speed: 0, error: "", conflict: r.conflict, startedAt: 0, finishedAt: 0, note: job.note });
-      const choice = await askConflict(job, r.conflict);
+      const choice = await askConflict({ localName: job.localName, remotePath: job.remotePath, size: job.size, kind: "upload" }, r.conflict);
       if (!choice) { job.state = "cancelled"; await req("xfer.cancel", { transferId: r.transferId }).catch(() => undefined); upsertTransfer({ transferId: r.transferId, state: "cancelled", finishedAt: Date.now() }); return; }
       const r2 = await req<{ transferId: string; startAt: number; finalPath: string; skipped?: boolean }>("xfer.resolve", { transferId: r.transferId, choice });
       if (r2.skipped || !r2.transferId) { job.state = "skipped"; removeTransfer(r.transferId); state.transfers.delete(r.transferId); renderXfer(); return; }
+      if ((job.state as string) === "cancelled") { await req("xfer.cancel", { transferId: r2.transferId }).catch(() => undefined); return; }
       job.transferId = r2.transferId; job.remotePath = r2.finalPath; job.startAt = r2.startAt || 0;
+      job.state = "active";
       state.transfers.delete(r.transferId);
     } else job.startAt = r.startAt || 0;
     job.offset = job.startAt; job.seq = 0; job.unacked.clear(); job.ended = false;
@@ -1458,26 +2298,49 @@ async function pumpChunks(job: UploadJob) {
     job.pumping = false;
   }
 }
-function askConflict(job: UploadJob, c: { remoteSize: number; remoteMtime: number }): Promise<string | null> {
-  return new Promise((resolve) => {
-    $("#cfDir")!.textContent = `上传到 ${state.cwd || "/"}`;
-    $("#cfRemoteName")!.textContent = job.remotePath.split("/").pop() || job.remotePath;
-    $("#cfRemoteMeta")!.textContent = `${fmtSize(c.remoteSize)} · ${fmtMtime(c.remoteMtime)}`;
-    $("#cfLocalName")!.textContent = job.localName;
-    $("#cfLocalMeta")!.textContent = `${fmtSize(job.size)} · 本地文件`;
-    ($("#cfResume") as HTMLInputElement).disabled = !(c.remoteSize > 0 && c.remoteSize < job.size);
-    $("#cfResume")!.closest("label")!.classList.toggle("disabled", c.remoteSize === 0 || c.remoteSize >= job.size);
-    $("#cfResumeHint")!.textContent = c.remoteSize < job.size ? `从远端已有 ${fmtSize(c.remoteSize)} 处继续写入` : "远端文件不小于本地文件，无法续传";
-    $("#cfRenameHint")!.textContent = `上传为 ${job.localName.replace(/(\.[^.]+)?$/, (m) => ` (1)${m || ""}`)}`;
-    $<HTMLInputElement>('input[name="cf"][value="overwrite"]')!.checked = true;
-    $$("#cfOptions .radio-card").forEach((rc) => rc.classList.toggle("active", (rc.querySelector("input") as HTMLInputElement).checked));
-    ($("#cfAll") as HTMLInputElement).checked = conflictAllChoice !== null;
-    const done = (v: string | null) => { closeModal("conflictModal"); ok.onclick = null; cancel.onclick = null; resolve(v); };
-    const ok = $("#btnCfOk") as HTMLButtonElement; const cancel = $("#cfCancel") as HTMLButtonElement;
-    ok.onclick = () => { const v = ($<HTMLInputElement>('input[name="cf"]:checked')?.value as string) || "overwrite"; if (($("#cfAll") as HTMLInputElement).checked) conflictAllChoice = v; done(v); };
-    cancel.onclick = () => { conflictAllChoice = null; for (const j of state.uploadQueue) j.state = "cancelled"; state.uploadQueue = []; done(null); };
-    openModal("conflictModal"); setTimeout(() => ok.focus(), 40);
-  });
+function askConflict(job: { localName: string; remotePath: string; localPath?: string; size: number; kind?: "upload" | "download" }, c: ConflictInfo): Promise<string | null> {
+  // Serialize conflict dialogs so concurrent transfers never clobber the modal handlers.
+  const run = async (): Promise<string | null> => {
+    if (conflictAllChoice && !(conflictAllChoice === "resume" && (c.remoteSize === 0 || c.remoteSize >= job.size))) {
+      return conflictAllChoice;
+    }
+    const isDown = (c.direction || job.kind) === "download";
+    return await new Promise((resolve) => {
+      const targetDir = isDown
+        ? (job.localPath ? job.localPath.replace(/[\\/][^\\/]+$/, "") : state.localCwd)
+        : (job.remotePath.split("/").slice(0, -1).join("/") || "/");
+      $("#cfDir")!.textContent = `${isDown ? "下载到" : "上传到"} ${targetDir}`;
+      const tl = $("#cfTargetLabel"), sl = $("#cfSourceLabel");
+      if (tl) tl.textContent = isDown ? "本地（已存在）" : "远程（已存在）";
+      if (sl) sl.textContent = isDown ? "远程（源文件）" : "本地（源文件）";
+      $("#cfRemoteName")!.textContent = isDown ? (job.localPath ? localBaseName(job.localPath) : job.localName) : (job.remotePath.split("/").pop() || job.remotePath);
+      $("#cfRemoteMeta")!.textContent = `${fmtSize(c.remoteSize)} · ${fmtMtime(c.remoteMtime)}`;
+      $("#cfLocalName")!.textContent = job.localName;
+      $("#cfLocalMeta")!.textContent = `${fmtSize(job.size)} · ${isDown ? "远程文件" : "本地文件"}`;
+      ($("#cfResume") as HTMLInputElement).disabled = !(c.remoteSize > 0 && c.remoteSize < job.size);
+      $("#cfResume")!.closest("label")!.classList.toggle("disabled", c.remoteSize === 0 || c.remoteSize >= job.size);
+      $("#cfResumeHint")!.textContent = c.remoteSize < job.size ? `从目标已有 ${fmtSize(c.remoteSize)} 处继续写入` : "目标文件不小于源文件，无法续传";
+      $("#cfRenameHint")!.textContent = `${isDown ? "保存为" : "上传为"} ${job.localName.replace(/(\.[^.]+)?$/, (m) => ` (1)${m || ""}`)}`;
+      $<HTMLInputElement>('input[name="cf"][value="overwrite"]')!.checked = true;
+      $$("#cfOptions .radio-card").forEach((rc) => rc.classList.toggle("active", (rc.querySelector("input") as HTMLInputElement).checked));
+      ($("#cfAll") as HTMLInputElement).checked = conflictAllChoice !== null;
+      const done = (v: string | null) => { closeModal("conflictModal"); ok.onclick = null; cancel.onclick = null; resolve(v); };
+      const ok = $("#btnCfOk") as HTMLButtonElement; const cancel = $("#cfCancel") as HTMLButtonElement;
+      ok.onclick = () => { const v = ($<HTMLInputElement>('input[name="cf"]:checked')?.value as string) || "overwrite"; if (($("#cfAll") as HTMLInputElement).checked) conflictAllChoice = v; done(v); };
+      cancel.onclick = () => {
+        conflictAllChoice = null;
+        for (const j of state.uploadQueue) j.state = "cancelled";
+        state.uploadQueue = [];
+        for (const j of state.directQueue) j.state = "cancelled";
+        state.directQueue = [];
+        done(null);
+      };
+      openModal("conflictModal"); setTimeout(() => ok.focus(), 40);
+    });
+  };
+  const next = conflictPromptLock.then(run, run);
+  conflictPromptLock = next.then(() => undefined, () => undefined);
+  return next;
 }
 async function collectDropItems(dt: DataTransfer): Promise<Array<{ file: File; relPath: string }>> {
   const out: Array<{ file: File; relPath: string }> = [];
@@ -1512,7 +2375,7 @@ async function pickAndUpload(folder: boolean) {
   input.click();
 }
 
-/* ── Download engine ── */
+/* ── Download engine (browser save-as fallback) ── */
 function triggerDownload(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a"); a.href = url; a.download = name; a.style.display = "none";
@@ -1543,7 +2406,9 @@ function finishDownload(transferId: string, ok: boolean) {
 let histReloadTimer = 0;
 function scheduleHistoryReload() { window.clearTimeout(histReloadTimer); histReloadTimer = window.setTimeout(() => void loadHistory(), 400); }
 let filesRefreshTimer = 0;
-function scheduleFilesRefresh() { window.clearTimeout(filesRefreshTimer); filesRefreshTimer = window.setTimeout(() => { if (state.activeProfileId && isConnected(state.activeProfileId)) void loadFiles(state.cwd, true); }, 800); }
+function scheduleFilesRefresh() { window.clearTimeout(filesRefreshTimer); filesRefreshTimer = window.setTimeout(() => { if (state.activeProfileId && isConnected(state.activeProfileId)) { if (state.cwd) state.remoteTreeChildren.delete(state.cwd); void loadFiles(state.cwd, true); } }, 600); }
+let localRefreshTimer = 0;
+function scheduleLocalRefresh() { window.clearTimeout(localRefreshTimer); localRefreshTimer = window.setTimeout(() => { if (state.localCwd) { state.localTreeChildren.delete(state.localCwd); void loadLocalFiles(state.localCwd, true); } }, 600); }
 const grey = (s: string) => `\x1b[90m${String(s || "").replace(/\x1b/g, "").split("\n").slice(0, 40).join("\n").slice(0, 6000)}\x1b[0m`;
 /** AI activity is mirrored into a real shell of that server, never into a file preview tab. */
 function aiTabFor(profileId: string): TermTab | null { const live = state.tabs.filter((t) => t.profileId === profileId && t.status === "open" && !t.label); const a = activeTab(); return live.includes(a as TermTab) ? a : live[0] || null; }
@@ -1589,6 +2454,7 @@ function applySessionPayload(p: { bootId: string; sessions: SessionInfo[]; shell
   if (bootChanged) {
     for (const t of state.tabs) if (t.streamId && !state.shells.get(t.streamId)?.alive) { streamToTab.delete(t.streamId); t.streamId = null; t.status = "exited"; t.lastExit = "会话已结束（后台已重启）"; }
     for (const j of state.uploads.values()) if (j.state === "active") { j.state = "error"; j.error = "后台进程已重启"; }
+    for (const j of state.directJobs.values()) if (j.state === "active") { j.state = "error"; j.error = "后台进程已重启"; }
     for (const id of Array.from(state.transfers.keys())) { const t = state.transfers.get(id)!; if (t.state === "active") state.transfers.set(id, { ...t, state: "error", error: "后台进程已重启" }); }
     showToast("后台进程已重启，之前的终端会话已结束", "warn");
   }
@@ -1601,14 +2467,24 @@ function applySessionPayload(p: { bootId: string; sessions: SessionInfo[]; shell
   renderServers(); renderHeader(); renderTabs(); renderFiles(); renderStatus(); refreshOverlay(); renderXfer();
 }
 function onTransferFinished(ev: string, p: TransferInfo) {
-  const st = ev === "xfer.done" ? "done" : ev === "xfer.cancelled" ? "cancelled" : "error";
-  if (p.kind === "download") { finishDownload(p.transferId, st === "done"); if (st !== "done") showToast(`下载 ${p.localName} 失败：${p.error || "已取消"}`, st === "error" ? "err" : "warn"); }
-  else {
+  const st = ev === "xfer.done" ? (p.state === "skipped" ? "skipped" : "done") : ev === "xfer.cancelled" ? "cancelled" : "error";
+  const waiter = directDoneWaiters.get(p.transferId);
+  if (waiter) { directDoneWaiters.delete(p.transferId); waiter(); }
+  if (p.kind === "download") {
+    if (p.direct) {
+      if (st === "done") { showToast(`下载完成 ${p.localName} → ${p.localPath || state.localCwd}${p.total ? `（${fmtSize(p.total)}）` : ""}`, "ok"); scheduleLocalRefresh(); }
+      else if (st === "error") showToast(`下载 ${p.localName} 失败：${p.error || "未知错误"}`, "err");
+    } else {
+      finishDownload(p.transferId, st === "done");
+      if (st !== "done") showToast(`下载 ${p.localName} 失败：${p.error || "已取消"}`, st === "error" ? "err" : "warn");
+    }
+  } else {
     const job = [...state.uploads.values()].find((j) => j.transferId === p.transferId);
     if (job) { job.state = st as UploadJob["state"]; job.error = p.error || ""; }
     if (st === "done") { showToast(`上传完成 ${p.localName} → ${p.remotePath}${p.total ? `（${fmtSize(p.total)}）` : ""}`, "ok"); scheduleFilesRefresh(); }
     else if (st === "error") showToast(`上传 ${p.localName} 失败：${p.error}`, "err");
   }
+  if (st === "skipped") { removeTransfer(p.transferId); return; }
   upsertTransfer({ ...p, state: st, finishedAt: p.finishedAt || Date.now() });
 }
 
@@ -1619,9 +2495,10 @@ interface SshUiSnapshot {
   bootId: string;
   savedAt: number;
   activeProfileId: string;
+  view?: "term" | "files";
   hfilter: "all" | "user" | "ai";
   histQuery: string;
-  fileStates: Record<string, { cwd: string; sel: string | null; fileQuery: string; navBack: NavStep[]; navFwd: NavStep[]; top: number }>;
+  fileStates: Record<string, { cwd: string; localCwd?: string; sel: string | null; fileQuery: string; navBack: NavStep[]; navFwd: NavStep[]; top: number }>;
   termSearchOpen: boolean;
   termSearchQuery: string;
   scroll: { srvList: number; dockHist: number; dockXfer: number };
@@ -1636,6 +2513,7 @@ function saveUiSnapshot() {
     bootId: state.bootId,
     savedAt: Date.now(),
     activeProfileId: state.activeProfileId,
+    view: state.view,
     hfilter: state.hfilter,
     histQuery: state.histQuery,
     fileStates: state.fileStates,
@@ -1669,46 +2547,103 @@ let layoutSaveTimer = 0;
 function persistLayoutDebounced() { window.clearTimeout(layoutSaveTimer); layoutSaveTimer = window.setTimeout(() => void persistLayout(), 400); }
 async function persistLayout() {
   const s = document.documentElement.style;
-  await storageSet(KEY_LAYOUT, { navW: s.getPropertyValue("--nav-w"), fileW: s.getPropertyValue("--file-w"), dockH: s.getPropertyValue("--dock-h"), filesHidden: document.documentElement.classList.contains("files-hidden"), filesOpen: document.documentElement.classList.contains("files-open"), showHidden: state.showHidden, dock: state.dock, sort: state.sort });
+  await storageSet(KEY_LAYOUT, {
+    navW: s.getPropertyValue("--nav-w"),
+    dockH: s.getPropertyValue("--dock-h"),
+    dualSplit: s.getPropertyValue("--dual-split"),
+    localTreeH: s.getPropertyValue("--local-tree-h"),
+    remoteTreeH: s.getPropertyValue("--remote-tree-h"),
+    localTreeOpen: state.localTreeOpen,
+    remoteTreeOpen: state.remoteTreeOpen,
+    showHidden: state.showHidden,
+    localShowHidden: state.localShowHidden,
+    dock: state.dock,
+    sort: state.sort,
+    localSort: state.localSort,
+    view: state.view,
+  });
 }
 async function restoreLayout() {
   const l = await storageGet<Record<string, unknown> | null>(KEY_LAYOUT, null);
   if (!l) return;
   const s = document.documentElement.style;
-  if (l.navW) s.setProperty("--nav-w", String(l.navW)); if (l.fileW) s.setProperty("--file-w", String(l.fileW)); if (l.dockH) s.setProperty("--dock-h", String(l.dockH));
-  document.documentElement.classList.toggle("files-hidden", Boolean(l.filesHidden)); document.documentElement.classList.toggle("files-open", Boolean(l.filesOpen));
+  if (l.navW) s.setProperty("--nav-w", String(l.navW));
+  if (l.dockH) s.setProperty("--dock-h", String(l.dockH));
+  if (l.dualSplit) s.setProperty("--dual-split", String(l.dualSplit));
+  if (l.localTreeH) s.setProperty("--local-tree-h", String(l.localTreeH));
+  if (l.remoteTreeH) s.setProperty("--remote-tree-h", String(l.remoteTreeH));
+  state.localTreeOpen = l.localTreeOpen !== false;
+  state.remoteTreeOpen = l.remoteTreeOpen !== false;
   state.showHidden = l.showHidden !== false;
+  state.localShowHidden = l.localShowHidden !== false;
+  const validSort = (k: unknown): k is SortKey => k === "name" || k === "size" || k === "type" || k === "mtime";
   const sort = l.sort as { key?: string; desc?: boolean } | undefined;
-  if (sort && (sort.key === "name" || sort.key === "size" || sort.key === "mtime")) state.sort = { key: sort.key, desc: Boolean(sort.desc) };
+  if (sort && validSort(sort.key)) state.sort = { key: sort.key, desc: Boolean(sort.desc) };
+  const lsort = l.localSort as { key?: string; desc?: boolean } | undefined;
+  if (lsort && validSort(lsort.key)) state.localSort = { key: lsort.key, desc: Boolean(lsort.desc) };
   if (l.dock === "xfer" || l.dock === "hist" || l.dock === "none") setDock(l.dock);
+  if (l.view === "files" || l.view === "term") {
+    state.view = l.view;
+    document.documentElement.dataset.view = l.view;
+  }
 }
 function computeLayout() {
   const w = $("#appShell")?.clientWidth || window.innerWidth;
   const layout = w >= 1040 ? "wide" : w >= 700 ? "medium" : "narrow";
-  if (layout !== state.layout) { state.layout = layout; document.documentElement.dataset.layout = layout; if (layout === "wide") document.documentElement.classList.remove("files-open"); refreshOverlay(); requestAnimationFrame(fitActive); }
+  if (layout !== state.layout) { state.layout = layout; document.documentElement.dataset.layout = layout; refreshOverlay(); requestAnimationFrame(fitActive); }
 }
 function toggleFilesPane() {
-  const h = document.documentElement;
-  if (state.layout === "wide") h.classList.toggle("files-hidden"); else h.classList.toggle("files-open");
-  persistLayoutDebounced(); requestAnimationFrame(fitActive);
+  setView(state.view === "files" ? "term" : "files");
 }
 function initResizers() {
-  const drag = (handle: HTMLElement, apply: (dx: number) => void) => {
+  const dragX = (handle: HTMLElement | null, onStart: () => number, apply: (startVal: number, dx: number) => void) => {
+    if (!handle) return;
     handle.addEventListener("mousedown", (e) => {
-      e.preventDefault(); const startX = e.clientX; handle.classList.add("dragging"); document.body.style.cursor = "col-resize"; document.body.style.userSelect = "none";
-      const move = (ev: MouseEvent) => apply(ev.clientX - startX);
+      e.preventDefault();
+      const startX = e.clientX;
+      const startVal = onStart();
+      handle.classList.add("dragging"); document.body.style.cursor = "col-resize"; document.body.style.userSelect = "none";
+      const move = (ev: MouseEvent) => apply(startVal, ev.clientX - startX);
+      const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); handle.classList.remove("dragging"); document.body.style.cursor = ""; document.body.style.userSelect = ""; persistLayoutDebounced(); };
+      window.addEventListener("mousemove", move); window.addEventListener("mouseup", up);
+    });
+  };
+  const dragY = (handle: HTMLElement | null, container: HTMLElement | null, cssVar: string) => {
+    if (!handle || !container) return;
+    handle.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      const startY = e.clientY;
+      const rect = container.getBoundingClientRect();
+      const treeEl = container.querySelector<HTMLElement>(".fp-tree-wrap");
+      const startH = treeEl ? treeEl.getBoundingClientRect().height : rect.height * 0.36;
+      handle.classList.add("dragging"); document.body.style.cursor = "row-resize"; document.body.style.userSelect = "none";
+      const move = (ev: MouseEvent) => {
+        const pct = Math.max(15, Math.min(72, ((startH + (ev.clientY - startY)) / Math.max(1, rect.height)) * 100));
+        document.documentElement.style.setProperty(cssVar, `${pct.toFixed(1)}%`);
+      };
       const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); handle.classList.remove("dragging"); document.body.style.cursor = ""; document.body.style.userSelect = ""; persistLayoutDebounced(); };
       window.addEventListener("mousemove", move); window.addEventListener("mouseup", up);
     });
   };
   const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
-  drag($("#resizerNav")!, (dx) => { const cur = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--nav-w")) || 204; document.documentElement.style.setProperty("--nav-w", `${clamp(cur + dx, 150, 340)}px`); });
-  drag($("#resizerFile")!, (dx) => { const cur = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--file-w")) || 276; document.documentElement.style.setProperty("--file-w", `${clamp(cur + dx, 200, 460)}px`); });
+  dragX($("#resizerNav"), () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--nav-w")) || 204, (startVal, dx) => {
+    document.documentElement.style.setProperty("--nav-w", `${clamp(startVal + dx, 150, 340)}px`);
+  });
+  dragX($("#resizerDual"), () => {
+    const lp = $("#localPane"), dp = $("#dualPanes");
+    return lp && dp ? (lp.getBoundingClientRect().width / Math.max(1, dp.getBoundingClientRect().width)) * 100 : 50;
+  }, (startPct, dx) => {
+    const dp = $("#dualPanes"); if (!dp) return;
+    const pct = clamp(startPct + (dx / Math.max(1, dp.getBoundingClientRect().width)) * 100, 24, 76);
+    document.documentElement.style.setProperty("--dual-split", `${pct.toFixed(1)}%`);
+  });
+  dragY($("#localVSplit"), $("#localSplit"), "--local-tree-h");
+  dragY($("#remoteVSplit"), $("#remoteSplit"), "--remote-tree-h");
   const dock = $("#dock")!;
   new ResizeObserver(() => { const h = dock.getBoundingClientRect().height; if (h > 60 && Math.abs(h - (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--dock-h")) || 0)) > 2) { document.documentElement.style.setProperty("--dock-h", `${Math.round(h)}px`); persistLayoutDebounced(); } }).observe(dock);
 }
 
-/* ── Context menus (servers, files, sort) ── */
+/* ── Context menus (servers, local & remote files, sort) ── */
 interface MenuItem { label: string; icon?: string; danger?: boolean; disabled?: boolean; checked?: boolean; hint?: string; on: () => void }
 type MenuRow = MenuItem | "-";
 let ctxMenuEl: HTMLDivElement | null = null;
@@ -1762,24 +2697,55 @@ function serverMenu(p: Profile, at: { x: number; y: number } | HTMLElement) {
     { label: "删除服务器…", icon: "trash", danger: true, on: () => void deleteProfileFlow(p) },
   ], at);
 }
+function localFileMenu(e: LocalEntry, at: { x: number; y: number } | HTMLElement) {
+  const p = activeProfile();
+  const live = p !== null && isConnected(p.id);
+  const dir = isDirEntry(e);
+  const multi = state.localSel.has(e.name) && state.localSel.size > 1;
+  const cnt = multi ? state.localSel.size : 1;
+  openMenu([
+    { label: multi ? `上传选中 ${cnt} 项到远程` : "上传到右侧远程目录", icon: "upload", disabled: !live, hint: live ? state.cwd : "未连接", on: () => void localFileAction("upload", e) },
+    !multi && dir ? { label: "进入目录", icon: "folderOpen", hint: "Enter", on: () => void openLocalEntry(e) } : null,
+    "-",
+    !multi ? { label: "重命名", icon: "pencil", hint: "F2", on: () => void localFileAction("rename", e) } : null,
+    { label: "复制本地路径", icon: "copy", on: () => copyText(joinLocal(state.localCwd, e.name)) },
+    "-",
+    { label: multi ? `删除选中 ${cnt} 项` : dir ? "删除文件夹" : "删除", icon: "trash", danger: true, hint: "Del", on: () => void localFileAction("delete", e) },
+  ], at);
+}
+function localListMenu(at: { x: number; y: number } | HTMLElement) {
+  openMenu([
+    { label: "刷新", icon: "refresh", hint: "F5", on: () => void refreshLocalFiles() },
+    "-",
+    { label: "新建文件夹", icon: "folderPlus", on: () => void createLocalNew("dir") },
+    { label: "新建文件", icon: "filePlus", on: () => void createLocalNew("file") },
+    { label: "全选", icon: "check", hint: "Ctrl+A", on: () => selectAllRows("local") },
+    "-",
+    { label: state.localShowHidden ? "隐藏隐藏文件" : "显示隐藏文件", icon: state.localShowHidden ? "eyeOff" : "eye", on: () => { state.localShowHidden = !state.localShowHidden; renderLocalFiles(); renderLocalTree(); persistLayoutDebounced(); } },
+  ], at);
+}
 function fileMenu(e: FileEntry, at: { x: number; y: number } | HTMLElement) {
   const p = activeProfile(); if (!p || !isConnected(p.id)) return;
   const dir = isDirEntry(e);
+  const multi = state.remoteSel.has(e.name) && state.remoteSel.size > 1;
+  const cnt = multi ? state.remoteSel.size : 1;
   openMenu([
-    dir ? { label: "进入", icon: "folderOpen", hint: "Enter", on: () => void openEntry(e) } : { label: "下载", icon: "download", on: () => void startDownload(e) },
-    !dir && e.type === "file" && canPreview(e) ? { label: "预览（tail 查看）", icon: "scrollText", on: () => void tailInTerminal(e) } : null,
-    !dir && e.type === "file" && /\.(log|out)$/i.test(e.name) ? { label: "tail -f 跟踪日志", icon: "terminal", on: () => void tailInTerminal(e, true) } : null,
+    !multi && dir ? { label: "进入目录", icon: "folderOpen", hint: "Enter", on: () => void openEntry(e) } : null,
+    { label: multi ? `下载选中 ${cnt} 项到本地` : "下载到左侧本地目录", icon: "download", hint: state.localCwd ? localBaseName(state.localCwd) : "", on: () => void fileAction("downloadLocal", e) },
+    !multi && !dir ? { label: "浏览器另存为下载", icon: "download", on: () => void startDownload(e) } : null,
+    !multi && !dir && e.type === "file" && canPreview(e) ? { label: "预览（tail 查看）", icon: "scrollText", on: () => void tailInTerminal(e) } : null,
+    !multi && !dir && e.type === "file" && /\.(log|out)$/i.test(e.name) ? { label: "tail -f 跟踪日志", icon: "terminal", on: () => void tailInTerminal(e, true) } : null,
     "-",
-    { label: "重命名", icon: "pencil", hint: "F2", on: () => void fileAction("rename", e) },
-    { label: "修改权限", icon: "key", on: () => openPermModal(e) },
-    { label: "复制路径", icon: "copy", on: () => copyText(joinPath(state.cwd, e.name)) },
+    !multi ? { label: "重命名", icon: "pencil", hint: "F2", on: () => void fileAction("rename", e) } : null,
+    !multi ? { label: "修改权限", icon: "key", on: () => openPermModal(e) } : null,
+    { label: "复制远程路径", icon: "copy", on: () => copyText(joinPath(state.cwd, e.name)) },
     "-",
-    { label: dir ? "删除文件夹" : "删除", icon: "trash", danger: true, hint: "Del", on: () => void fileAction("delete", e) },
+    { label: multi ? `删除选中 ${cnt} 项` : dir ? "删除文件夹" : "删除", icon: "trash", danger: true, hint: "Del", on: () => void fileAction("delete", e) },
   ], at);
 }
 const toggleHidden = () => { state.showHidden = !state.showHidden; renderFiles(); persistLayoutDebounced(); };
 const sortItems = (): Array<MenuRow> => [
-  ...(["name", "size", "mtime"] as SortKey[]).map((k) => ({ label: `按${SORT_LABEL[k]}排序`, checked: state.sort.key === k, on: () => setSort(k, state.sort.desc) })),
+  ...(["name", "size", "type", "mtime"] as SortKey[]).map((k) => ({ label: `按${SORT_LABEL[k]}排序`, checked: state.sort.key === k, on: () => setSort(k, state.sort.desc) })),
   { label: state.sort.desc ? "切换为升序" : "切换为降序", icon: "sort", on: () => setSort(state.sort.key, !state.sort.desc) },
 ];
 function fileListMenu(at: { x: number; y: number } | HTMLElement) {
@@ -1791,6 +2757,7 @@ function fileListMenu(at: { x: number; y: number } | HTMLElement) {
     { label: "上传文件夹到此目录…", icon: "folderOpen", on: () => void pickAndUpload(true) },
     { label: "新建文件夹", icon: "folderPlus", on: () => void createNew("dir") },
     { label: "新建文件", icon: "filePlus", on: () => void createNew("file") },
+    { label: "全选", icon: "check", hint: "Ctrl+A", on: () => selectAllRows("remote") },
     { label: "在终端中打开此目录", icon: "login", on: () => void cdInTerminal(state.cwd) },
     "-",
     { label: state.showHidden ? "隐藏隐藏文件" : "显示隐藏文件", icon: state.showHidden ? "eyeOff" : "eye", on: toggleHidden },
@@ -1800,10 +2767,15 @@ function fileListMenu(at: { x: number; y: number } | HTMLElement) {
 }
 
 /* ── Event delegation ── */
+let internalDrag: { side: "local" | "remote"; paths: string[] } | null = null;
 function bindStatic() {
-  /* Mouse back / forward buttons browse the file pane history. */
+  /* Mouse back / forward buttons browse local or remote file pane history. */
   document.addEventListener("mousedown", (e) => {
-    if ((e.button === 3 || e.button === 4) && (e.target as HTMLElement).closest?.("#fileCol")) { e.preventDefault(); if (e.button === 3) void goBack(); else void goForward(); }
+    if (e.button === 3 || e.button === 4) {
+      const target = e.target as HTMLElement;
+      if (target.closest?.("#localPane")) { e.preventDefault(); if (e.button === 3) void goLocalBack(); else void goLocalForward(); }
+      else if (target.closest?.("#fileCol")) { e.preventDefault(); if (e.button === 3) void goBack(); else void goForward(); }
+    }
   });
   document.addEventListener("click", (e) => {
     const t = e.target as HTMLElement;
@@ -1814,30 +2786,68 @@ function bindStatic() {
       const id = srv.dataset.srv!;
       const act = t.closest<HTMLElement>("[data-act]");
       if (act) { const p = profileById(id); if (p) void onServerAction(act.dataset.act!, p); return; }
-      void onServerClick(id); // a single click only selects: connecting takes a double-click, Enter or the 连接 button
+      void onServerClick(id);
+      return;
+    }
+    if (t.closest("#tabFiles")) { setView("files"); return; }
+    const mside = t.closest<HTMLElement>("[data-mside]");
+    if (mside) {
+      const s = mside.dataset.mside!;
+      $("#filesView")!.dataset.narrowSide = s;
+      $$("#dualMobileBar .dm-tab").forEach((b) => b.classList.toggle("active", b === mside));
       return;
     }
     const tabx = t.closest<HTMLElement>("[data-tabx]"); if (tabx) { e.stopPropagation(); void closeTab(tabx.dataset.tabx!); return; }
     const tab = t.closest<HTMLElement>("[data-tab]"); if (tab) { setActiveTab(tab.dataset.tab!); return; }
     const docktab = t.closest<HTMLElement>("[data-docktab]"); if (docktab) { setDock(docktab.dataset.docktab as "none"); return; }
     if (t.closest("[data-dockswap]")) { setDock(state.dock === "xfer" ? "hist" : "xfer"); return; }
+    /* Directory tree clicks */
+    const ltw = t.closest<HTMLElement>("[data-ltwisty]");
+    if (ltw) { e.stopPropagation(); void toggleLocalTreeNode(ltw.dataset.ltwisty!); return; }
+    const ltr = t.closest<HTMLElement>("[data-ltree]");
+    if (ltr) { goLocalPath(ltr.dataset.ltree!); return; }
+    const rtw = t.closest<HTMLElement>("[data-rtwisty]");
+    if (rtw) { e.stopPropagation(); void toggleRemoteTreeNode(rtw.dataset.rtwisty!); return; }
+    const rtr = t.closest<HTMLElement>("[data-rtree]");
+    if (rtr) { goPath(rtr.dataset.rtree!); return; }
+    /* Path crumbs */
+    if (t.closest("#localPathCrumb")) {
+      if (state.localPathEditing) return;
+      const more = t.closest<HTMLElement>("[data-lmore]"), seg = t.closest<HTMLElement>(".seg[data-lnav]");
+      if (more) {
+        const segs = localSplitAncestors(state.localCwd);
+        openMenu(segs.map((s) => ({ label: s.path, on: () => goLocalPath(s.path) })), more);
+      } else if (seg) { if (!sameLocalPath(seg.dataset.lnav!, state.localCwd)) goLocalPath(seg.dataset.lnav!); }
+      else beginLocalPathEdit();
+      return;
+    }
     if (t.closest("#pathCrumb")) {
       if (state.pathEditing) return;
       const more = t.closest<HTMLElement>("[data-more]"), seg = t.closest<HTMLElement>(".seg[data-nav]");
       if (more) {
         const parts = state.cwd.split("/").filter(Boolean);
-        openMenu(parts.map((_, i) => ({ label: "/" + parts.slice(0, i + 1).join("/"), on: () => goPath("/" + parts.slice(0, i + 1).join("/")) })), seg!);
+        openMenu(parts.map((_, i) => ({ label: "/" + parts.slice(0, i + 1).join("/"), on: () => goPath("/" + parts.slice(0, i + 1).join("/")) })), more);
       } else if (seg) { if (seg.dataset.nav !== state.cwd) goPath(seg.dataset.nav!); }
       else beginPathEdit();
       return;
     }
+    /* Sort column headers */
+    const lsort = t.closest<HTMLElement>("[data-lsort]");
+    if (lsort) { setLocalSort(lsort.dataset.lsort as SortKey); return; }
+    const rsort = t.closest<HTMLElement>("[data-rsort]");
+    if (rsort) {
+      const k = rsort.dataset.rsort as SortKey;
+      setSort(k, state.sort.key === k ? !state.sort.desc : false);
+      return;
+    }
+    /* File rows (local & remote, multi-select) */
     const fr = t.closest<HTMLElement>(".file-row");
     if (fr) {
-      const entry = state.entries.find((x) => x.name === fr.dataset.name); if (!entry) return;
-      const fa = t.closest<HTMLElement>("[data-fact]");
-      // The second click of a double-click that lands on a row button must not re-trigger the dialog it just opened.
-      if (fa) { if ((e as MouseEvent).detail >= 2) return; void fileAction(fa.dataset.fact!, entry); return; }
-      state.sel = fr.dataset.name || null; updateFileSelection(); scheduleUiSave();
+      if (fr.dataset.parent === "1") return;
+      const side = (fr.dataset.side as "local" | "remote") || "remote";
+      const name = fr.dataset.name;
+      if (!name) return;
+      selectFileRow(side, name, e as MouseEvent);
       return;
     }
     const hf = t.closest<HTMLElement>("[data-hfilter]"); if (hf) { state.hfilter = hf.dataset.hfilter as typeof state.hfilter; renderHist(); scheduleUiSave(); return; }
@@ -1849,9 +2859,16 @@ function bindStatic() {
     const t = e.target as HTMLElement;
     const fr = t.closest<HTMLElement>(".file-row");
     if (fr) {
-      if (t.closest("[data-fact]")) return;
-      const entry = state.entries.find((x) => x.name === fr.dataset.name);
-      if (entry) void openEntry(entry);
+      const side = (fr.dataset.side as "local" | "remote") || "remote";
+      if (fr.dataset.parent === "1") { if (side === "local") goLocalUp(); else goUp(); return; }
+      const name = fr.dataset.name; if (!name) return;
+      if (side === "local") {
+        const entry = state.localEntries.find((x) => x.name === name);
+        if (entry) void openLocalEntry(entry);
+      } else {
+        const entry = state.entries.find((x) => x.name === name);
+        if (entry) void openEntry(entry);
+      }
       return;
     }
     const srv = t.closest<HTMLElement>("[data-srv]");
@@ -1861,13 +2878,22 @@ function bindStatic() {
     const t = e.target as HTMLElement;
     if (anyModalOpen()) return;
     const fr = t.closest<HTMLElement>(".file-row");
-    if (fr) {
+    if (fr && fr.dataset.parent !== "1") {
       e.preventDefault();
-      const entry = state.entries.find((x) => x.name === fr.dataset.name); if (!entry) return;
-      if (state.sel !== entry.name) { state.sel = entry.name; updateFileSelection(); }
-      fileMenu(entry, { x: e.clientX, y: e.clientY });
+      const side = (fr.dataset.side as "local" | "remote") || "remote";
+      const name = fr.dataset.name!;
+      if (side === "local") {
+        const entry = state.localEntries.find((x) => x.name === name); if (!entry) return;
+        if (!state.localSel.has(name)) selectFileRow("local", name, {});
+        localFileMenu(entry, { x: e.clientX, y: e.clientY });
+      } else {
+        const entry = state.entries.find((x) => x.name === name); if (!entry) return;
+        if (!state.remoteSel.has(name)) selectFileRow("remote", name, {});
+        fileMenu(entry, { x: e.clientX, y: e.clientY });
+      }
       return;
     }
+    if (t.closest("#localFileList")) { e.preventDefault(); localListMenu({ x: e.clientX, y: e.clientY }); return; }
     if (t.closest("#fileList")) { e.preventDefault(); fileListMenu({ x: e.clientX, y: e.clientY }); return; }
     const srv = t.closest<HTMLElement>("[data-srv]");
     if (srv && !t.closest("[data-act]")) {
@@ -1877,14 +2903,17 @@ function bindStatic() {
     }
   });
   $$(".modal-backdrop").forEach((b) => b.addEventListener("mousedown", (ev) => {
-    // `detail >= 2`: the second press of a double-click that opened this dialog must not close it again.
-    if (ev.target === b && ev.detail < 2 && b.id !== "dangerModal" && b.id !== "hostKeyChangedModal" && b.id !== "kbdModal") b.classList.remove("open");
+    if (ev.target === b && ev.detail < 2 && b.id !== "dangerModal" && b.id !== "hostKeyChangedModal" && b.id !== "kbdModal") {
+      if (b.id === "conflictModal") $("#cfCancel")!.click();
+      else b.classList.remove("open");
+    }
   }));
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") {
       const open = $$(".modal-backdrop.open").pop();
-      if (open) { if (open.id === "dangerModal") { $("#dgCancel")!.click(); } else if (open.id === "kbdModal") { void answerKbd(true); } else open.classList.remove("open"); return; }
+      if (open) { if (open.id === "dangerModal") { $("#dgCancel")!.click(); } else if (open.id === "kbdModal") { void answerKbd(true); } else if (open.id === "conflictModal") { $("#cfCancel")!.click(); } else open.classList.remove("open"); return; }
       if ($("#termSearch")!.classList.contains("open")) { closeSearch(); return; }
+      if (state.localQuery && document.activeElement?.id === "localFileSearch") { state.localQuery = ""; ($<HTMLInputElement>("#localFileSearch"))!.value = ""; renderLocalFiles(); return; }
       if (state.fileQuery) { state.fileQuery = ""; ($<HTMLInputElement>("#fileSearch"))!.value = ""; renderFiles(); return; }
       return;
     }
@@ -1893,31 +2922,48 @@ function bindStatic() {
     if (ev.key === "Enter" && (ev.target as HTMLElement)?.id === "histSearch") { ev.preventDefault(); return; }
     if (ev.key === "Enter" && (ev.target as HTMLElement)?.id === "termSearchInput") { ev.preventDefault(); searchNext(ev.shiftKey ? -1 : 1); return; }
     const ctrl = ev.ctrlKey || ev.metaKey;
-    // Terminal tab shortcuts also work while the focus is outside the terminal (xterm handles them itself when focused).
     if (ctrl && !inTerm && !inInput && !anyModalOpen()) {
       const k = ev.key.toLowerCase();
       if (ev.shiftKey && k === "t") { ev.preventDefault(); void openNewTab(); return; }
       if (ev.key === "Tab") { if (state.tabs.length > 1) { ev.preventDefault(); cycleTab(ev.shiftKey ? -1 : 1); } return; }
       if (ev.shiftKey && k === "w") { if (state.activeTabId) { ev.preventDefault(); void closeTab(state.activeTabId); } return; }
-      if (!ev.shiftKey && k === "f") { if (state.activeTabId) { ev.preventDefault(); openSearch(); } return; }
+      if (!ev.shiftKey && k === "f") { if (state.view === "term" && state.activeTabId) { ev.preventDefault(); openSearch(); } return; }
     }
   });
-  /* File list keyboard: arrows select, Enter opens, Backspace / Alt+↑ goes up, Alt+←/→ walk the history. */
+  /* Local file list keyboard */
+  $("#localFileList")?.addEventListener("keydown", (e) => {
+    const k = e.key;
+    if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === "a") { e.preventDefault(); selectAllRows("local"); return; }
+    if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === "l") { e.preventDefault(); beginLocalPathEdit(); return; }
+    if ((k === "ArrowUp" || k === "ArrowLeft") && e.altKey) { e.preventDefault(); if (k === "ArrowUp") goLocalUp(); else void goLocalBack(); return; }
+    if (k === "ArrowRight" && e.altKey) { e.preventDefault(); void goLocalForward(); return; }
+    if (k === "ArrowDown" || k === "ArrowUp") { e.preventDefault(); moveSel(k === "ArrowDown" ? 1 : -1, e.shiftKey, "local"); return; }
+    const picked = selectedLocalEntries();
+    const first = picked[0] || null;
+    if (k === "Enter" && first) { e.preventDefault(); if (picked.length > 1) void enqueueLocalUploads(picked.map((x) => joinLocal(state.localCwd, x.name))); else void openLocalEntry(first); return; }
+    if (k === "Backspace") { e.preventDefault(); goLocalUp(); return; }
+    if (k === "F5") { e.preventDefault(); void refreshLocalFiles(); return; }
+    if (k === "F2" && first) { e.preventDefault(); void localFileAction("rename", first); return; }
+    if (k === "Delete" && picked.length) { e.preventDefault(); void deleteLocalEntries(picked); return; }
+  });
+  /* Remote file list keyboard */
   $("#fileList")!.addEventListener("keydown", (e) => {
     const k = e.key;
+    if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === "a") { e.preventDefault(); selectAllRows("remote"); return; }
+    if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === "l") { e.preventDefault(); beginPathEdit(); return; }
     if ((k === "ArrowUp" || k === "ArrowLeft") && e.altKey) { e.preventDefault(); if (k === "ArrowUp") goUp(); else void goBack(); return; }
     if (k === "ArrowRight" && e.altKey) { e.preventDefault(); void goForward(); return; }
-    if (k === "ArrowDown" || k === "ArrowUp") { e.preventDefault(); moveSel(k === "ArrowDown" ? 1 : -1); return; }
-    const entry = selectedEntry();
-    if (k === "Enter" && entry) { e.preventDefault(); void openEntry(entry); return; }
+    if (k === "ArrowDown" || k === "ArrowUp") { e.preventDefault(); moveSel(k === "ArrowDown" ? 1 : -1, e.shiftKey, "remote"); return; }
+    const picked = selectedRemoteEntries();
+    const entry = selectedEntry() || picked[0] || null;
+    if (k === "Enter" && entry) { e.preventDefault(); if (picked.length > 1) void enqueueLocalDownloads(picked.map((x) => joinPath(state.cwd, x.name))); else void openEntry(entry); return; }
     if (k === "Backspace") { e.preventDefault(); goUp(); return; }
     if (k === "F5") { e.preventDefault(); void refreshFiles(); return; }
     if (k === "F2" && entry) { e.preventDefault(); void fileAction("rename", entry); return; }
-    if (k === "Delete" && entry) { e.preventDefault(); void fileAction("delete", entry); return; }
+    if (k === "Delete" && picked.length) { e.preventDefault(); void deleteRemoteEntries(picked); return; }
     if (k === "ContextMenu" || (k === "F10" && e.shiftKey)) { e.preventDefault(); if (entry) fileMenu(entry, $<HTMLElement>(".file-row.selected", $("#fileList")!)!); else fileListMenu($<HTMLElement>("#fileList")!); return; }
-    if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === "l") { e.preventDefault(); beginPathEdit(); return; }
   });
-  /* Server list keyboard: ↑/↓ select, Enter connects, Delete removes. */
+  /* Server list keyboard */
   $("#srvList")!.addEventListener("keydown", (e) => {
     const row = (e.target as HTMLElement).closest<HTMLElement>(".nav-item"); if (!row) return;
     const rows = $$(".nav-item");
@@ -1935,6 +2981,25 @@ function bindStatic() {
     if (k === "F2") { e.preventDefault(); openProfileModal(p); return; }
     if (k === "Delete") { e.preventDefault(); void deleteProfileFlow(p); return; }
   });
+  /* Local pane controls */
+  $("#localFileSearch")?.addEventListener("input", (e) => { state.localQuery = (e.target as HTMLInputElement).value; renderLocalFiles(); });
+  $("#btnLocalSearchClear")?.addEventListener("click", () => { state.localQuery = ""; const inp = $<HTMLInputElement>("#localFileSearch"); if (inp) inp.value = ""; renderLocalFiles(); });
+  $("#localDriveSel")?.addEventListener("change", (e) => { const d = (e.target as HTMLSelectElement).value; if (d) goLocalPath(d); });
+  $("#btnLocalBack")?.addEventListener("click", () => void goLocalBack());
+  $("#btnLocalForward")?.addEventListener("click", () => void goLocalForward());
+  $("#btnLocalUp")?.addEventListener("click", goLocalUp);
+  $("#btnLocalRefresh")?.addEventListener("click", () => void refreshLocalFiles());
+  $("#btnLocalHome")?.addEventListener("click", goLocalHome);
+  $("#btnLocalTreeToggle")?.addEventListener("click", () => { state.localTreeOpen = !state.localTreeOpen; renderLocalFiles(); persistLayoutDebounced(); });
+  $("#btnLocalHidden")?.addEventListener("click", () => { state.localShowHidden = !state.localShowHidden; renderLocalFiles(); renderLocalTree(); persistLayoutDebounced(); });
+  $("#btnLocalNewDir")?.addEventListener("click", () => void createLocalNew("dir"));
+  $("#btnLocalNewFile")?.addEventListener("click", () => void createLocalNew("file"));
+  $("#btnLocalUpload")?.addEventListener("click", () => {
+    const picked = selectedLocalEntries();
+    if (!picked.length) { showToast("请先在左侧选择要上传的文件或文件夹", "warn"); return; }
+    void enqueueLocalUploads(picked.map((x) => joinLocal(state.localCwd, x.name)));
+  });
+  /* Remote pane controls */
   $("#fileSearch")?.addEventListener("input", (e) => { state.fileQuery = (e.target as HTMLInputElement).value; renderFiles(); scheduleUiSave(); });
   $("#btnFileSearchClear")?.addEventListener("click", () => { state.fileQuery = ""; const inp = $<HTMLInputElement>("#fileSearch"); if (inp) inp.value = ""; renderFiles(); scheduleUiSave(); });
   $("#dockHist")?.addEventListener("input", (e) => { const inp = e.target as HTMLInputElement; if (inp.id !== "histSearch") return; state.histQuery = inp.value; const pos = inp.selectionStart; renderHist(); const next = $<HTMLInputElement>("#histSearch"); if (next) { next.focus(); next.setSelectionRange(pos, pos); } scheduleUiSave(); });
@@ -1947,6 +3012,12 @@ function bindStatic() {
   $("#btnBack")?.addEventListener("click", () => void goBack());
   $("#btnForward")?.addEventListener("click", () => void goForward());
   $("#btnRefresh")?.addEventListener("click", () => void refreshFiles());
+  $("#btnRemoteTreeToggle")?.addEventListener("click", () => { state.remoteTreeOpen = !state.remoteTreeOpen; renderFiles(); persistLayoutDebounced(); });
+  $("#btnRemoteDownload")?.addEventListener("click", () => {
+    const picked = selectedRemoteEntries();
+    if (!picked.length) { showToast("请先在右侧选择要下载的文件或文件夹", "warn"); return; }
+    void enqueueLocalDownloads(picked.map((x) => joinPath(state.cwd, x.name)));
+  });
   $("#fileSort")?.addEventListener("click", () => { if (isConnected(state.activeProfileId)) openMenu(sortItems(), $<HTMLButtonElement>("#fileSort")!); });
   $("#btnNewDir")?.addEventListener("click", () => void createNew("dir"));
   $("#btnNewFile")?.addEventListener("click", () => void createNew("file"));
@@ -1959,7 +3030,6 @@ function bindStatic() {
   $("#btnFilesToggle")!.addEventListener("click", toggleFilesPane);
   $("#btnNewTerm")!.addEventListener("click", () => void openNewTab());
   $("#btnNewTerm2")!.addEventListener("click", () => void openNewTab());
-  /* Every connect entry point is a deliberate click: this button, the card's button, a double-click or Enter on a server. */
   const connectActive = () => { if (state.activeProfileId) void connectProfile(state.activeProfileId, { openTerminal: true }); };
   $("#btnConnect")!.addEventListener("click", connectActive);
   $("#btnConnectNow")!.addEventListener("click", connectActive);
@@ -1987,13 +3057,90 @@ function bindStatic() {
   $("#conflictModal")!.addEventListener("change", (e) => { if ((e.target as HTMLElement).closest("#cfOptions")) $$("#cfOptions .radio-card").forEach((rc) => rc.classList.toggle("active", (rc.querySelector("input") as HTMLInputElement).checked)); });
   $("#btnTermSearchClose")?.addEventListener("click", () => { closeSearch(); scheduleUiSave(); });
   $("#termSearchInput")?.addEventListener("input", () => { searchNext(1); scheduleUiSave(); });
-  /* drag & drop upload */
-  const col = $("#fileCol")!;
-  let dragDepth = 0;
-  col.addEventListener("dragenter", (e) => { e.preventDefault(); dragDepth++; col.classList.add("drop-open"); });
-  col.addEventListener("dragover", (e) => { e.preventDefault(); (e as DragEvent).dataTransfer!.dropEffect = "copy"; });
-  col.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; col.classList.remove("drop-open"); } });
-  col.addEventListener("drop", (e) => { e.preventDefault(); dragDepth = 0; col.classList.remove("drop-open"); const dt = (e as DragEvent).dataTransfer; if (!dt) return; void collectDropItems(dt).then((items) => enqueueUploads(items)); });
+
+  /* Drag & drop: Local ↔ Remote internal transfers + external OS Explorer drop onto Remote */
+  document.addEventListener("dragstart", (e) => {
+    const fr = (e.target as HTMLElement)?.closest<HTMLElement>(".file-row[data-name]");
+    if (!fr) return;
+    const side = (fr.dataset.side as "local" | "remote") || "remote";
+    const name = fr.dataset.name!;
+    if (side === "local") {
+      if (!state.localSel.has(name)) selectFileRow("local", name, {});
+      internalDrag = { side: "local", paths: [...state.localSel].map((n) => joinLocal(state.localCwd, n)) };
+    } else {
+      if (!state.remoteSel.has(name)) selectFileRow("remote", name, {});
+      internalDrag = { side: "remote", paths: [...state.remoteSel].map((n) => joinPath(state.cwd, n)) };
+    }
+    try { (e as DragEvent).dataTransfer?.setData("text/plain", internalDrag.paths.join("\n")); } catch { /* ignore */ }
+  });
+  document.addEventListener("dragend", () => {
+    internalDrag = null;
+    $("#fileCol")?.classList.remove("drop-open");
+    $("#localPane")?.classList.remove("drop-open");
+    $$(".drop-target").forEach((el) => el.classList.remove("drop-target"));
+  });
+
+  const remoteCol = $("#fileCol")!;
+  let remoteDragDepth = 0;
+  remoteCol.addEventListener("dragenter", (e) => {
+    if (internalDrag?.side === "remote") return;
+    e.preventDefault(); remoteDragDepth++; remoteCol.classList.add("drop-open");
+  });
+  remoteCol.addEventListener("dragover", (e) => {
+    if (internalDrag?.side === "remote") return;
+    e.preventDefault(); (e as DragEvent).dataTransfer!.dropEffect = "copy";
+    $$("#fileCol .drop-target").forEach((el) => el.classList.remove("drop-target"));
+    const targetDir = (e.target as HTMLElement).closest<HTMLElement>('.file-row.dir[data-name], .tree-row[data-rtree]');
+    if (targetDir) targetDir.classList.add("drop-target");
+  });
+  remoteCol.addEventListener("dragleave", () => {
+    if (internalDrag?.side === "remote") return;
+    if (--remoteDragDepth <= 0) { remoteDragDepth = 0; remoteCol.classList.remove("drop-open"); $$("#fileCol .drop-target").forEach((el) => el.classList.remove("drop-target")); }
+  });
+  remoteCol.addEventListener("drop", (e) => {
+    if (internalDrag?.side === "remote") return;
+    e.preventDefault(); remoteDragDepth = 0; remoteCol.classList.remove("drop-open");
+    const targetEl = (e.target as HTMLElement).closest<HTMLElement>('.file-row.dir[data-name], .tree-row[data-rtree]');
+    $$("#fileCol .drop-target").forEach((el) => el.classList.remove("drop-target"));
+    const targetDir = targetEl?.dataset.rtree || (targetEl?.dataset.name ? joinPath(state.cwd, targetEl.dataset.name) : state.cwd);
+    if (internalDrag?.side === "local") {
+      const paths = internalDrag.paths.slice();
+      internalDrag = null;
+      void enqueueLocalUploads(paths, targetDir);
+      return;
+    }
+    const dt = (e as DragEvent).dataTransfer; if (!dt) return;
+    void collectDropItems(dt).then((items) => enqueueUploads(items, targetDir));
+  });
+
+  const localCol = $("#localPane")!;
+  let localDragDepth = 0;
+  localCol.addEventListener("dragenter", (e) => {
+    if (internalDrag?.side !== "remote") return;
+    e.preventDefault(); localDragDepth++; localCol.classList.add("drop-open");
+  });
+  localCol.addEventListener("dragover", (e) => {
+    if (internalDrag?.side !== "remote") return;
+    e.preventDefault(); (e as DragEvent).dataTransfer!.dropEffect = "copy";
+    $$("#localPane .drop-target").forEach((el) => el.classList.remove("drop-target"));
+    const targetDir = (e.target as HTMLElement).closest<HTMLElement>('.file-row.dir[data-name], .tree-row[data-ltree]');
+    if (targetDir) targetDir.classList.add("drop-target");
+  });
+  localCol.addEventListener("dragleave", () => {
+    if (internalDrag?.side !== "remote") return;
+    if (--localDragDepth <= 0) { localDragDepth = 0; localCol.classList.remove("drop-open"); $$("#localPane .drop-target").forEach((el) => el.classList.remove("drop-target")); }
+  });
+  localCol.addEventListener("drop", (e) => {
+    if (internalDrag?.side !== "remote") return;
+    e.preventDefault(); localDragDepth = 0; localCol.classList.remove("drop-open");
+    const targetEl = (e.target as HTMLElement).closest<HTMLElement>('.file-row.dir[data-name], .tree-row[data-ltree]');
+    $$("#localPane .drop-target").forEach((el) => el.classList.remove("drop-target"));
+    const targetDir = targetEl?.dataset.ltree || (targetEl?.dataset.name ? joinLocal(state.localCwd, targetEl.dataset.name) : state.localCwd);
+    const paths = internalDrag.paths.slice();
+    internalDrag = null;
+    void enqueueLocalDownloads(paths, targetDir);
+  });
+
   window.addEventListener("resize", () => { computeLayout(); requestAnimationFrame(fitActive); });
   window.addEventListener("pagehide", flushUiState);
   window.addEventListener("beforeunload", flushUiState);
@@ -2003,7 +3150,6 @@ function bindStatic() {
 async function onServerClick(id: string) {
   closeModal("pickerModal");
   if (!profileById(id)) return;
-  // Selecting a server never connects to it.
   await selectServer(id);
 }
 function onServerAction(act: string, p: Profile) {
@@ -2030,8 +3176,42 @@ async function onHistoryAction(act: string, h: HistoryEntry) {
 }
 async function onXferAction(act: string, id: string) {
   if (act === "clear") { removeTransfer(id); return; }
-  if (act === "resolve") { const t = state.transfers.get(id); const job = [...state.uploads.values()].find((j) => j.transferId === id); if (t && job) { const choice = await askConflict(job, t.conflict || { remoteSize: 0, remoteMtime: 0 }); if (choice) { const r2 = await req<{ transferId: string; startAt: number; finalPath: string }>("xfer.resolve", { transferId: id, choice }).catch(() => null); if (r2?.transferId) { state.transfers.delete(id); job.transferId = r2.transferId; job.remotePath = r2.finalPath; job.startAt = r2.startAt || 0; job.offset = job.startAt; job.seq = 0; job.ended = false; job.state = "active"; upsertTransfer({ transferId: r2.transferId, profileId: job.profileId, kind: "upload", localName: job.localName, remotePath: job.remotePath, total: job.size, done: job.offset, state: "active", speed: 0, error: "", startedAt: Date.now(), finishedAt: 0, note: job.note }); void pumpChunks(job); } } } return; }
+  if (act === "resolve") {
+    const t = state.transfers.get(id);
+    const job = [...state.uploads.values()].find((j) => j.transferId === id);
+    const dj = [...state.directJobs.values()].find((j) => j.transferId === id);
+    if (t && dj) {
+      const choice = await askConflict({ localName: dj.localName, remotePath: dj.remotePath, localPath: dj.localPath, size: dj.size, kind: dj.kind }, t.conflict || { remoteSize: 0, remoteMtime: 0 });
+      if (choice) {
+        const r2 = await req<{ transferId?: string; finalPath?: string; skipped?: boolean }>("xfer.resolve", { transferId: id, choice }).catch(() => null);
+        if (r2?.skipped) { dj.state = "skipped"; removeTransfer(id); return; }
+        if (r2?.transferId) { state.transfers.delete(id); dj.transferId = r2.transferId; dj.state = "active"; }
+      }
+      return;
+    }
+    if (t && job) {
+      const choice = await askConflict({ localName: job.localName, remotePath: job.remotePath, size: job.size, kind: "upload" }, t.conflict || { remoteSize: 0, remoteMtime: 0 });
+      if (choice) {
+        const r2 = await req<{ transferId?: string; startAt?: number; finalPath?: string; skipped?: boolean }>("xfer.resolve", { transferId: id, choice }).catch(() => null);
+        if (r2?.skipped) { job.state = "skipped"; removeTransfer(id); return; }
+        if (r2?.transferId) { state.transfers.delete(id); job.transferId = r2.transferId; job.remotePath = r2.finalPath || job.remotePath; job.startAt = r2.startAt || 0; job.offset = job.startAt; job.seq = 0; job.ended = false; job.state = "active"; upsertTransfer({ transferId: r2.transferId, profileId: job.profileId, kind: "upload", localName: job.localName, remotePath: job.remotePath, total: job.size, done: job.offset, state: "active", speed: 0, error: "", startedAt: Date.now(), finishedAt: 0, note: job.note }); void pumpChunks(job); }
+      }
+    }
+    return;
+  }
   if (act === "cancel") {
+    const dj = [...state.directJobs.values()].find((j) => j.id === id || j.transferId === id);
+    if (dj) {
+      dj.state = "cancelled";
+      const qi = state.directQueue.indexOf(dj); if (qi >= 0) state.directQueue.splice(qi, 1);
+      if (dj.transferId) {
+        const w = directDoneWaiters.get(dj.transferId); if (w) { directDoneWaiters.delete(dj.transferId); w(); }
+        await req("xfer.cancel", { transferId: dj.transferId }).catch(() => undefined);
+      }
+      upsertTransfer({ transferId: dj.transferId || id, state: "cancelled", finishedAt: Date.now() });
+      if (!dj.transferId) renderXfer();
+      return;
+    }
     const job = [...state.uploads.values()].find((j) => j.id === id || j.transferId === id);
     if (job) { job.state = "cancelled"; const qi = state.uploadQueue.indexOf(job); if (qi >= 0) state.uploadQueue.splice(qi, 1); if (job.transferId) await req("xfer.cancel", { transferId: job.transferId }).catch(() => undefined); upsertTransfer({ transferId: job.transferId || id, state: "cancelled", finishedAt: Date.now() }); if (!job.transferId) renderXfer(); return; }
     const t = state.transfers.get(id);
@@ -2059,8 +3239,6 @@ async function init() {
       window.mcode.on("worker.event", (msg: { event?: string; payload?: any }) => {
         const ev = msg?.event; const p = msg?.payload || {};
         try {
-          // Panel presence heartbeat: the worker closes every SSH session shortly after a panel stops answering,
-          // so closing the panel always logs out, while a quick remount (sidebar ↔ main tab) keeps the terminals.
           if (ev === "ssh.hb") { post("ssh.hbAck", { t: p.t }); return; }
           if (ev === "ssh.sessionChanged") applySessionPayload(p);
           else if (ev === "ssh.hostKeyUnknown") onHostKeyUnknown(p);
@@ -2095,13 +3273,17 @@ async function init() {
   if (uiSnap) {
     if (uiSnap.hfilter === "all" || uiSnap.hfilter === "user" || uiSnap.hfilter === "ai") state.hfilter = uiSnap.hfilter;
     if (typeof uiSnap.histQuery === "string") state.histQuery = uiSnap.histQuery;
+    if (uiSnap.view === "files" || uiSnap.view === "term") {
+      state.view = uiSnap.view;
+      document.documentElement.dataset.view = uiSnap.view;
+    }
     if (uiSnap.fileStates && typeof uiSnap.fileStates === "object") {
-      // File navigation history & cwd belong to the same worker lifetime; on cold boot keep only the path fallback.
       const sameBoot = Boolean(uiSnap.bootId && uiSnap.bootId === state.bootId);
       for (const [pid, fs] of Object.entries(uiSnap.fileStates)) {
         if (!fs || typeof fs !== "object") continue;
         state.fileStates[pid] = {
           cwd: typeof fs.cwd === "string" ? fs.cwd : "",
+          localCwd: typeof fs.localCwd === "string" ? fs.localCwd : undefined,
           sel: sameBoot && typeof fs.sel === "string" ? fs.sel : null,
           fileQuery: sameBoot && typeof fs.fileQuery === "string" ? fs.fileQuery : "",
           navBack: sameBoot && Array.isArray(fs.navBack) ? fs.navBack.slice(-40) : [],
@@ -2120,6 +3302,7 @@ async function init() {
   } else {
     renderServers(); renderHeader(); renderTabs(); renderFiles(); renderStatus(); renderXfer(); refreshOverlay();
   }
+  void ensureLocalLoaded();
   renderXfer();
   void loadHistory().then(() => {
     if (uiSnap?.scroll?.dockHist) {

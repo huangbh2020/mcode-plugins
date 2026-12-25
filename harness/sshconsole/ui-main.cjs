@@ -138,32 +138,78 @@ const ok = (cond, label, extra) => { if (cond) { passed++; console.log("  ✓", 
     const t0 = await termText();
     ok(/bash: no job control|MINGW|\\$/.test(t0), "remote shell startup output rendered", t0.slice(-160));
 
-    console.log("\n[ui] 3. files pane + typing in terminal");
-    await waitFor(`!!document.querySelector('.file-row[data-name="a.txt"]') || !!document.querySelector('.file-row[data-name="logs"]')`, 20000, "file list").catch(async (e) => {
-      console.log("   debug files:", await js(`JSON.stringify({ crumb: document.querySelector('#pathCrumb').textContent, list: document.querySelector('#fileList').innerHTML.slice(0, 300), toasts: [...document.querySelectorAll('.toast span')].map(e => e.textContent), dock: document.documentElement.dataset.dock, filesHidden: document.documentElement.className, fileColDisplay: getComputedStyle(document.querySelector('#fileCol')).display })`));
-      const img = await win.webContents.capturePage(); fs.writeFileSync(BUILD + "/harness/shot2.png", img.toPNG());
-      throw e;
-    });
-    ok(true, "remote file list rendered");
+    console.log("\n[ui] 3. terminal typing + switch to dual-pane file transfer view");
     await typeIntoTerm("echo UI-OK-$((1+1))"); await pressEnter();
-    await sleep(1500);
+    await sleep(1200);
     await waitForTerm(/UI-OK-2/, 10000, "echo roundtrip");
     ok(true, "typed command echoed back through PTY shell");
-    const filesBefore = await js(`[...document.querySelectorAll('.file-row .nm')].map(e => e.textContent)`);
-    console.log("   files:", filesBefore.join(", "));
+
+    await click("#tabFiles");
+    await waitFor(`document.documentElement.dataset.view === "files"`, 10000, "files view active");
+    ok(true, "switched to full-width dual-pane file transfer view");
+    await waitFor(`!!document.querySelector('#fileList .file-row[data-name="a.txt"]')`, 20000, "remote file list");
+    await waitFor(`document.querySelectorAll('#localTree .tree-row').length >= 1 && document.querySelectorAll('#remoteTree .tree-row').length >= 1`, 15000, "both trees rendered");
+    ok(true, "both local & remote directory trees and file tables rendered");
+
+    // Seed a local workspace folder and navigate local pane into it
+    const localWork = path.join(BUILD, "ui-local-work");
+    fs.rmSync(localWork, { recursive: true, force: true });
+    fs.mkdirSync(path.join(localWork, "assets"), { recursive: true });
+    fs.writeFileSync(path.join(localWork, "index.html"), "<!doctype html><h1>hello</h1>");
+    fs.writeFileSync(path.join(localWork, "app.bundle.js"), "console.log('bundle');");
+    fs.writeFileSync(path.join(localWork, "assets/logo.svg"), "<svg/>");
+    await click("#localPathCrumb");
+    await waitFor(`!!document.querySelector('#localPathInput')`, 5000, "local path input");
+    await setVal("#localPathInput", localWork);
+    await js(`document.querySelector('#localPathInput').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
+    await waitFor(`!!document.querySelector('#localFileList .file-row[data-name="index.html"]') && !!document.querySelector('#localFileList .file-row[data-name="assets"]')`, 15000, "local work dir loaded");
+    ok(true, "local pane navigated via path bar & displays multi-column table");
+
+    // Wait for local tree to expand & highlight the active folder, then capture dark & light screenshots
+    await waitFor(`!!document.querySelector('#localTree .tree-row.active')`, 10000, "local tree active node");
+    await sleep(120);
+    const shotDark = await win.webContents.capturePage();
+    fs.writeFileSync(path.join(BUILD, "harness", "dual-dark.png"), shotDark.toPNG());
+    await js(`document.documentElement.dataset.theme = "light"`);
+    await sleep(150);
+    const shotLight = await win.webContents.capturePage();
+    fs.writeFileSync(path.join(BUILD, "harness", "dual-light.png"), shotLight.toPNG());
+    await js(`document.documentElement.dataset.theme = "dark"`);
+
+    // Multi-select local items (index.html + assets folder) and upload directly via toolbar button
+    await click('#localFileList .file-row[data-name="index.html"]');
+    await js(`document.querySelector('#localFileList .file-row[data-name="assets"]').dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }))`);
+    await waitFor(`/已选择/.test(document.querySelector('#localSummary').textContent) && !document.querySelector('#btnLocalUpload').disabled`, 5000, "multi-select summary & upload button enabled");
+    ok(true, "local multi-select updates FileZilla-style summary & enables upload button");
+    await click("#btnLocalUpload");
+    await waitFor(`!!document.querySelector('#fileList .file-row[data-name="index.html"]') && !!document.querySelector('#fileList .file-row[data-name="assets"]')`, 20000, "direct local upload visible in remote pane");
+    ok(fs.readFileSync(SANDBOX + "/home/tester/index.html", "utf8") === "<!doctype html><h1>hello</h1>" && fs.readFileSync(SANDBOX + "/home/tester/assets/logo.svg", "utf8") === "<svg/>", "direct local→remote multi-item + folder upload wrote identical files");
+
+    // Select remote file a.txt and download directly into left local pane
+    await click('#fileList .file-row[data-name="a.txt"]');
+    await waitFor(`!document.querySelector('#btnRemoteDownload').disabled`, 5000, "download button enabled");
+    await click("#btnRemoteDownload");
+    await waitFor(`!!document.querySelector('#localFileList .file-row[data-name="a.txt"]')`, 20000, "downloaded file appears in local pane");
+    ok(fs.readFileSync(path.join(localWork, "a.txt"), "utf8") === "hello line1\nhello line2\n", "direct remote→local download wrote file into active local folder");
+
+    // Toggle collapsible directory trees
+    await click("#btnLocalTreeToggle");
+    ok(await js(`document.querySelector('#localSplit').classList.contains('tree-collapsed')`), "local tree collapses cleanly");
+    await click("#btnLocalTreeToggle");
+    ok(!(await js(`document.querySelector('#localSplit').classList.contains('tree-collapsed')`)), "local tree expands cleanly");
 
     console.log("\n[ui] 4. new dir via prompt modal");
     await click("#btnNewDir");
     await waitFor(`document.querySelector('#promptModal').classList.contains('open')`);
     await setVal("#pmValue", "ui-dir"); await click("#pmOk");
-    await waitFor(`!!document.querySelector('.file-row[data-name="ui-dir"]')`, 15000, "new dir row");
+    await waitFor(`!!document.querySelector('#fileList .file-row[data-name="ui-dir"]')`, 15000, "new dir row");
     ok(fs.existsSync(SANDBOX + "/home/tester/ui-dir"), "ui-dir exists on disk before rm");
     ok(true, "new directory created and listed");
 
     console.log("\n[ui] 5. drag & drop upload (synthetic DataTransfer) → progress → done");
     const dropMode = await js(`(() => { const bytes = new Uint8Array(200 * 1024 + 5); for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 13) & 255; const file = new File([bytes], "ui-up.bin"); const dt = new DataTransfer(); dt.items.add(file); const col = document.querySelector("#fileCol"); col.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: dt })); col.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt })); return dt.items[0].webkitGetAsEntry ? "entry" : "files"; })()`);
     console.log("   drop mode:", dropMode);
-    const doneRow = await waitFor(`(() => { const r = document.querySelector('#dockXfer .xfer-row[data-xid]'); return r && /已完成/.test(r.textContent) ? r.textContent : ""; })()`, 30000, "upload done").catch(async (e) => {
+    const doneRow = await waitFor(`(() => { const r = [...document.querySelectorAll('#dockXfer .xfer-row[data-xid]')].find((x) => /ui-up\\.bin/.test(x.textContent) && /已完成/.test(x.textContent)); return r ? r.textContent : ""; })()`, 30000, "upload done").catch(async (e) => {
       console.log("   debug xfer:", await js(`JSON.stringify({ dock: document.querySelector('#dockXfer').innerHTML.slice(0, 600), toasts: [...document.querySelectorAll('.toast span')].map(e => e.textContent), dockState: document.documentElement.dataset.dock })`));
       console.log("   worker transfers:", JSON.stringify(await handlers.get("xfer.list")({})));
       throw e;
@@ -172,8 +218,44 @@ const ok = (cond, label, extra) => { if (cond) { passed++; console.log("  ✓", 
     const uploaded = fs.existsSync(SANDBOX + "/home/tester/ui-up.bin") ? fs.readFileSync(SANDBOX + "/home/tester/ui-up.bin") : null;
     let same = false; if (uploaded) { same = uploaded.length === 200 * 1024 + 5; for (let i = 0; same && i < uploaded.length; i += 997) same = uploaded[i] === ((i * 13) & 255); }
     ok(same, "uploaded bytes match on disk (spot-checked)");
-    await waitFor(`!!document.querySelector('.file-row[data-name="ui-up.bin"]')`, 15000, "file list refreshed");
+    await waitFor(`!!document.querySelector('#fileList .file-row[data-name="ui-up.bin"]')`, 15000, "file list refreshed");
     ok(true, "file list refreshed after upload");
+
+    console.log("\n[ui] 5b. upload conflict → overwrite / apply-to-all / skip");
+    await js(`(() => { const bytes = new Uint8Array(120 * 1024 + 9); for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 17 + 5) & 255; const file = new File([bytes], "ui-up.bin"); const dt = new DataTransfer(); dt.items.add(file); const col = document.querySelector("#fileCol"); col.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt })); })()`);
+    await waitFor(`document.querySelector('#conflictModal').classList.contains('open')`, 15000, "conflict modal opened");
+    ok(await js(`document.querySelector('input[name="cf"][value="overwrite"]').checked`), "overwrite option selected by default");
+    await click("#btnCfOk");
+    await waitFor(`!document.querySelector('#conflictModal').classList.contains('open')`, 10000, "conflict modal closed");
+    const doneOw = await waitFor(`(() => { const rows = [...document.querySelectorAll('#dockXfer .xfer-row[data-xid]')]; const r = rows.find((x) => /ui-up\\.bin/.test(x.textContent) && /120\\.0 KB/.test(x.textContent) && /已完成/.test(x.textContent)); return r ? r.textContent : ""; })()`, 30000, "overwrite upload done");
+    ok(/120\.0 KB/.test(doneOw), "overwrite upload completes in transfer dock", doneOw);
+    const owBytes = fs.existsSync(SANDBOX + "/home/tester/ui-up.bin") ? fs.readFileSync(SANDBOX + "/home/tester/ui-up.bin") : null;
+    let owSame = false; if (owBytes) { owSame = owBytes.length === 120 * 1024 + 9; for (let i = 0; owSame && i < owBytes.length; i += 997) owSame = owBytes[i] === ((i * 17 + 5) & 255); }
+    ok(owSame, "overwritten file bytes match new content on disk");
+
+    // Multi-file simultaneous conflict with "apply to all" + overwrite
+    fs.writeFileSync(SANDBOX + "/home/tester/ui-up2.bin", "old-up2");
+    await js(`(() => { const f1 = new File([new TextEncoder().encode("new-up1-content")], "ui-up.bin"); const f2 = new File([new TextEncoder().encode("new-up2-content")], "ui-up2.bin"); const dt = new DataTransfer(); dt.items.add(f1); dt.items.add(f2); const col = document.querySelector("#fileCol"); col.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt })); })()`);
+    await waitFor(`document.querySelector('#conflictModal').classList.contains('open')`, 15000, "batch conflict modal opened");
+    await js(`(() => { const cb = document.querySelector('#cfAll'); if (!cb.checked) cb.click(); })()`);
+    await click("#btnCfOk");
+    await waitFor(`!document.querySelector('#conflictModal').classList.contains('open') && [...document.querySelectorAll('#dockXfer .xfer-row[data-xid]')].filter((x) => /15 B/.test(x.textContent) && /已完成/.test(x.textContent)).length >= 2`, 20000, "batch overwrite done");
+    ok(fs.readFileSync(SANDBOX + "/home/tester/ui-up.bin", "utf8") === "new-up1-content" && fs.readFileSync(SANDBOX + "/home/tester/ui-up2.bin", "utf8") === "new-up2-content", "multi-file apply-all overwrite writes both files without hanging");
+
+    // Skip conflict must not show false completion
+    await js(`(() => { const f = new File([new TextEncoder().encode("should-not-write")], "ui-up2.bin"); const dt = new DataTransfer(); dt.items.add(f); document.querySelector("#fileCol").dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt })); })()`);
+    await waitFor(`document.querySelector('#conflictModal').classList.contains('open')`, 15000, "skip conflict modal opened");
+    await click('input[name="cf"][value="skip"]');
+    await click("#btnCfOk");
+    await waitFor(`!document.querySelector('#conflictModal').classList.contains('open')`, 10000, "skip conflict modal closed");
+    await sleep(400);
+    ok(fs.readFileSync(SANDBOX + "/home/tester/ui-up2.bin", "utf8") === "new-up2-content", "skip leaves remote file untouched");
+    ok(!(await js(`[...document.querySelectorAll('#dockXfer .xfer-row[data-xid]')].some((x) => /should-not-write|16 B/.test(x.textContent) && /已完成/.test(x.textContent))`)), "skip does not add false completed row");
+
+    // Switch back to terminal tab for terminal tests
+    await click("#termTabs .term-tab");
+    await waitFor(`document.documentElement.dataset.view === "term"`, 5000, "switched back to terminal view");
+    ok(true, "switched back to terminal view cleanly");
 
     console.log("\n[ui] 6. AI activity mirrored into terminal + history dock");
     const profileId = (await js(`document.querySelector('#srvList .nav-item').dataset.srv`));

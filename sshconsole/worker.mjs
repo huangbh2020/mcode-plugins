@@ -10,9 +10,9 @@
  */
 import { Client, parseKey } from "./drivers/ssh2.mjs";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { access as fsAccess, lstat as fsLstat, mkdir as fsMkdir, open as fsOpen, readdir as fsReaddir, readFile, rename as fsRename, rm as fsRm, stat as fsStat, writeFile as fsWriteFile } from "node:fs/promises";
 import { homedir, platform } from "node:os";
-import { join, basename } from "node:path";
+import { join, basename, dirname, resolve as resolveLocalPath, sep as pathSep, parse as parsePath, extname } from "node:path";
 
 /* ── Constants ── */
 const WORKER_BOOT_ID = `boot_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -1018,6 +1018,186 @@ async function sftpReadText(profileId, path, { maxBytes = 64 * 1024, offsetLine 
   }
 }
 
+/* ── Local filesystem (for dual-pane file transfer) ── */
+const EXPAND_MAX = 5000;
+const DIRECT_CHUNK = 128 * 1024;
+
+function normalizeLocal(raw) {
+  let s = String(raw || "").trim();
+  if (!s || s === "~") return homedir();
+  if (s.startsWith("~/") || s.startsWith("~\\")) s = join(homedir(), s.slice(2));
+  if (platform() === "win32" && /^[A-Za-z]:$/.test(s)) s += "\\";
+  return resolveLocalPath(s);
+}
+
+async function listLocalDrives() {
+  if (platform() !== "win32") return ["/"];
+  const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
+  const found = await Promise.all(
+    letters.map(async (ch) => {
+      const root = `${ch}:\\`;
+      try {
+        await fsAccess(root);
+        return root;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  const drives = found.filter(Boolean);
+  return drives.length ? drives : [parsePath(homedir()).root || "C:\\"];
+}
+
+async function localInfo() {
+  return { platform: platform(), sep: pathSep, homedir: homedir(), drives: await listLocalDrives() };
+}
+
+async function localList(rawPath) {
+  const dir = normalizeLocal(rawPath);
+  const dirents = await fsReaddir(dir, { withFileTypes: true });
+  const entries = [];
+  let linkResolved = 0;
+  for (const d of dirents) {
+    const full = join(dir, d.name);
+    let st = null;
+    try {
+      st = await fsLstat(full);
+    } catch {
+      continue;
+    }
+    const isLink = st.isSymbolicLink();
+    let type = isLink ? "link" : st.isDirectory() ? "dir" : st.isFile() ? "file" : "other";
+    let linkTo = undefined;
+    let size = Number(st.size) || 0;
+    let mtime = Number(st.mtimeMs) || 0;
+    if (isLink && linkResolved < 32) {
+      linkResolved++;
+      const targetSt = await fsStat(full).catch(() => null);
+      if (targetSt) {
+        linkTo = targetSt.isDirectory() ? "dir" : targetSt.isFile() ? "file" : "other";
+        size = Number(targetSt.size) || 0;
+        mtime = Number(targetSt.mtimeMs) || 0;
+      }
+    }
+    const isDir = type === "dir" || (type === "link" && linkTo === "dir");
+    entries.push({
+      name: d.name,
+      type,
+      linkTo,
+      size: isDir ? 0 : size,
+      mtime,
+      ext: isDir ? "" : extname(d.name).slice(1).toLowerCase(),
+    });
+  }
+  entries.sort((a, b) => {
+    const ad = a.type === "dir" || a.linkTo === "dir";
+    const bd = b.type === "dir" || b.linkTo === "dir";
+    return ad && !bd ? -1 : !ad && bd ? 1 : a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+  });
+  const root = parsePath(dir).root;
+  const parent = dir === root ? null : dirname(dir);
+  return { path: dir, parent, root, entries };
+}
+
+async function localMkdir(rawPath) {
+  const target = normalizeLocal(rawPath);
+  await fsMkdir(target, { recursive: true });
+  return { path: target };
+}
+
+async function localTouch(rawPath) {
+  const target = normalizeLocal(rawPath);
+  await fsWriteFile(target, "", { flag: "wx" });
+  return { path: target };
+}
+
+async function localRename(from, to) {
+  await fsRename(normalizeLocal(from), normalizeLocal(to));
+}
+
+async function localDelete(rawPath, { recursive = false } = {}) {
+  const target = normalizeLocal(rawPath);
+  const st = await fsLstat(target);
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    await fsRm(target, { force: false });
+  } else {
+    if (!recursive) {
+      const list = await fsReaddir(target);
+      if (list.length > 0) throw new SshConsoleError("DIR_NOT_EMPTY", "目录非空，需确认递归删除");
+    }
+    await fsRm(target, { recursive: true, force: false });
+  }
+}
+
+async function localExpand(paths) {
+  const list = Array.isArray(paths) ? paths : [];
+  const files = [];
+  const dirs = [];
+  const seen = new Set();
+  const walk = async (absPath, rel) => {
+    if (files.length + dirs.length >= EXPAND_MAX) throw new SshConsoleError("TOO_MANY_FILES", `单次传输超过 ${EXPAND_MAX} 个条目上限，请分批上传`);
+    const st = await fsStat(absPath);
+    if (st.isDirectory()) {
+      const key = `${st.dev}:${st.ino}`;
+      if (st.ino && seen.has(key)) return;
+      if (st.ino) seen.add(key);
+      dirs.push(rel);
+      const children = await fsReaddir(absPath, { withFileTypes: true });
+      for (const ch of children) {
+        await walk(join(absPath, ch.name), `${rel}/${ch.name}`);
+      }
+    } else if (st.isFile()) {
+      files.push({ localPath: absPath, relPath: rel, size: Number(st.size) || 0, mtime: Number(st.mtimeMs) || 0 });
+    }
+  };
+  for (const raw of list) {
+    const abs = normalizeLocal(raw);
+    const name = basename(abs);
+    if (!name) continue;
+    await walk(abs, name);
+  }
+  return { dirs, files };
+}
+
+async function sftpMkdirP(sftp, dirPath) {
+  const clean = String(dirPath || "").replace(/\/+$/, "");
+  if (!clean || clean === "/") return;
+  const st = await sftpCall(sftp.stat.bind(sftp), clean).catch(() => null);
+  if (st) return;
+  const slash = clean.lastIndexOf("/");
+  if (slash > 0) await sftpMkdirP(sftp, clean.slice(0, slash));
+  await sftpCall(sftp.mkdir.bind(sftp), clean, 0o755).catch(() => {});
+}
+
+async function sftpExpand(profileId, paths) {
+  const sftp = await getSftp(profileId);
+  const list = Array.isArray(paths) ? paths : [];
+  const files = [];
+  const dirs = [];
+  const walk = async (remotePath, rel) => {
+    if (files.length + dirs.length >= EXPAND_MAX) throw new SshConsoleError("TOO_MANY_FILES", `单次下载超过 ${EXPAND_MAX} 个条目上限，请分批下载`);
+    const st = await sftpCall(sftp.stat.bind(sftp), remotePath);
+    if (st.isDirectory()) {
+      dirs.push(rel);
+      const children = await sftpCall(sftp.readdir.bind(sftp), remotePath);
+      for (const ch of children) {
+        if (ch.filename === "." || ch.filename === "..") continue;
+        await walk(joinRemote(remotePath, ch.filename), `${rel}/${ch.filename}`);
+      }
+    } else {
+      files.push({ remotePath, relPath: rel, size: Number(st.size) || 0, mtime: (Number(st.mtime) || 0) * 1000 });
+    }
+  };
+  for (const raw of list) {
+    const p = String(raw || "").trim();
+    if (!p) continue;
+    const name = basename(p);
+    if (!name) continue;
+    await walk(p, name);
+  }
+  return { dirs, files };
+}
+
 /* ── Transfers (SFTP upload / download) ── */
 function transferSummary(t) {
   if (!t) return null;
@@ -1028,7 +1208,9 @@ function transferSummary(t) {
     profileId: t.profileId,
     kind: t.kind,
     localName: t.localName,
+    localPath: t.finalLocalPath || t.localPath || "",
     remotePath: t.finalPath || t.remotePath,
+    direct: Boolean(t.direct),
     total: t.total,
     done: t.done,
     state: t.state,
@@ -1048,6 +1230,28 @@ function emitProgress(t, force = false) {
   emit("xfer.progress", transferSummary(t));
 }
 
+async function closeTransferHandles(t) {
+  if (!t) return;
+  const h = t.handle;
+  t.handle = null;
+  if (h && t.sftp) {
+    try {
+      await sftpCall(t.sftp.close.bind(t.sftp), h);
+    } catch {
+      /* ignore */
+    }
+  }
+  const fh = t.localFh;
+  t.localFh = null;
+  if (fh) {
+    try {
+      await fh.close();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 /** Fails the running transfers of a session whose connection is going away, instead of leaving them "active" forever. */
 function failTransfersOf(profileId, reason) {
   for (const t of transfers.values()) {
@@ -1055,11 +1259,7 @@ function failTransfersOf(profileId, reason) {
     t.state = "error";
     t.error = reason;
     t.finishedAt = Date.now();
-    try {
-      if (t.handle) t.sftp.close(t.handle, () => {});
-    } catch {
-      /* ignore */
-    }
+    void closeTransferHandles(t);
     emit("xfer.failed", transferSummary(t));
   }
 }
@@ -1072,6 +1272,15 @@ function renameCandidate(path) {
   const base = dot > 0 ? file.slice(0, dot) : file;
   const ext = dot > 0 ? file.slice(dot) : "";
   return `${dir}${base} (1)${ext}`;
+}
+
+function localRenameCandidate(p) {
+  const dir = dirname(p);
+  const file = basename(p);
+  const dot = file.lastIndexOf(".");
+  const base = dot > 0 ? file.slice(0, dot) : file;
+  const ext = dot > 0 ? file.slice(dot) : "";
+  return join(dir, `${base} (1)${ext}`);
 }
 
 function createTransfer(fields) {
@@ -1094,7 +1303,14 @@ async function startUpload({ profileId, remotePath, localName, size, mode, onCon
       return { transferId: t.id, conflict: t.conflict };
     }
     if (onConflict === "rename") base.finalPath = renameCandidate(target);
-    else if (onConflict === "overwrite" && resume && Number(st.size) > 0 && Number(st.size) < base.total) base.startAt = Number(st.size);
+    else if (onConflict === "resume") {
+      if (Number(st.size) > 0 && Number(st.size) < base.total) base.startAt = Number(st.size);
+      else {
+        const t = createTransfer({ ...base, state: "conflict", conflict: { remoteSize: Number(st.size) || 0, remoteMtime: (Number(st.mtime) || 0) * 1000 } });
+        emitProgress(t, true);
+        return { transferId: t.id, conflict: t.conflict };
+      }
+    } else if (onConflict === "overwrite" && resume && Number(st.size) > 0 && Number(st.size) < base.total) base.startAt = Number(st.size);
   }
   return await beginUpload(base);
 }
@@ -1109,13 +1325,193 @@ async function beginUpload(fields) {
   return { transferId: t.id, startAt, finalPath };
 }
 
+async function startLocalUpload({ profileId, localPath, remotePath, mode, onConflict = "ask", note = "" }) {
+  const sftp = await getSftp(profileId);
+  const src = normalizeLocal(localPath);
+  const target = String(remotePath || "").trim();
+  if (!target) throw new SshConsoleError("INVALID_PATH", "缺少远程路径");
+  const localSt = await fsStat(src);
+  if (localSt.isDirectory()) throw new SshConsoleError("IS_DIRECTORY", "请先展开目录再上传文件");
+  const total = Number(localSt.size) || 0;
+  const st = await sftpCall(sftp.stat.bind(sftp), target).catch(() => null);
+  const base = { profileId, kind: "upload", direct: true, localPath: src, remotePath: target, localName: basename(src), total, mode, note };
+  if (st) {
+    if (onConflict === "skip") return { skipped: true, remotePath: target };
+    if (onConflict === "ask") {
+      const t = createTransfer({ ...base, state: "conflict", conflict: { remoteSize: Number(st.size) || 0, remoteMtime: (Number(st.mtime) || 0) * 1000, sourceSize: total, sourceMtime: Number(localSt.mtimeMs) || 0, direction: "upload" } });
+      emitProgress(t, true);
+      return { transferId: t.id, conflict: t.conflict, direct: true };
+    }
+    if (onConflict === "rename") base.finalPath = renameCandidate(target);
+    else if (onConflict === "resume") {
+      if (Number(st.size) > 0 && Number(st.size) < total) base.startAt = Number(st.size);
+      else {
+        const t = createTransfer({ ...base, state: "conflict", conflict: { remoteSize: Number(st.size) || 0, remoteMtime: (Number(st.mtime) || 0) * 1000, sourceSize: total, sourceMtime: Number(localSt.mtimeMs) || 0, direction: "upload" } });
+        emitProgress(t, true);
+        return { transferId: t.id, conflict: t.conflict, direct: true };
+      }
+    }
+  }
+  return await beginDirectUpload(base);
+}
+
+async function beginDirectUpload(fields) {
+  const sftp = await getSftp(fields.profileId);
+  const finalPath = fields.finalPath || fields.remotePath;
+  const startAt = Number(fields.startAt) || 0;
+  const slash = finalPath.lastIndexOf("/");
+  if (slash > 0) await sftpMkdirP(sftp, finalPath.slice(0, slash));
+  const localFh = await fsOpen(fields.localPath, "r");
+  let handle = null;
+  try {
+    handle = await sftpCall(sftp.open.bind(sftp), finalPath, startAt > 0 ? "r+" : "w", 0o644);
+  } catch (err) {
+    await localFh.close().catch(() => {});
+    throw err;
+  }
+  const t = createTransfer({ ...fields, direct: true, finalPath, startAt, done: startAt, pos: startAt, state: "active", handle, localFh, sftp, startedAt: Date.now() });
+  emitProgress(t, true);
+  void runDirectUpload(t);
+  return { transferId: t.id, startAt, finalPath, direct: true };
+}
+
+async function runDirectUpload(t) {
+  const buf = Buffer.allocUnsafe(DIRECT_CHUNK);
+  try {
+    while (t.state === "active" && t.pos < t.total) {
+      const toRead = Math.min(DIRECT_CHUNK, t.total - t.pos);
+      const { bytesRead } = await t.localFh.read(buf, 0, toRead, t.pos);
+      if (bytesRead <= 0) break;
+      if (t.state !== "active") break;
+      const chunk = bytesRead === buf.length ? buf : buf.subarray(0, bytesRead);
+      const pos = t.pos;
+      await new Promise((resolve, reject) => t.sftp.write(t.handle, chunk, 0, bytesRead, pos, (err) => (err ? reject(err) : resolve())));
+      t.pos = pos + bytesRead;
+      t.done = t.pos;
+      emitProgress(t);
+    }
+    if (t.state !== "active") {
+      await closeTransferHandles(t);
+      return;
+    }
+    await closeTransferHandles(t);
+    if (t.mode) {
+      const m = typeof t.mode === "number" ? t.mode : parseInt(String(t.mode), 8);
+      if (Number.isFinite(m)) await sftpCall(t.sftp.chmod.bind(t.sftp), t.finalPath, m).catch(() => {});
+    }
+    t.state = "done";
+    t.finishedAt = Date.now();
+    emit("xfer.done", transferSummary(t));
+  } catch (err) {
+    await closeTransferHandles(t);
+    if (t.state === "cancelled") return;
+    t.state = "error";
+    t.error = normalizeError(err);
+    t.finishedAt = Date.now();
+    emit("xfer.failed", transferSummary(t));
+  }
+}
+
+async function startLocalDownload({ profileId, remotePath, localPath, onConflict = "ask", note = "" }) {
+  const sftp = await getSftp(profileId);
+  const src = String(remotePath || "").trim();
+  if (!src) throw new SshConsoleError("INVALID_PATH", "缺少远程路径");
+  const dest = normalizeLocal(localPath);
+  const st = await sftpCall(sftp.stat.bind(sftp), src);
+  if (st.isDirectory()) throw new SshConsoleError("IS_DIRECTORY", "请先展开目录再下载文件");
+  const total = Number(st.size) || 0;
+  const srcMtime = (Number(st.mtime) || 0) * 1000;
+  const localSt = await fsStat(dest).catch(() => null);
+  const base = { profileId, kind: "download", direct: true, remotePath: src, localPath: dest, localName: basename(src), total, note };
+  if (localSt) {
+    if (onConflict === "skip") return { skipped: true, localPath: dest };
+    if (onConflict === "ask") {
+      const t = createTransfer({ ...base, state: "conflict", conflict: { remoteSize: Number(localSt.size) || 0, remoteMtime: Number(localSt.mtimeMs) || 0, sourceSize: total, sourceMtime: srcMtime, direction: "download" } });
+      emitProgress(t, true);
+      return { transferId: t.id, conflict: t.conflict, direct: true };
+    }
+    if (onConflict === "rename") base.finalLocalPath = localRenameCandidate(dest);
+    else if (onConflict === "resume") {
+      if (Number(localSt.size) > 0 && Number(localSt.size) < total) base.startAt = Number(localSt.size);
+      else {
+        const t = createTransfer({ ...base, state: "conflict", conflict: { remoteSize: Number(localSt.size) || 0, remoteMtime: Number(localSt.mtimeMs) || 0, sourceSize: total, sourceMtime: srcMtime, direction: "download" } });
+        emitProgress(t, true);
+        return { transferId: t.id, conflict: t.conflict, direct: true };
+      }
+    }
+  }
+  return await beginDirectDownload(base);
+}
+
+async function beginDirectDownload(fields) {
+  const sftp = await getSftp(fields.profileId);
+  const finalLocalPath = fields.finalLocalPath || fields.localPath;
+  const startAt = Number(fields.startAt) || 0;
+  await fsMkdir(dirname(finalLocalPath), { recursive: true });
+  const handle = await sftpCall(sftp.open.bind(sftp), fields.remotePath, "r");
+  let localFh = null;
+  try {
+    localFh = await fsOpen(finalLocalPath, startAt > 0 ? "r+" : "w");
+  } catch (err) {
+    await sftpCall(sftp.close.bind(sftp), handle).catch(() => {});
+    throw err;
+  }
+  const t = createTransfer({ ...fields, direct: true, finalLocalPath, startAt, done: startAt, pos: startAt, state: "active", handle, localFh, sftp, startedAt: Date.now() });
+  emitProgress(t, true);
+  void runDirectDownload(t);
+  return { transferId: t.id, startAt, finalPath: finalLocalPath, direct: true };
+}
+
+async function runDirectDownload(t) {
+  const buf = Buffer.allocUnsafe(DIRECT_CHUNK);
+  try {
+    while (t.state === "active" && t.pos < t.total) {
+      const toRead = Math.min(DIRECT_CHUNK, t.total - t.pos);
+      const n = await new Promise((resolve, reject) => t.sftp.read(t.handle, buf, 0, toRead, t.pos, (err, bytesRead) => (err ? reject(err) : resolve(bytesRead))));
+      if (n <= 0) break;
+      if (t.state !== "active") break;
+      await t.localFh.write(buf, 0, n, t.pos);
+      t.pos += n;
+      t.done = t.pos;
+      emitProgress(t);
+    }
+    if (t.state !== "active") {
+      await closeTransferHandles(t);
+      return;
+    }
+    await closeTransferHandles(t);
+    t.state = "done";
+    t.finishedAt = Date.now();
+    emit("xfer.done", transferSummary(t));
+  } catch (err) {
+    await closeTransferHandles(t);
+    if (t.state === "cancelled") return;
+    t.state = "error";
+    t.error = normalizeError(err);
+    t.finishedAt = Date.now();
+    emit("xfer.failed", transferSummary(t));
+  }
+}
+
 async function resolveUploadConflict({ transferId, choice }) {
   const t = transfers.get(String(transferId || ""));
-  if (!t || t.state !== "conflict") throw new SshConsoleError("TRANSFER_NOT_FOUND", "待确认的上传不存在或已处理");
+  if (!t || t.state !== "conflict") throw new SshConsoleError("TRANSFER_NOT_FOUND", "待确认的传输不存在或已处理");
   transfers.delete(t.id);
   if (choice === "skip") {
     emit("xfer.done", { ...transferSummary({ ...t, state: "skipped", finishedAt: Date.now() }), skipped: true });
     return { skipped: true };
+  }
+  if (t.direct && t.kind === "download") {
+    const fields = { profileId: t.profileId, kind: "download", direct: true, remotePath: t.remotePath, localPath: t.localPath, localName: t.localName, total: t.total, note: t.note };
+    if (choice === "rename") fields.finalLocalPath = localRenameCandidate(t.localPath);
+    else if (choice === "resume") fields.startAt = t.conflict.remoteSize;
+    return await beginDirectDownload(fields);
+  }
+  if (t.direct && t.kind === "upload") {
+    const fields = { profileId: t.profileId, kind: "upload", direct: true, localPath: t.localPath, remotePath: t.remotePath, localName: t.localName, total: t.total, mode: t.mode, note: t.note };
+    if (choice === "rename") fields.finalPath = renameCandidate(t.remotePath);
+    else if (choice === "resume") fields.startAt = t.conflict.remoteSize;
+    return await beginDirectUpload(fields);
   }
   const fields = { profileId: t.profileId, kind: "upload", remotePath: t.remotePath, localName: t.localName, total: t.total, mode: t.mode, note: t.note };
   if (choice === "rename") fields.finalPath = renameCandidate(t.remotePath);
@@ -1178,19 +1574,9 @@ async function finishUpload(t) {
 async function cancelTransfer(transferId) {
   const t = transfers.get(String(transferId || ""));
   if (!t) return;
-  if (t.kind === "upload" && t.handle) {
-    t.state = "cancelled";
-    t.finishedAt = Date.now();
-    try {
-      await sftpCall(t.sftp.close.bind(t.sftp), t.handle);
-    } catch {
-      /* ignore */
-    }
-  } else {
-    t.state = "cancelled";
-    t.finishedAt = Date.now();
-    if (t.handle) await sftpCall(t.sftp.close.bind(t.sftp), t.handle).catch(() => {});
-  }
+  t.state = "cancelled";
+  t.finishedAt = Date.now();
+  await closeTransferHandles(t);
   emit("xfer.cancelled", transferSummary(t));
 }
 
@@ -1556,8 +1942,24 @@ export async function activate(bridge) {
     if (sh && sh.alive) sh.stream.write(String(p?.data || ""));
   });
 
+  /* ── Local FS (dual-pane file browser) ── */
+  handle("local.info", async () => localInfo());
+  handle("local.list", async (p) => localList(p?.path));
+  handle("local.mkdir", async (p) => localMkdir(p?.path));
+  handle("local.touch", async (p) => localTouch(p?.path));
+  handle("local.rename", async (p) => {
+    await localRename(p?.from, p?.to);
+    return { ok: true };
+  });
+  handle("local.delete", async (p) => {
+    await localDelete(p?.path, { recursive: Boolean(p?.recursive) });
+    return { ok: true };
+  });
+  handle("local.expand", async (p) => localExpand(p?.paths));
+
   /* ── SFTP ── */
   handle("sftp.list", async (p) => sftpList(String(p?.profileId || ""), p?.path));
+  handle("sftp.expand", async (p) => sftpExpand(String(p?.profileId || ""), p?.paths));
   handle("sftp.stat", async (p) => sftpStat(String(p?.profileId || ""), p?.path));
   handle("sftp.realpath", async (p) => sftpRealpath(String(p?.profileId || ""), p?.path));
   handle("sftp.mkdir", async (p) => {
@@ -1583,6 +1985,8 @@ export async function activate(bridge) {
 
   /* ── Transfers ── */
   handle("xfer.start", async (p) => startUpload(p || {}));
+  handle("xfer.uploadLocal", async (p) => startLocalUpload(p || {}));
+  handle("xfer.downloadLocal", async (p) => startLocalDownload(p || {}));
   handle("xfer.resolve", async (p) => resolveUploadConflict(p || {}));
   handle("xfer.end", async (p) => endUpload(p || {}));
   handle("xfer.cancel", async (p) => {
@@ -1993,11 +2397,7 @@ export async function activate(bridge) {
     }
     for (const t of transfers.values()) {
       t.state = "cancelled";
-      try {
-        if (t.handle) await sftpCall(t.sftp.close.bind(t.sftp), t.handle);
-      } catch {
-        /* ignore */
-      }
+      await closeTransferHandles(t);
     }
     transfers.clear();
     await closeAllSessions();

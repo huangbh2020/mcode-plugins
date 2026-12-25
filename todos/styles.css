@@ -2779,6 +2779,11 @@ html[data-layout="sidebar"] .detail-body {
   padding: 10px 0 0;
   margin-top: 10px;
 }
+.notes-preview .notes-img-strip:first-child {
+  padding-top: 2px;
+  margin-top: 0;
+  border-top: none;
+}
 .notes-img-thumb {
   position: relative;
   width: 56px;

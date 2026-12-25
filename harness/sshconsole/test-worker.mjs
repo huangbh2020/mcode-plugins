@@ -263,6 +263,63 @@ try {
   const up4 = await call("xfer.start", { profileId: pid, remotePath: "/var/www/app/upload.bin", localName: "upload.bin", size: 10, onConflict: "skip" });
   ok(up4.skipped === true, "conflict skip");
 
+  /* upload conflict → resolve overwrite & onConflict=resume */
+  const upOwAsk = await call("xfer.start", { profileId: pid, remotePath: "/var/www/app/upload (1).bin", localName: "upload (1).bin", size: 5, onConflict: "ask" });
+  ok(upOwAsk.conflict && upOwAsk.conflict.remoteSize === 10, "ask conflict before resolve overwrite", upOwAsk);
+  const upOw = await call("xfer.resolve", { transferId: upOwAsk.transferId, choice: "overwrite" });
+  ok(upOw.transferId && upOw.startAt === 0 && upOw.finalPath === "/var/www/app/upload (1).bin", "resolve overwrite returns new transfer at startAt=0", upOw);
+  post("xfer.chunk", { transferId: upOw.transferId, seq: 0, b64: Buffer.from("ABCDE").toString("base64") });
+  post("xfer.end", { transferId: upOw.transferId, lastSeq: 0 });
+  const doneOw = await waitEvent("xfer.done", (p) => p.transferId === upOw.transferId);
+  ok(doneOw.state === "done" && fs.readFileSync(SANDBOX + "/var/www/app/upload (1).bin", "utf8") === "ABCDE", "resolve overwrite truncates and writes new content", doneOw);
+  const upRes = await call("xfer.start", { profileId: pid, remotePath: "/var/www/app/upload (1).bin", localName: "upload (1).bin", size: 8, onConflict: "resume" });
+  ok(upRes.transferId && upRes.startAt === 5, "xfer.start onConflict=resume sets startAt=remoteSize", upRes);
+  post("xfer.chunk", { transferId: upRes.transferId, seq: 0, b64: Buffer.from("FGH").toString("base64") });
+  post("xfer.end", { transferId: upRes.transferId, lastSeq: 0 });
+  const doneRes = await waitEvent("xfer.done", (p) => p.transferId === upRes.transferId);
+  ok(doneRes.state === "done" && fs.readFileSync(SANDBOX + "/var/www/app/upload (1).bin", "utf8") === "ABCDEFGH", "onConflict=resume appends remaining bytes", doneRes);
+  const upResTooBig = await call("xfer.start", { profileId: pid, remotePath: "/var/www/app/upload (1).bin", localName: "upload (1).bin", size: 4, onConflict: "resume" });
+  ok(upResTooBig.conflict && upResTooBig.conflict.remoteSize === 8, "onConflict=resume falls back to ask when remote >= local", upResTooBig);
+  await call("xfer.cancel", { transferId: upResTooBig.transferId });
+
+  /* local FS & direct disk ↔ SFTP streaming transfers */
+  const linfo = await call("local.info");
+  ok(linfo.homedir && Array.isArray(linfo.drives) && linfo.drives.length >= 1, "local.info returns homedir and drives", linfo);
+  const localRoot = path.join(BUILD, "local-test");
+  fs.rmSync(localRoot, { recursive: true, force: true });
+  await call("local.mkdir", { path: path.join(localRoot, "dist/assets") });
+  fs.writeFileSync(path.join(localRoot, "dist/index.html"), "<html>v1</html>");
+  fs.writeFileSync(path.join(localRoot, "dist/assets/app.js"), "console.log('ok');");
+  const llist = await call("local.list", { path: path.join(localRoot, "dist") });
+  ok(llist.entries.some((e) => e.name === "assets" && e.type === "dir") && llist.entries.some((e) => e.name === "index.html" && e.type === "file"), "local.list lists dirs and files", llist);
+  const lexp = await call("local.expand", { paths: [path.join(localRoot, "dist")] });
+  ok(lexp.dirs.includes("dist") && lexp.dirs.includes("dist/assets") && lexp.files.length === 2, "local.expand walks folder recursively", lexp);
+  const dup = await call("xfer.uploadLocal", { profileId: pid, localPath: path.join(localRoot, "dist/index.html"), remotePath: "/var/www/app/dist/index.html", onConflict: "ask" });
+  ok(dup.transferId && dup.direct === true, "xfer.uploadLocal starts direct transfer", dup);
+  const dupDone = await waitEvent("xfer.done", (p) => p.transferId === dup.transferId);
+  ok(dupDone.state === "done" && fs.readFileSync(SANDBOX + "/var/www/app/dist/index.html", "utf8") === "<html>v1</html>", "direct local upload writes bytes on remote", dupDone);
+  // Direct upload conflict → overwrite
+  fs.writeFileSync(path.join(localRoot, "dist/index.html"), "<html>v2-overwritten</html>");
+  const dupAsk = await call("xfer.uploadLocal", { profileId: pid, localPath: path.join(localRoot, "dist/index.html"), remotePath: "/var/www/app/dist/index.html", onConflict: "ask" });
+  ok(dupAsk.conflict && dupAsk.conflict.remoteSize === 15, "xfer.uploadLocal asks on remote conflict", dupAsk);
+  const dupOw = await call("xfer.resolve", { transferId: dupAsk.transferId, choice: "overwrite" });
+  const dupOwDone = await waitEvent("xfer.done", (p) => p.transferId === dupOw.transferId);
+  ok(dupOwDone.state === "done" && fs.readFileSync(SANDBOX + "/var/www/app/dist/index.html", "utf8") === "<html>v2-overwritten</html>", "direct upload resolve overwrite succeeds", dupOwDone);
+  // Direct download (remote → local) + conflict overwrite
+  const ddlPath = path.join(localRoot, "downloaded.html");
+  const ddl = await call("xfer.downloadLocal", { profileId: pid, remotePath: "/var/www/app/dist/index.html", localPath: ddlPath, onConflict: "ask" });
+  ok(ddl.transferId && ddl.direct === true, "xfer.downloadLocal starts direct download", ddl);
+  const ddlDone = await waitEvent("xfer.done", (p) => p.transferId === ddl.transferId);
+  ok(ddlDone.state === "done" && fs.readFileSync(ddlPath, "utf8") === "<html>v2-overwritten</html>", "direct download writes file to local disk", ddlDone);
+  fs.writeFileSync(ddlPath, "stale-local");
+  const ddlAsk = await call("xfer.downloadLocal", { profileId: pid, remotePath: "/var/www/app/dist/index.html", localPath: ddlPath, onConflict: "ask" });
+  ok(ddlAsk.conflict && ddlAsk.conflict.direction === "download", "xfer.downloadLocal detects local conflict", ddlAsk);
+  const ddlOw = await call("xfer.resolve", { transferId: ddlAsk.transferId, choice: "overwrite" });
+  const ddlOwDone = await waitEvent("xfer.done", (p) => p.transferId === ddlOw.transferId);
+  ok(ddlOwDone.state === "done" && fs.readFileSync(ddlPath, "utf8") === "<html>v2-overwritten</html>", "direct download resolve overwrite succeeds", ddlOwDone);
+  const sexp = await call("sftp.expand", { profileId: pid, paths: ["/var/www/app/dist"] });
+  ok(sexp.dirs.includes("dist") && sexp.files.length === 1, "sftp.expand walks remote folder", sexp);
+
   /* download */
   const dl = await call("xfer.download", { profileId: pid, remotePath: "/var/www/app/upload.bin", localName: "upload.bin", maxBytes: 1024 * 1024 });
   ok(dl.total === payload.length, "xfer.download started", dl);
