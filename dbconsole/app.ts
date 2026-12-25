@@ -285,6 +285,7 @@ const state = {
     autoLimit: true,
     confirmDangerousSql: true,
     queryTimeoutSec: 30,
+    editorWordWrap: false,
   },
   /** Temporary write unlock per connection (ms timestamp); unlocking one database never unlocks another. */
   unlockedUntil: {} as Record<string, number>,
@@ -1921,7 +1922,7 @@ function syncActiveTabToUI() {
     } catch {}
   }
   sqlInputEl.scrollTop = tab.sqlScrollTop || 0;
-  sqlInputEl.scrollLeft = tab.sqlScrollLeft || 0;
+  sqlInputEl.scrollLeft = state.settings.editorWordWrap ? 0 : (tab.sqlScrollLeft || 0);
   editorHighlight.scrollTop = sqlInputEl.scrollTop;
   editorHighlight.scrollLeft = sqlInputEl.scrollLeft;
   editorGutter.scrollTop = sqlInputEl.scrollTop;
@@ -2262,8 +2263,9 @@ async function restoreSessionSnapshot(): Promise<boolean> {
         }
         const si = $<HTMLTextAreaElement>("#sqlInput");
         if (si) {
+          if (state.settings.editorWordWrap) syncEditorVisual();
           if (activeTab.sqlScrollTop) si.scrollTop = activeTab.sqlScrollTop;
-          if (activeTab.sqlScrollLeft) si.scrollLeft = activeTab.sqlScrollLeft;
+          si.scrollLeft = state.settings.editorWordWrap ? 0 : (activeTab.sqlScrollLeft || 0);
           editorHighlight.scrollTop = si.scrollTop;
           editorHighlight.scrollLeft = si.scrollLeft;
           editorGutter.scrollTop = si.scrollTop;
@@ -2286,6 +2288,70 @@ let acIndex = 0;
 let acReplaceStart = 0;
 let suppressAcOnce = false;
 
+let editorWrapMirror: HTMLDivElement | null = null;
+let lastWrapClientWidth = -1;
+let wrapResyncQueued = false;
+
+function getEditorWrapMirror(): HTMLDivElement {
+  if (!editorWrapMirror) {
+    editorWrapMirror = document.createElement("div");
+    editorWrapMirror.setAttribute("aria-hidden", "true");
+    editorWrapMirror.style.position = "fixed";
+    editorWrapMirror.style.top = "-99999px";
+    editorWrapMirror.style.left = "-99999px";
+    editorWrapMirror.style.visibility = "hidden";
+    editorWrapMirror.style.pointerEvents = "none";
+    editorWrapMirror.style.boxSizing = "border-box";
+    editorWrapMirror.style.whiteSpace = "pre-wrap";
+    editorWrapMirror.style.overflowWrap = "break-word";
+    editorWrapMirror.style.wordBreak = "normal";
+    editorWrapMirror.style.border = "none";
+    editorWrapMirror.style.margin = "0";
+    editorWrapMirror.style.contain = "layout style";
+    document.body.appendChild(editorWrapMirror);
+  }
+  const cs = window.getComputedStyle(sqlInput);
+  editorWrapMirror.style.fontFamily = cs.fontFamily;
+  editorWrapMirror.style.fontSize = cs.fontSize;
+  editorWrapMirror.style.fontWeight = cs.fontWeight;
+  editorWrapMirror.style.lineHeight = cs.lineHeight;
+  editorWrapMirror.style.letterSpacing = cs.letterSpacing;
+  editorWrapMirror.style.tabSize = cs.tabSize;
+  editorWrapMirror.style.padding = cs.padding;
+  editorWrapMirror.style.width = `${sqlInput.clientWidth}px`;
+  return editorWrapMirror;
+}
+
+function applyWordWrap(enabled: boolean, opts?: { persist?: boolean; toast?: boolean }) {
+  state.settings.editorWordWrap = enabled;
+  $("#editorCard").classList.toggle("word-wrap", enabled);
+  const btn = $("#wordWrapBtn");
+  if (btn) {
+    btn.classList.toggle("active", enabled);
+    btn.setAttribute("aria-pressed", String(enabled));
+    btn.title = enabled ? "已开启自动换行（点击关闭）" : "自动换行：超过编辑器宽度时自动折行";
+  }
+  if (enabled) {
+    sqlInput.scrollLeft = 0;
+    editorHighlight.scrollLeft = 0;
+    const tab = getActiveTab();
+    if (tab) tab.sqlScrollLeft = 0;
+  } else {
+    lastWrapClientWidth = -1;
+    editorHighlight.style.width = "";
+  }
+  syncEditorVisual();
+  if (opts?.persist) {
+    saveLayoutPrefs();
+    if (hasMcode() && typeof window.mcode.settings?.set === "function") {
+      window.mcode.settings.set({ editorWordWrap: enabled }).catch(() => {});
+    }
+  }
+  if (opts?.toast) {
+    showToast(enabled ? "已开启 SQL 自动换行" : "已关闭 SQL 自动换行");
+  }
+}
+
 /**
  * Replace the textarea value through the browser's native edit pipeline so Ctrl+Z / Ctrl+Y
  * undo/redo keeps working across formatting and clearing.
@@ -2294,7 +2360,7 @@ function replaceEditorValueUndoable(next: string, opts?: { suppressAc?: boolean;
   const prev = sqlInput.value;
   if (next === prev) return false;
   const prevScrollTop = sqlInput.scrollTop;
-  const prevScrollLeft = sqlInput.scrollLeft;
+  const prevScrollLeft = state.settings.editorWordWrap ? 0 : sqlInput.scrollLeft;
 
   if (opts?.suppressAc) suppressAcOnce = true;
   sqlInput.focus();
@@ -2329,9 +2395,48 @@ function replaceEditorValueUndoable(next: string, opts?: { suppressAc?: boolean;
 function syncEditorVisual() {
   const val = sqlInput.value;
   editorHighlight.innerHTML = highlightSql(val);
-  const lines = val.split("\n").length;
+  const lines = val.split("\n");
+  if (state.settings.editorWordWrap) {
+    const cw = sqlInput.clientWidth;
+    if (cw > 0) {
+      editorHighlight.style.width = `${cw}px`;
+      editorHighlight.scrollLeft = 0;
+      const mirror = getEditorWrapMirror();
+      const frag = document.createDocumentFragment();
+      const rowEls: HTMLDivElement[] = [];
+      for (const line of lines) {
+        const d = document.createElement("div");
+        d.textContent = line.length > 0 ? line : "\u200b";
+        frag.appendChild(d);
+        rowEls.push(d);
+      }
+      mirror.textContent = "";
+      mirror.appendChild(frag);
+      let g = "";
+      for (let i = 0; i < rowEls.length; i++) {
+        const h = rowEls[i].getBoundingClientRect().height;
+        g += `<div style="height:${h}px">${i + 1}</div>`;
+      }
+      for (let i = rowEls.length + 1; i <= 6; i++) g += `<div>${i}</div>`;
+      editorGutter.innerHTML = g;
+      lastWrapClientWidth = cw;
+      // Typing can add/remove the vertical scrollbar, shrinking/widening clientWidth by scrollbar width.
+      if (!wrapResyncQueued && sqlInput.clientWidth !== cw) {
+        wrapResyncQueued = true;
+        window.requestAnimationFrame(() => {
+          wrapResyncQueued = false;
+          if (state.settings.editorWordWrap && sqlInput.clientWidth !== lastWrapClientWidth) {
+            syncEditorVisual();
+          }
+        });
+      }
+      editorHighlight.scrollTop = sqlInput.scrollTop;
+      editorGutter.scrollTop = sqlInput.scrollTop;
+      return;
+    }
+  }
   let g = "";
-  for (let i = 1; i <= Math.max(lines, 6); i++) g += `<div>${i}</div>`;
+  for (let i = 1; i <= Math.max(lines.length, 6); i++) g += `<div>${i}</div>`;
   editorGutter.innerHTML = g;
 }
 
@@ -2388,13 +2493,27 @@ function fuzzyMatch(name: string, query: string): { ok: boolean; score: number; 
 }
 
 function getCaretPopupCoords(): { top: number; left: number } {
+  const cardRect = $("#editorCard").getBoundingClientRect();
+  const cardH = cardRect.height;
+  const cardW = cardRect.width;
   const before = sqlInput.value.slice(0, sqlInput.selectionStart);
+  if (state.settings.editorWordWrap && sqlInput.clientWidth > 0) {
+    const mirror = getEditorWrapMirror();
+    mirror.textContent = before;
+    const marker = document.createElement("span");
+    marker.textContent = "\u200b";
+    mirror.appendChild(marker);
+    const inputRect = sqlInput.getBoundingClientRect();
+    const lineH = parseFloat(window.getComputedStyle(sqlInput).lineHeight) || 20.25;
+    const top = Math.min(cardH - 8, Math.max(46, (inputRect.top - cardRect.top) + marker.offsetTop + lineH - sqlInput.scrollTop));
+    const left = Math.min(Math.max(54, cardW - 360), Math.max(52, (inputRect.left - cardRect.left) + marker.offsetLeft));
+    return { top, left };
+  }
   const lines = before.split("\n");
   const lineIdx = lines.length - 1;
   const colIdx = lines[lines.length - 1].length;
-  const cardH = $("#editorCard").getBoundingClientRect().height;
   const top = Math.min(cardH - 8, Math.max(46, 52 + (lineIdx + 1) * 20 - sqlInput.scrollTop));
-  const left = Math.min(Math.max(54, $("#editorCard").getBoundingClientRect().width - 360), Math.max(52, 56 + colIdx * 7.6 - sqlInput.scrollLeft));
+  const left = Math.min(Math.max(54, cardW - 360), Math.max(52, 56 + colIdx * 7.6 - sqlInput.scrollLeft));
   return { top, left };
 }
 
@@ -5567,6 +5686,7 @@ function saveLayoutPrefs() {
     connsGroupOpen: state.connsGroupOpen,
     tablesGroupOpen: state.tablesGroupOpen,
     viewsGroupOpen: state.viewsGroupOpen,
+    wordWrap: state.settings.editorWordWrap,
   });
 }
 
@@ -5609,15 +5729,32 @@ function bindEvents() {
   };
   sqlInput.addEventListener("scroll", () => {
     editorHighlight.scrollTop = sqlInput.scrollTop;
-    editorHighlight.scrollLeft = sqlInput.scrollLeft;
+    editorHighlight.scrollLeft = state.settings.editorWordWrap ? 0 : sqlInput.scrollLeft;
     editorGutter.scrollTop = sqlInput.scrollTop;
     const tab = getActiveTab();
     if (tab) {
       tab.sqlScrollTop = sqlInput.scrollTop;
-      tab.sqlScrollLeft = sqlInput.scrollLeft;
+      tab.sqlScrollLeft = state.settings.editorWordWrap ? 0 : sqlInput.scrollLeft;
     }
     scheduleSessionSave();
   });
+  if (typeof ResizeObserver !== "undefined") {
+    const editorWrapRO = new ResizeObserver(() => {
+      if (!state.settings.editorWordWrap) return;
+      if (sqlInput.clientWidth > 0 && sqlInput.clientWidth !== lastWrapClientWidth) {
+        if (!wrapResyncQueued) {
+          wrapResyncQueued = true;
+          window.requestAnimationFrame(() => {
+            wrapResyncQueued = false;
+            if (state.settings.editorWordWrap && sqlInput.clientWidth !== lastWrapClientWidth) {
+              syncEditorVisual();
+            }
+          });
+        }
+      }
+    });
+    editorWrapRO.observe(sqlInput);
+  }
   sqlInput.addEventListener("keyup", captureSqlCursor);
   sqlInput.addEventListener("mouseup", captureSqlCursor);
   sqlInput.addEventListener("input", () => {
@@ -5712,6 +5849,9 @@ function bindEvents() {
         }
       },
     });
+  });
+  $("#wordWrapBtn").addEventListener("click", () => {
+    applyWordWrap(!state.settings.editorWordWrap, { persist: true, toast: true });
   });
   $("#saveSnipBtn").addEventListener("click", () => openSaveSnippetModal(sqlInput.value));
   $("#saveSqlFileBtn").addEventListener("click", () => { void saveTabAsSqlFile(getActiveTab()); });
@@ -6384,6 +6524,7 @@ function bindEvents() {
 
 /* ── Bootstrap ── */
 async function init() {
+  let hasWordWrapSetting = false;
   if (hasMcode()) {
     try {
       const ctx = await window.mcode.host.call<{ colorScheme?: "light" | "dark"; placement?: "sidebar" | "mainTab" }>("app.readContext");
@@ -6427,6 +6568,10 @@ async function init() {
         state.settings.autoLimit = allSettings.autoLimit !== false;
         state.settings.confirmDangerousSql = allSettings.confirmDangerousSql !== false;
         state.settings.queryTimeoutSec = Number(allSettings.queryTimeoutSec || 30) || 30;
+        if (typeof allSettings.editorWordWrap === "boolean") {
+          state.settings.editorWordWrap = allSettings.editorWordWrap;
+          hasWordWrapSetting = true;
+        }
       }
     } catch {}
   }
@@ -6450,7 +6595,11 @@ async function init() {
     if (typeof layout.connsGroupOpen === "boolean") state.connsGroupOpen = layout.connsGroupOpen;
     if (typeof layout.tablesGroupOpen === "boolean") state.tablesGroupOpen = layout.tablesGroupOpen;
     if (typeof layout.viewsGroupOpen === "boolean") state.viewsGroupOpen = layout.viewsGroupOpen;
+    if (!hasWordWrapSetting && typeof layout.wordWrap === "boolean") {
+      state.settings.editorWordWrap = layout.wordWrap;
+    }
   }
+  applyWordWrap(state.settings.editorWordWrap);
 
   const savedTabs = await storageGet<{ activeTabId?: string; tabs?: QueryTab[] } | null>(KEY_TABS, null);
   if (savedTabs?.tabs && savedTabs.tabs.length > 0) {

@@ -701,6 +701,19 @@ html[data-theme="light"] .editor-gutter { background: rgba(15, 23, 42, 0.03); }
   resize: none; z-index: 2; -webkit-text-fill-color: transparent;
 }
 .editor-textarea::selection { background: var(--accent-band); }
+.editor-card.word-wrap .editor-highlight,
+.editor-card.word-wrap .editor-textarea {
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  overflow-x: hidden;
+}
+.editor-card.word-wrap .editor-highlight { overflow-y: hidden; }
+.editor-card.word-wrap .editor-textarea { overflow-y: auto; }
+.editor-card.word-wrap .editor-gutter,
+.editor-card.word-wrap .editor-gutter div {
+  line-height: calc(12.5px * 1.62);
+}
+.editor-card.word-wrap .editor-gutter div { box-sizing: border-box; }
 .kw { color: var(--sql-kw); font-weight: 500; }
 .fn { color: var(--sql-fn); }
 .str { color: var(--sql-str); }

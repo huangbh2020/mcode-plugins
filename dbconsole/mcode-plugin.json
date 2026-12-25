@@ -107,6 +107,19 @@
       "default": 30
     },
     {
+      "key": "editorWordWrap",
+      "title": {
+        "zh": "SQL 编辑器自动换行",
+        "en": "SQL Editor Word Wrap"
+      },
+      "description": {
+        "zh": "内容超过编辑器宽度时自动折行，避免长 SQL 需要左右滚动查看",
+        "en": "Automatically wraps long SQL lines to fit the editor width without horizontal scrolling"
+      },
+      "type": "boolean",
+      "default": false
+    },
+    {
       "key": "aiDataPolicy",
       "title": {
         "zh": "AI 查询结果隐私策略",
