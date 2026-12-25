@@ -6,8 +6,11 @@
  * When `syncProvider` is `"local"` (default), the sync half performs zero network
  * I/O; the task store only touches the plugin's private host KV storage.
  */
+import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
+import os from "node:os";
+import path from "node:path";
 import { createTaskStore } from "./tasks-store.mjs";
 import { registerTasksAi } from "./tasks-ai.mjs";
 
@@ -17,9 +20,102 @@ const SNAPSHOT_FILE_NAME = "mcode-todos-snapshot.json";
 const IMAGE_FILE_PREFIX = "mcode-todos-img-";
 const MAX_REDIRECTS = 5;
 const REQUEST_TIMEOUT_MS = 25_000;
+const MAX_CACHED_IMAGE_BYTES = 20 * 1024 * 1024;
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,96}$/;
 
+const EXT_BY_MIME = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/jpg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+  "image/bmp": "bmp",
+  "image/svg+xml": "svg",
+  "image/x-icon": "ico",
+  "image/vnd.microsoft.icon": "ico",
+};
+const MIME_BY_EXT = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+  bmp: "image/bmp",
+  svg: "image/svg+xml",
+  ico: "image/x-icon",
+};
+
 const ensuredDirs = new Set();
+
+function resolveImageCacheDir() {
+  const override = String(process.env.MCODE_TODOS_IMAGE_CACHE_DIR || "").trim();
+  if (override) return path.resolve(override);
+  return path.join(os.homedir(), ".mcode", "todos-images");
+}
+
+function extForMime(mimeType) {
+  const key = String(mimeType || "").trim().toLowerCase().split(";")[0];
+  return EXT_BY_MIME[key] || "bin";
+}
+
+function findCachedImage(imageId) {
+  if (!SAFE_ID_RE.test(String(imageId || ""))) return null;
+  const dir = resolveImageCacheDir();
+  if (!fs.existsSync(dir)) return null;
+  let entries;
+  try {
+    entries = fs.readdirSync(dir);
+  } catch {
+    return null;
+  }
+  const prefix = `${imageId}.`;
+  for (const name of entries) {
+    if (!name.startsWith(prefix) || name.endsWith(".tmp")) continue;
+    const ext = name.slice(prefix.length).toLowerCase();
+    if (!/^[a-z0-9]{1,8}$/.test(ext)) continue;
+    const filePath = path.join(dir, name);
+    try {
+      const st = fs.statSync(filePath);
+      if (!st.isFile()) continue;
+      return {
+        id: imageId,
+        path: filePath,
+        mimeType: MIME_BY_EXT[ext] || "application/octet-stream",
+        sizeBytes: st.size,
+      };
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+function writeCachedImage(image) {
+  const id = String(image?.id || "").trim();
+  if (!SAFE_ID_RE.test(id)) throw new Error("Invalid image id");
+  const rawBase64 = typeof image?.base64 === "string" ? image.base64.trim() : "";
+  if (!rawBase64) throw new Error("Image base64 payload is empty");
+  const b64 = rawBase64.replace(/^data:[^;]+;base64,/i, "");
+  const buf = Buffer.from(b64, "base64");
+  if (buf.length === 0) throw new Error("Decoded image is empty");
+  if (buf.length > MAX_CACHED_IMAGE_BYTES) {
+    throw new Error(`Image exceeds ${MAX_CACHED_IMAGE_BYTES} byte limit`);
+  }
+  const mimeType = String(image?.mimeType || "image/png").trim().toLowerCase().split(";")[0] || "image/png";
+  const ext = extForMime(mimeType);
+  const dir = resolveImageCacheDir();
+  fs.mkdirSync(dir, { recursive: true });
+  const targetPath = path.join(dir, `${id}.${ext}`);
+  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, buf);
+  fs.renameSync(tmpPath, targetPath);
+  return {
+    id,
+    path: targetPath,
+    name: typeof image?.name === "string" ? image.name : undefined,
+    mimeType,
+    sizeBytes: buf.length,
+  };
+}
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -268,10 +364,38 @@ export async function activate(bridge) {
       error: (m) => bridge.log.error(m),
     },
   });
+  async function ensureImageFile(imageId) {
+    const id = String(imageId || "").trim();
+    if (!SAFE_ID_RE.test(id)) throw new Error("Invalid image id");
+    const cached = findCachedImage(id);
+    if (cached) return { ...cached, source: "cache" };
+
+    const cfg = await readSettings(bridge);
+    const provider = String(cfg.syncProvider || "local");
+    if (provider !== "nutstore") {
+      throw new Error(
+        locale === "en"
+          ? `Image "${id}" is not in the local worker cache and cloud sync is disabled (current syncProvider: ${provider}).`
+          : `图片「${id}」不在本地缓存中，且当前未开启坚果云同步（syncProvider: ${provider}）。`,
+      );
+    }
+    const image = await readAppJson(cfg, `${IMAGE_FILE_PREFIX}${id}.json`);
+    if (!image?.base64) {
+      throw new Error(
+        locale === "en"
+          ? `Image "${id}" was not found in Nutstore WebDAV (it may not have finished syncing yet).`
+          : `未在坚果云 WebDAV 中找到图片「${id}」（可能尚未完成同步上传）。`,
+      );
+    }
+    const saved = writeCachedImage({ ...image, id: image.id || id });
+    return { ...saved, source: "nutstore" };
+  }
+
   registerTasksAi(bridge, {
     store: taskStore,
     locale,
     getDefaultPriority: () => defaultPriority,
+    resolveImageFile: ensureImageFile,
     log: {
       warn: (m) => bridge.log.warn(m),
       error: (m) => bridge.log.error(m),
@@ -334,12 +458,17 @@ export async function activate(bridge) {
     const provider = String(cfg.syncProvider || "local");
     const image = params?.image;
     if (!image?.id || !image?.base64) throw new Error("Invalid image upload payload");
+    if (!SAFE_ID_RE.test(String(image.id))) throw new Error("Invalid image id");
     if (provider === "local") return { ok: true };
     if (provider !== "nutstore") {
       throw new Error(`Unsupported sync provider: ${provider}`);
     }
-    if (!SAFE_ID_RE.test(String(image.id))) throw new Error("Invalid image id");
     await writeAppJson(cfg, `${IMAGE_FILE_PREFIX}${image.id}.json`, image);
+    try {
+      writeCachedImage(image);
+    } catch (err) {
+      bridge.log.warn(`todos: cache uploaded image ${image.id} failed: ${String(err)}`);
+    }
     return { ok: true };
   });
 
@@ -354,6 +483,13 @@ export async function activate(bridge) {
     }
     if (!SAFE_ID_RE.test(imageId)) throw new Error("Invalid image id");
     const image = await readAppJson(cfg, `${IMAGE_FILE_PREFIX}${imageId}.json`);
+    if (image?.base64) {
+      try {
+        writeCachedImage({ ...image, id: image.id || imageId });
+      } catch (err) {
+        bridge.log.warn(`todos: cache downloaded image ${imageId} failed: ${String(err)}`);
+      }
+    }
     return { image };
   });
 

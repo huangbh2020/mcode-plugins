@@ -42,7 +42,17 @@ import {
 
 const PRIORITY_BY_NAME = { high: 0, medium: 1, low: 2, none: 3 };
 const REPEAT_RULES = ["none", "daily", "weekdays", "weekly", "monthly"];
-const SUGGESTED_TOOLS = ["task_lists", "task_list", "task_get", "task_summary", "task_create", "task_update", "task_delete"];
+const SUGGESTED_TOOLS = [
+  "task_lists",
+  "task_list",
+  "task_get",
+  "task_get_image",
+  "task_summary",
+  "task_create",
+  "task_update",
+  "task_delete",
+];
+const MAX_IMAGES_PER_TASK_FETCH = 10;
 
 const TEXT = {
   zh: {
@@ -65,7 +75,9 @@ const TEXT = {
       task_lists: "列出待办清单(分组)及每个清单的未完成/已完成任务数。创建任务前可用它确认清单的 id 或名称。",
       task_list:
         "查询待办任务:可按清单、标签、状态、截止日期范围、关键词筛选。默认只返回未完成任务并按截止日期排序。需要总结一段时间的工作时优先用 task_summary。",
-      task_get: "按 id 读取单个任务的完整信息(含备注与子任务)。",
+      task_get: "按 id 读取单个任务的完整信息(含备注与子任务)。若任务含图片附件(images 或备注中的 img:<id>)，可调用 task_get_image 获取本地图片文件路径后读取。",
+      task_get_image:
+        "获取任务图片附件的本地缓存文件路径(优先命中本地缓存，否则从坚果云 WebDAV 拉取并落盘)。传入 imageId 获取单张，或仅传 taskId 批量获取该任务下的图片(单次最多 10 张)。拿到返回的 path 后请用文件读取工具读取图片内容。",
       task_summary:
         "生成一段时间内的待办总结(统计表 + Markdown 摘要):本期完成的任务(附备注摘录)、进行中/排期、逾期、新建与标签分布。用户说「总结一下这一周做了什么」「上周完成了哪些任务」「本周功能总结」时用这个工具。默认统计本周(周一起算)。",
       task_create:
@@ -95,7 +107,9 @@ const TEXT = {
       task_lists: "List todo lists (groups) with open/done task counts. Use it to confirm a list id or name before creating tasks.",
       task_list:
         "Query todo tasks; filter by list, tag, status, due-date range or keyword. Defaults to open tasks sorted by due date. Prefer task_summary when the user wants a summary of a period.",
-      task_get: "Read one task in full (notes and subtasks included) by id.",
+      task_get: "Read one task in full (notes and subtasks included) by id. If the task has image attachments (in images or img:<id> inside notes), call task_get_image to get local image file paths.",
+      task_get_image:
+        "Fetch local cached file path(s) for task image attachments (reads from local cache first, otherwise downloads from Nutstore WebDAV and writes to disk). Pass imageId for a single image, or taskId alone to fetch up to 10 images on that task. Then read each returned path with your file-reading tool to view the image.",
       task_summary:
         "Build a todo summary for a period (stats table + Markdown digest): tasks completed in the period (with note excerpts), in progress / scheduled, overdue, newly created, and tag distribution. Use it when the user asks to summarize this week's work, what got done last week, etc. Defaults to the current week (Monday-based).",
       task_create:
@@ -147,6 +161,7 @@ function compactTask(node, lists, parent) {
     repeat: node.repeat !== "none" ? node.repeat : undefined,
     ...(parent ? { parentId: parent.id, parentTitle: parent.title } : {}),
     ...(sub.total > 0 ? { subtasks: `${sub.done}/${sub.total}` } : {}),
+    ...(Array.isArray(node.images) && node.images.length > 0 ? { imageCount: node.images.length } : {}),
     createdAt: node.createdAt,
     updatedAt: node.updatedAt,
     ...(completedMs(node) ? { completedAt: completedMs(node) } : {}),
@@ -225,7 +240,7 @@ function filterNodes(nodes, args, lists, today) {
 
 /**
  * @param {object} bridge worker bridge (`panels`, `mentions`, `tools`, `host`, `log`)
- * @param {{ store: ReturnType<typeof import("./tasks-store.mjs").createTaskStore>, locale?: "zh" | "en", getDefaultPriority: () => number, log?: { warn(msg: string): void, error(msg: string): void } }} deps
+ * @param {{ store: ReturnType<typeof import("./tasks-store.mjs").createTaskStore>, locale?: "zh" | "en", getDefaultPriority: () => number, resolveImageFile?: (imageId: string) => Promise<{ id: string, path: string, name?: string, mimeType: string, sizeBytes: number, source: string }>, log?: { warn(msg: string): void, error(msg: string): void } }} deps
  */
 export function registerTasksAi(bridge, deps) {
   const { store } = deps;
@@ -450,6 +465,165 @@ export function registerTasksAi(bridge, deps) {
           subtaskCount: countSubtasks(n),
         },
         parent: parentOf(entry),
+      });
+    },
+  );
+
+  bridge.tools.register(
+    {
+      name: "task_get_image",
+      description: T.descs.task_get_image,
+      inputSchema: {
+        type: "object",
+        properties: {
+          imageId: {
+            type: "string",
+            description: locale === "en" ? "Image id from task.images[].id or img:<id> in notes" : "图片 id（来自 task.images[].id 或备注中的 img:<id>）",
+          },
+          taskId: {
+            type: "string",
+            description: locale === "en" ? "Task id; when imageId is omitted, fetches up to 10 images on this task" : "任务 id；未传 imageId 时批量获取该任务下的图片（最多 10 张）",
+          },
+        },
+        additionalProperties: false,
+      },
+      riskLevel: "readonly",
+      activation: "always",
+    },
+    async (args, ctx) => {
+      if (typeof deps.resolveImageFile !== "function") {
+        return errorResult(
+          locale === "en"
+            ? "Image resolver is not available in this worker runtime"
+            : "当前运行时未提供图片读取能力",
+        );
+      }
+      const imageId = typeof args?.imageId === "string" ? args.imageId.trim() : "";
+      const taskId = typeof args?.taskId === "string" ? args.taskId.trim() : "";
+      if (!imageId && !taskId) {
+        return errorResult(
+          locale === "en" ? "Provide imageId or taskId" : "请提供 imageId 或 taskId",
+        );
+      }
+
+      const snap = await snapshot();
+      const noteImageIds = (md) => {
+        const out = [];
+        const re = /!\[[^\]]*\]\(img:([A-Za-z0-9_-]{1,96})\)/g;
+        let m;
+        while ((m = re.exec(String(md || ""))) !== null) out.push(m[1]);
+        return out;
+      };
+      const findImageMeta = (id, preferredNode) => {
+        if (preferredNode) {
+          const hit = (preferredNode.images || []).find((im) => im.id === id);
+          if (hit) return { meta: hit, taskId: preferredNode.id };
+        }
+        for (const node of flattenTasks(snap.tasks)) {
+          const hit = (node.images || []).find((im) => im.id === id);
+          if (hit) return { meta: hit, taskId: node.id };
+        }
+        return { meta: null, taskId: preferredNode?.id || null };
+      };
+      const hint =
+        locale === "en"
+          ? "Use your file-reading tool on each returned `path` to view the image."
+          : "请使用文件读取工具读取返回的 `path` 以查看图片内容。";
+
+      let targetNode = null;
+      if (taskId) {
+        const entry = findById(taskId, snap.tasks);
+        if (!entry) return errorResult(`Task "${taskId}" not found`);
+        targetNode = entry.node;
+      }
+
+      if (imageId) {
+        try {
+          const resolved = await deps.resolveImageFile(imageId);
+          const found = findImageMeta(imageId, targetNode);
+          return jsonResult({
+            image: {
+              id: imageId,
+              name: found.meta?.name || resolved.name || imageId,
+              mimeType: found.meta?.mimeType || resolved.mimeType,
+              sizeBytes: resolved.sizeBytes,
+              ...(Number.isFinite(found.meta?.width) ? { width: found.meta.width } : {}),
+              ...(Number.isFinite(found.meta?.height) ? { height: found.meta.height } : {}),
+              path: resolved.path,
+              source: resolved.source,
+              ...(found.taskId ? { taskId: found.taskId } : {}),
+            },
+            hint,
+          });
+        } catch (err) {
+          return errorResult(err instanceof Error ? err.message : String(err));
+        }
+      }
+
+      const orderedIds = [];
+      const seen = new Set();
+      for (const im of targetNode.images || []) {
+        if (im?.id && !seen.has(im.id)) {
+          seen.add(im.id);
+          orderedIds.push(im.id);
+        }
+      }
+      for (const id of noteImageIds(targetNode.notes)) {
+        if (!seen.has(id)) {
+          seen.add(id);
+          orderedIds.push(id);
+        }
+      }
+      if (orderedIds.length === 0) {
+        return jsonResult({
+          taskId: targetNode.id,
+          totalImages: 0,
+          returned: 0,
+          truncated: false,
+          images: [],
+        });
+      }
+
+      const slice = orderedIds.slice(0, MAX_IMAGES_PER_TASK_FETCH);
+      const images = [];
+      const errors = [];
+      for (const id of slice) {
+        if (ctx?.signal?.aborted) {
+          errors.push({ id, error: "cancelled" });
+          break;
+        }
+        try {
+          const resolved = await deps.resolveImageFile(id);
+          const found = findImageMeta(id, targetNode);
+          images.push({
+            id,
+            name: found.meta?.name || resolved.name || id,
+            mimeType: found.meta?.mimeType || resolved.mimeType,
+            sizeBytes: resolved.sizeBytes,
+            ...(Number.isFinite(found.meta?.width) ? { width: found.meta.width } : {}),
+            ...(Number.isFinite(found.meta?.height) ? { height: found.meta.height } : {}),
+            path: resolved.path,
+            source: resolved.source,
+          });
+        } catch (err) {
+          errors.push({ id, error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+      if (images.length === 0 && errors.length > 0) {
+        return errorResult(
+          locale === "en"
+            ? `Failed to fetch task images: ${errors.map((e) => `${e.id}: ${e.error}`).join("; ")}`
+            : `获取任务图片失败：${errors.map((e) => `${e.id}: ${e.error}`).join("；")}`,
+        );
+      }
+      return jsonResult({
+        taskId: targetNode.id,
+        totalImages: orderedIds.length,
+        returned: images.length,
+        truncated: orderedIds.length > slice.length,
+        images,
+        ...(errors.length > 0 ? { errors } : {}),
+        hint,
       });
     },
   );
