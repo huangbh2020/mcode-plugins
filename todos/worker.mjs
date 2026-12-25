@@ -13,6 +13,16 @@ import os from "node:os";
 import path from "node:path";
 import { createTaskStore } from "./tasks-store.mjs";
 import { registerTasksAi } from "./tasks-ai.mjs";
+import {
+  buildImageKey,
+  buildSnapshotKey,
+  deleteS3Object,
+  getS3Object,
+  isS3Configured,
+  normalizeS3Config,
+  putS3Object,
+  verifyS3Connection,
+} from "./s3-client.mjs";
 
 const NUTSTORE_DAV_BASE = "https://dav.jianguoyun.com/dav";
 const APP_FOLDER_NAME = "McodeTodos";
@@ -330,7 +340,134 @@ async function writeAppJson(cfg, fileName, jsonObj) {
 
 const PRIORITY_BY_SETTING = { high: 0, medium: 1, low: 2 };
 
+const PROBE_IMAGE_EXTS = ["webp", "png", "jpg", "gif", "bmp", "svg", "ico"];
+
+async function readS3Snapshot(cfg) {
+  const s3Cfg = normalizeS3Config(cfg);
+  const key = buildSnapshotKey(s3Cfg.prefix, SNAPSHOT_FILE_NAME);
+  const res = await getS3Object({ cfg, key, binary: false });
+  if (!res || !res.body || !res.body.trim()) return null;
+  try {
+    return JSON.parse(res.body);
+  } catch {
+    throw new Error("S3 同步文件格式损坏，无法解析 JSON");
+  }
+}
+
+async function writeS3Snapshot(cfg, jsonObj) {
+  const s3Cfg = normalizeS3Config(cfg);
+  const key = buildSnapshotKey(s3Cfg.prefix, SNAPSHOT_FILE_NAME);
+  const content = Buffer.from(JSON.stringify(jsonObj), "utf8");
+  await putS3Object({
+    cfg,
+    key,
+    body: content,
+    contentType: "application/json; charset=utf-8",
+    cacheControl: "no-cache",
+  });
+}
+
+async function uploadS3Image(cfg, image) {
+  const id = String(image?.id || "").trim();
+  if (!SAFE_ID_RE.test(id)) throw new Error("Invalid image id");
+
+  let buf = null;
+  let mimeType = String(image?.mimeType || "").trim().toLowerCase().split(";")[0];
+  const rawBase64 = typeof image?.base64 === "string" ? image.base64.trim() : "";
+
+  if (rawBase64) {
+    const b64 = rawBase64.replace(/^data:[^;]+;base64,/i, "");
+    buf = Buffer.from(b64, "base64");
+    if (buf.length === 0) throw new Error("Decoded image is empty");
+    if (buf.length > MAX_CACHED_IMAGE_BYTES) {
+      throw new Error(`Image exceeds ${MAX_CACHED_IMAGE_BYTES} byte limit`);
+    }
+    if (!mimeType) mimeType = "image/png";
+    try {
+      writeCachedImage({ id, mimeType, name: image?.name, base64: b64 });
+    } catch (err) {
+      bridgeLogWarn(`todos: cache media upload ${id} failed: ${String(err)}`);
+    }
+  } else {
+    const cached = findCachedImage(id);
+    if (!cached) {
+      throw new Error(`未找到图片「${id}」的本地文件数据`);
+    }
+    buf = fs.readFileSync(cached.path);
+    if (!mimeType) mimeType = cached.mimeType;
+  }
+
+  const s3Cfg = normalizeS3Config(cfg);
+  const ext = extForMime(mimeType);
+  const key = buildImageKey(s3Cfg.prefix, id, ext);
+  const uploaded = await putS3Object({
+    cfg,
+    key,
+    body: buf,
+    contentType: mimeType || "application/octet-stream",
+    cacheControl: "public, max-age=31536000, immutable",
+  });
+
+  return {
+    ok: true,
+    id,
+    url: uploaded.url,
+    storageKey: uploaded.key,
+    provider: "s3",
+    etag: uploaded.etag,
+  };
+}
+
+let bridgeLogWarn = () => {};
+
+async function downloadS3Image(cfg, imageId, hintMeta = null) {
+  if (!SAFE_ID_RE.test(imageId)) throw new Error("Invalid image id");
+  const s3Cfg = normalizeS3Config(cfg);
+  const candidates = [];
+  const pushUnique = (k) => {
+    if (k && !k.includes("..") && !candidates.includes(k)) candidates.push(k);
+  };
+
+  if (typeof hintMeta?.storageKey === "string" && hintMeta.storageKey.trim()) {
+    pushUnique(hintMeta.storageKey.trim());
+  }
+  if (typeof hintMeta?.mimeType === "string" && hintMeta.mimeType.trim()) {
+    pushUnique(buildImageKey(s3Cfg.prefix, imageId, extForMime(hintMeta.mimeType)));
+  }
+  for (const ext of PROBE_IMAGE_EXTS) {
+    pushUnique(buildImageKey(s3Cfg.prefix, imageId, ext));
+  }
+
+  for (const key of candidates) {
+    const obj = await getS3Object({ cfg, key, binary: true });
+    if (!obj) continue;
+    const ext = key.split(".").pop()?.toLowerCase() || "";
+    const mimeType =
+      obj.contentType && obj.contentType !== "application/octet-stream"
+        ? obj.contentType
+        : MIME_BY_EXT[ext] || hintMeta?.mimeType || "image/png";
+    const base64 = obj.body.toString("base64");
+    const image = {
+      id: imageId,
+      mimeType,
+      name: typeof hintMeta?.name === "string" ? hintMeta.name : imageId,
+      base64,
+      url: obj.url,
+      storageKey: obj.key,
+      provider: "s3",
+    };
+    try {
+      writeCachedImage(image);
+    } catch (err) {
+      bridgeLogWarn(`todos: cache downloaded S3 image ${imageId} failed: ${String(err)}`);
+    }
+    return image;
+  }
+  return null;
+}
+
 export async function activate(bridge) {
+  bridgeLogWarn = (m) => bridge.log.warn(m);
   /* ── AI task store: panel sync RPC + @todos mention + chat tools ── */
   let defaultPriority = 1;
   try {
@@ -364,19 +501,38 @@ export async function activate(bridge) {
       error: (m) => bridge.log.error(m),
     },
   });
-  async function ensureImageFile(imageId) {
+  async function ensureImageFile(imageId, hintMeta = null) {
     const id = String(imageId || "").trim();
     if (!SAFE_ID_RE.test(id)) throw new Error("Invalid image id");
     const cached = findCachedImage(id);
-    if (cached) return { ...cached, source: "cache" };
+    if (cached) {
+      return {
+        ...cached,
+        ...(hintMeta?.url ? { url: hintMeta.url } : {}),
+        ...(hintMeta?.provider ? { provider: hintMeta.provider } : {}),
+        source: "cache",
+      };
+    }
 
     const cfg = await readSettings(bridge);
     const provider = String(cfg.syncProvider || "local");
+    if (provider === "s3") {
+      const image = await downloadS3Image(cfg, id, hintMeta);
+      if (!image?.base64) {
+        throw new Error(
+          locale === "en"
+            ? `Image "${id}" was not found in S3 storage (it may not have finished syncing yet).`
+            : `未在 S3 对象存储中找到图片「${id}」（可能尚未完成同步上传）。`,
+        );
+      }
+      const saved = findCachedImage(id) || writeCachedImage({ ...image, id: image.id || id });
+      return { ...saved, url: image.url, provider: "s3", source: "s3" };
+    }
     if (provider !== "nutstore") {
       throw new Error(
         locale === "en"
           ? `Image "${id}" is not in the local worker cache and cloud sync is disabled (current syncProvider: ${provider}).`
-          : `图片「${id}」不在本地缓存中，且当前未开启坚果云同步（syncProvider: ${provider}）。`,
+          : `图片「${id}」不在本地缓存中，且当前未开启云端同步（syncProvider: ${provider}）。`,
       );
     }
     const image = await readAppJson(cfg, `${IMAGE_FILE_PREFIX}${id}.json`);
@@ -406,10 +562,13 @@ export async function activate(bridge) {
     const cfg = await readSettings(bridge);
     const provider = String(cfg.syncProvider || "local");
     const configured =
-      provider === "nutstore" &&
-      Boolean(
-        String(cfg.nutstoreUsername || "").trim() && String(cfg.nutstorePassword || "").trim(),
-      );
+      provider === "nutstore"
+        ? Boolean(
+            String(cfg.nutstoreUsername || "").trim() && String(cfg.nutstorePassword || "").trim(),
+          )
+        : provider === "s3"
+          ? isS3Configured(cfg)
+          : false;
     return {
       provider,
       auto: cfg.syncAuto !== false,
@@ -422,6 +581,10 @@ export async function activate(bridge) {
     const cfg = { ...saved, ...(overrideCfg && typeof overrideCfg === "object" ? overrideCfg : {}) };
     const provider = String(cfg.syncProvider || "local");
     if (provider === "local") return { ok: true, provider: "local" };
+    if (provider === "s3") {
+      const res = await verifyS3Connection(cfg);
+      return { ok: true, provider: "s3", detail: res.bucket, sampleUrl: res.sampleUrl, ...(res.warning ? { warning: res.warning } : {}) };
+    }
     if (provider !== "nutstore") {
       throw new Error(`Unsupported sync provider: ${provider}`);
     }
@@ -433,6 +596,10 @@ export async function activate(bridge) {
     const cfg = await readSettings(bridge);
     const provider = String(cfg.syncProvider || "local");
     if (provider === "local") return { payload: null };
+    if (provider === "s3") {
+      const payload = await readS3Snapshot(cfg);
+      return { payload };
+    }
     if (provider !== "nutstore") {
       throw new Error(`Unsupported sync provider: ${provider}`);
     }
@@ -446,6 +613,10 @@ export async function activate(bridge) {
     const payload = params?.payload;
     if (!payload) throw new Error("Missing payload");
     if (provider === "local") return { ok: true };
+    if (provider === "s3") {
+      await writeS3Snapshot(cfg, payload);
+      return { ok: true, updatedAt: payload.updatedAt };
+    }
     if (provider !== "nutstore") {
       throw new Error(`Unsupported sync provider: ${provider}`);
     }
@@ -460,6 +631,9 @@ export async function activate(bridge) {
     if (!image?.id || !image?.base64) throw new Error("Invalid image upload payload");
     if (!SAFE_ID_RE.test(String(image.id))) throw new Error("Invalid image id");
     if (provider === "local") return { ok: true };
+    if (provider === "s3") {
+      return await uploadS3Image(cfg, image);
+    }
     if (provider !== "nutstore") {
       throw new Error(`Unsupported sync provider: ${provider}`);
     }
@@ -478,6 +652,10 @@ export async function activate(bridge) {
     const imageId = String(params?.imageId || "").trim();
     if (!imageId) throw new Error("Missing imageId");
     if (provider === "local") return { image: null };
+    if (provider === "s3") {
+      const image = await downloadS3Image(cfg, imageId, params?.imageMeta || null);
+      return { image };
+    }
     if (provider !== "nutstore") {
       throw new Error(`Unsupported sync provider: ${provider}`);
     }
@@ -491,6 +669,61 @@ export async function activate(bridge) {
       }
     }
     return { image };
+  });
+
+  /* ── S3-compatible image host RPC (reuses syncProvider=s3 or standalone mediaProvider=s3) ── */
+
+  bridge.panels.handle("media.status", async () => {
+    const cfg = await readSettings(bridge);
+    const syncProvider = String(cfg.syncProvider || "local");
+    const mediaProvider = String(cfg.mediaProvider || "none");
+    const viaSync = syncProvider === "s3";
+    const activeProvider = viaSync ? "s3" : mediaProvider;
+    const s3 = normalizeS3Config(cfg);
+    return {
+      provider: activeProvider,
+      viaSync,
+      uploadMode: viaSync ? "auto" : s3.uploadMode,
+      preset: s3.preset,
+      publicBaseUrl: s3.publicBaseUrl,
+      configured: activeProvider === "s3" && isS3Configured(cfg),
+    };
+  });
+
+  bridge.panels.handle("media.test", async (overrideCfg) => {
+    const saved = await readSettings(bridge);
+    const cfg = { ...saved, ...(overrideCfg && typeof overrideCfg === "object" ? overrideCfg : {}) };
+    const provider = cfg.syncProvider === "s3" ? "s3" : String(cfg.mediaProvider || "none");
+    if (provider === "none") return { ok: true, provider: "none" };
+    if (provider !== "s3") {
+      throw new Error(`Unsupported media provider: ${provider}`);
+    }
+    const res = await verifyS3Connection(cfg);
+    return { ...res, provider: "s3" };
+  });
+
+  bridge.panels.handle("media.upload", async (params) => {
+    const saved = await readSettings(bridge);
+    const override = params?.config && typeof params.config === "object" ? params.config : null;
+    const cfg = override ? { ...saved, ...override } : saved;
+    const active = cfg.syncProvider === "s3" || String(cfg.mediaProvider || "none") === "s3";
+    if (!active) {
+      throw new Error(
+        locale === "en"
+          ? "S3 object storage is not enabled in settings"
+          : "请先在「云端同步」或「图床外链」中启用 S3 兼容对象存储",
+      );
+    }
+    return await uploadS3Image(cfg, params?.image);
+  });
+
+  bridge.panels.handle("media.delete", async (params) => {
+    const cfg = await readSettings(bridge);
+    const active = cfg.syncProvider === "s3" || String(cfg.mediaProvider || "none") === "s3";
+    if (!active) return { ok: true, deleted: false };
+    const storageKey = String(params?.storageKey || "").trim();
+    if (!storageKey || storageKey.includes("..")) throw new Error("Invalid storageKey");
+    return await deleteS3Object({ cfg, key: storageKey });
   });
 
   bridge.onDispose(() => {

@@ -75,9 +75,9 @@ const TEXT = {
       task_lists: "列出待办清单(分组)及每个清单的未完成/已完成任务数。创建任务前可用它确认清单的 id 或名称。",
       task_list:
         "查询待办任务:可按清单、标签、状态、截止日期范围、关键词筛选。默认只返回未完成任务并按截止日期排序。需要总结一段时间的工作时优先用 task_summary。",
-      task_get: "按 id 读取单个任务的完整信息(含备注与子任务)。若任务含图片附件(images 或备注中的 img:<id>)，可调用 task_get_image 获取本地图片文件路径后读取。",
+      task_get: "按 id 读取单个任务的完整信息(含备注、子任务及附件；若已配置 S3 图床并上传，images[].url 为公网外链)。若任务含图片附件(images 或备注中的 img:<id>)，可调用 task_get_image 获取本地图片文件路径(及已上传的外链 url)。",
       task_get_image:
-        "获取任务图片附件的本地缓存文件路径(优先命中本地缓存，否则从坚果云 WebDAV 拉取并落盘)。传入 imageId 获取单张，或仅传 taskId 批量获取该任务下的图片(单次最多 10 张)。拿到返回的 path 后请用文件读取工具读取图片内容。",
+        "获取任务图片附件的本地缓存文件路径(优先命中本地缓存，否则从坚果云 WebDAV 或 S3 对象存储拉取并落盘)；若图片已上传 S3，返回值会一并携带 url。传入 imageId 获取单张，或仅传 taskId 批量获取该任务下的图片(单次最多 10 张)。拿到返回的 path 后请用文件读取工具读取图片内容。",
       task_summary:
         "生成一段时间内的待办总结(统计表 + Markdown 摘要):本期完成的任务(附备注摘录)、进行中/排期、逾期、新建与标签分布。用户说「总结一下这一周做了什么」「上周完成了哪些任务」「本周功能总结」时用这个工具。默认统计本周(周一起算)。",
       task_create:
@@ -107,9 +107,9 @@ const TEXT = {
       task_lists: "List todo lists (groups) with open/done task counts. Use it to confirm a list id or name before creating tasks.",
       task_list:
         "Query todo tasks; filter by list, tag, status, due-date range or keyword. Defaults to open tasks sorted by due date. Prefer task_summary when the user wants a summary of a period.",
-      task_get: "Read one task in full (notes and subtasks included) by id. If the task has image attachments (in images or img:<id> inside notes), call task_get_image to get local image file paths.",
+      task_get: "Read one task in full (notes, subtasks and attachments included; images[].url holds the public URL when uploaded to S3). If the task has image attachments (in images or img:<id> inside notes), call task_get_image to get local image file paths and any uploaded public URL.",
       task_get_image:
-        "Fetch local cached file path(s) for task image attachments (reads from local cache first, otherwise downloads from Nutstore WebDAV and writes to disk). Pass imageId for a single image, or taskId alone to fetch up to 10 images on that task. Then read each returned path with your file-reading tool to view the image.",
+        "Fetch local cached file path(s) for task image attachments (reads from local cache first, otherwise downloads from Nutstore WebDAV or S3-compatible storage and writes to disk), along with public `url` when uploaded to S3. Pass imageId for a single image, or taskId alone to fetch up to 10 images on that task. Then read each returned path with your file-reading tool to view the image.",
       task_summary:
         "Build a todo summary for a period (stats table + Markdown digest): tasks completed in the period (with note excerpts), in progress / scheduled, overdue, newly created, and tag distribution. Use it when the user asks to summarize this week's work, what got done last week, etc. Defaults to the current week (Monday-based).",
       task_create:
@@ -539,8 +539,8 @@ export function registerTasksAi(bridge, deps) {
 
       if (imageId) {
         try {
-          const resolved = await deps.resolveImageFile(imageId);
           const found = findImageMeta(imageId, targetNode);
+          const resolved = await deps.resolveImageFile(imageId, found.meta);
           return jsonResult({
             image: {
               id: imageId,
@@ -549,6 +549,8 @@ export function registerTasksAi(bridge, deps) {
               sizeBytes: resolved.sizeBytes,
               ...(Number.isFinite(found.meta?.width) ? { width: found.meta.width } : {}),
               ...(Number.isFinite(found.meta?.height) ? { height: found.meta.height } : {}),
+              ...(found.meta?.url || resolved.url ? { url: found.meta?.url || resolved.url } : {}),
+              ...(found.meta?.provider || resolved.provider ? { provider: found.meta?.provider || resolved.provider } : {}),
               path: resolved.path,
               source: resolved.source,
               ...(found.taskId ? { taskId: found.taskId } : {}),
@@ -593,8 +595,8 @@ export function registerTasksAi(bridge, deps) {
           break;
         }
         try {
-          const resolved = await deps.resolveImageFile(id);
           const found = findImageMeta(id, targetNode);
+          const resolved = await deps.resolveImageFile(id, found.meta);
           images.push({
             id,
             name: found.meta?.name || resolved.name || id,
@@ -602,6 +604,8 @@ export function registerTasksAi(bridge, deps) {
             sizeBytes: resolved.sizeBytes,
             ...(Number.isFinite(found.meta?.width) ? { width: found.meta.width } : {}),
             ...(Number.isFinite(found.meta?.height) ? { height: found.meta.height } : {}),
+            ...(found.meta?.url || resolved.url ? { url: found.meta?.url || resolved.url } : {}),
+            ...(found.meta?.provider || resolved.provider ? { provider: found.meta?.provider || resolved.provider } : {}),
             path: resolved.path,
             source: resolved.source,
           });

@@ -192,6 +192,9 @@ export function normalizeNode(raw) {
           sizeBytes: Number.isFinite(im.sizeBytes) ? im.sizeBytes : 0,
           ...(Number.isFinite(im.width) ? { width: im.width } : {}),
           ...(Number.isFinite(im.height) ? { height: im.height } : {}),
+          ...(typeof im.url === "string" && im.url.trim() ? { url: im.url.trim() } : {}),
+          ...(typeof im.storageKey === "string" && im.storageKey.trim() ? { storageKey: im.storageKey.trim() } : {}),
+          ...(typeof im.provider === "string" && im.provider.trim() ? { provider: im.provider.trim() } : {}),
           createdAt: Number.isFinite(im.createdAt) ? im.createdAt : Date.now(),
         }))
     : [];

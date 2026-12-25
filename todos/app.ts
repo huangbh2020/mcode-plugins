@@ -67,6 +67,7 @@ const IC = {
   check: `<svg class="opt-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>`,
   eye: `<svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`,
   eyeOff: `<svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`,
+  link: `<svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`,
   navToday: `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/></svg>`,
   navInProgress: `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="7.5"/><path d="M12 4.5a7.5 7.5 0 0 1 0 15V4.5z" fill="currentColor" opacity="0.38"/></svg>`,
   navNext7: `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="15" rx="3"/><path d="M8 3v4M16 3v4M4 10h16"/></svg>`,
@@ -503,7 +504,7 @@ interface DeletedUndoEntry {
   index: number;
 }
 
-type SyncProvider = "local" | "nutstore";
+type SyncProvider = "local" | "nutstore" | "s3";
 type SyncPhase = "local" | "idle" | "syncing" | "synced" | "error";
 
 interface SyncConfig {
@@ -512,6 +513,85 @@ interface SyncConfig {
   nutstoreUsername: string;
   nutstorePassword: string;
 }
+
+type MediaProvider = "none" | "s3";
+type MediaUploadMode = "onDemand" | "auto";
+type S3Preset = "r2" | "oss" | "cos" | "kodo" | "minio" | "custom";
+
+interface MediaConfig {
+  mediaProvider: MediaProvider;
+  mediaUploadMode: MediaUploadMode;
+  s3Preset: S3Preset;
+  s3Endpoint: string;
+  s3Region: string;
+  s3Bucket: string;
+  s3AccessKey: string;
+  s3SecretKey: string;
+  s3PublicBaseUrl: string;
+  s3Prefix: string;
+  s3ForcePathStyle: boolean;
+}
+
+const S3_PRESETS: Record<
+  S3Preset,
+  {
+    label: { zh: string; en: string };
+    region: string;
+    forcePathStyle: boolean;
+    endpointHint: string;
+    publicHint: string;
+    regionHint: string;
+  }
+> = {
+  r2: {
+    label: { zh: "Cloudflare R2", en: "Cloudflare R2" },
+    region: "auto",
+    forcePathStyle: false,
+    endpointHint: "https://<account-id>.r2.cloudflarestorage.com",
+    publicHint: "https://img.example.com",
+    regionHint: "auto",
+  },
+  oss: {
+    label: { zh: "阿里云 OSS", en: "Aliyun OSS" },
+    region: "oss-cn-hangzhou",
+    forcePathStyle: false,
+    endpointHint: "https://oss-cn-hangzhou.aliyuncs.com",
+    publicHint: "https://<bucket>.oss-cn-hangzhou.aliyuncs.com",
+    regionHint: "oss-cn-hangzhou",
+  },
+  cos: {
+    label: { zh: "腾讯云 COS", en: "Tencent COS" },
+    region: "ap-guangzhou",
+    forcePathStyle: false,
+    endpointHint: "https://cos.ap-guangzhou.myqcloud.com",
+    publicHint: "https://<bucket>-<appid>.cos.ap-guangzhou.myqcloud.com",
+    regionHint: "ap-guangzhou",
+  },
+  kodo: {
+    label: { zh: "七牛 Kodo", en: "Qiniu Kodo" },
+    region: "cn-east-1",
+    forcePathStyle: false,
+    endpointHint: "https://s3.cn-east-1.qiniucs.com",
+    publicHint: "https://cdn.example.com",
+    regionHint: "cn-east-1",
+  },
+  minio: {
+    label: { zh: "MinIO", en: "MinIO" },
+    region: "us-east-1",
+    forcePathStyle: true,
+    endpointHint: "https://minio.example.com",
+    publicHint: "https://minio.example.com/<bucket>",
+    regionHint: "us-east-1",
+  },
+  custom: {
+    label: { zh: "自定义 S3", en: "Custom S3" },
+    region: "us-east-1",
+    forcePathStyle: false,
+    endpointHint: "https://s3.example.com",
+    publicHint: "https://cdn.example.com",
+    regionHint: "us-east-1",
+  },
+};
 
 interface AppState {
   locale: Locale;
@@ -548,6 +628,7 @@ interface AppState {
   syncPhase: SyncPhase;
   syncError: string;
   syncCfg: SyncConfig;
+  mediaCfg: MediaConfig;
 }
 
 const PANEL_WIDTH_STORAGE_KEY = "mcode-todos-panel-widths-v3";
@@ -887,6 +968,19 @@ const state: AppState = {
     nutstoreUsername: "",
     nutstorePassword: "",
   },
+  mediaCfg: {
+    mediaProvider: "none",
+    mediaUploadMode: "onDemand",
+    s3Preset: "r2",
+    s3Endpoint: "",
+    s3Region: "auto",
+    s3Bucket: "",
+    s3AccessKey: "",
+    s3SecretKey: "",
+    s3PublicBaseUrl: "",
+    s3Prefix: "mcode-todos",
+    s3ForcePathStyle: false,
+  },
 };
 
 function L() {
@@ -1098,7 +1192,14 @@ function sameStringArray(a: string[], b: string[]): boolean {
 function sameImages(a: TodoNode["images"], b: TodoNode["images"]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
-    if (a[i].id !== b[i].id || a[i].name !== b[i].name || a[i].sizeBytes !== b[i].sizeBytes) {
+    if (
+      a[i].id !== b[i].id ||
+      a[i].name !== b[i].name ||
+      a[i].sizeBytes !== b[i].sizeBytes ||
+      a[i].url !== b[i].url ||
+      a[i].storageKey !== b[i].storageKey ||
+      a[i].provider !== b[i].provider
+    ) {
       return false;
     }
   }
@@ -2619,12 +2720,21 @@ function renderDetailSubTree(children: TodoNode[], parentId: string): string {
 function renderNotesImgStrip(images: TodoNode["images"], showHint: boolean): string {
   if (images.length === 0) return "";
   const c = L();
+  const zh = state.locale === "zh";
   return `<div class="notes-img-strip">
     ${images
       .map((im) => {
         const cached = getCachedImageUrl(im.id);
-        return `<div class="notes-img-thumb" data-open-lb-id="${escapeHtml(im.id)}" title="${escapeHtml(im.name)} · ${escapeHtml(formatBytes(im.sizeBytes))}">
+        const linkTitle = im.url
+          ? zh
+            ? "复制外链 URL"
+            : "Copy public URL"
+          : zh
+            ? "上传到 S3 并复制外链"
+            : "Upload to S3 & copy URL";
+        return `<div class="notes-img-thumb" data-open-lb-id="${escapeHtml(im.id)}" title="${escapeHtml(im.name)} · ${escapeHtml(formatBytes(im.sizeBytes))}${im.url ? (zh ? " · 已上传图床" : " · Uploaded") : ""}">
           <img data-blob-id="${escapeHtml(im.id)}" ${cached ? `src="${cached}"` : ""} alt="${escapeHtml(im.name)}" />
+          <button class="img-card-link ${im.url ? "has-url" : ""}" data-copy-img-url="${escapeHtml(im.id)}" type="button" title="${escapeHtml(linkTitle)}">${IC.link}</button>
           <button class="img-card-del" data-del-img="${escapeHtml(im.id)}" type="button" title="${escapeHtml(c.deleteBtn)}">✕</button>
         </div>`;
       })
@@ -3571,6 +3681,175 @@ function updateQuickAddBadges(): void {
 let lbIndex = 0;
 let lbZoom = 1;
 
+function hasS3Credentials(cfg = state.mediaCfg): boolean {
+  return Boolean(
+    cfg.s3Endpoint.trim() &&
+      cfg.s3Bucket.trim() &&
+      cfg.s3AccessKey.trim() &&
+      cfg.s3SecretKey.trim(),
+  );
+}
+
+function isMediaS3Configured(cfg = state.mediaCfg, syncCfg = state.syncCfg): boolean {
+  return (cfg.mediaProvider === "s3" || syncCfg.syncProvider === "s3") && hasS3Credentials(cfg);
+}
+
+function buildS3UrlPreview(cfg: MediaConfig): string {
+  const prefix = cfg.s3Prefix
+    .trim()
+    .replace(/\\/g, "/")
+    .split("/")
+    .map((s) => s.trim())
+    .filter((s) => s && s !== "." && s !== "..")
+    .join("/");
+  const key = prefix ? `${prefix}/images/img-example.webp` : "images/img-example.webp";
+  const pub = cfg.s3PublicBaseUrl.trim().replace(/\/+$/, "");
+  if (pub) {
+    const base = /^https?:\/\//i.test(pub) ? pub : `https://${pub}`;
+    return `${base}/${key}`;
+  }
+  const ep = cfg.s3Endpoint.trim().replace(/\/+$/, "");
+  const bucket = cfg.s3Bucket.trim() || "<bucket>";
+  if (!ep) return `https://${bucket}.example.com/${key}`;
+  const withProto = /^https?:\/\//i.test(ep) ? ep : `https://${ep}`;
+  try {
+    const u = new URL(withProto);
+    const basePath = u.pathname.replace(/\/+$/, "");
+    if (cfg.s3ForcePathStyle) return `${u.origin}${basePath}/${bucket}/${key}`;
+    const host = u.host.toLowerCase().startsWith(`${bucket.toLowerCase()}.`)
+      ? u.host
+      : `${bucket}.${u.host}`;
+    return `${u.protocol}//${host}${basePath}/${key}`;
+  } catch {
+    return `${withProto}/${key}`;
+  }
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    ta.style.pointerEvents = "none";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+const mediaUploadInFlight = new Map<string, Promise<string>>();
+
+async function uploadImageMetaToS3(
+  task: TodoNode,
+  meta: TodoNode["images"][number],
+): Promise<string> {
+  if (meta.url) return meta.url;
+  const existing = mediaUploadInFlight.get(meta.id);
+  if (existing) return existing;
+
+  const work = (async () => {
+    const rec = await getImageBlob(meta.id);
+    const base64 = rec ? await blobToBase64(rec.blob) : undefined;
+    const res = await window.mcode.plugin.request<{
+      ok: boolean;
+      id: string;
+      url: string;
+      storageKey: string;
+      provider: string;
+    }>("media.upload", {
+      image: {
+        id: meta.id,
+        name: meta.name,
+        mimeType: rec?.mimeType || meta.mimeType,
+        ...(base64 ? { base64 } : {}),
+      },
+    });
+    if (!res?.url) throw new Error(state.locale === "zh" ? "图床未返回有效链接" : "Upload returned no URL");
+
+    // Re-resolve live task node in case user edited/re-merged during upload.
+    const live = findTaskWithPath(task.id, state.tasks)?.task ?? task;
+    const liveMeta = live.images.find((im) => im.id === meta.id) ?? meta;
+    liveMeta.url = res.url;
+    liveMeta.storageKey = res.storageKey;
+    liveMeta.provider = res.provider || "s3";
+    live.updatedAt = Date.now();
+    await persistNow();
+
+    if (document.getElementById("readerModalMask")?.classList.contains("open") && state.selectedId === live.id) {
+      const prev = document.getElementById("readerPreview");
+      if (prev) prev.innerHTML = renderTaskNotesPreview(live);
+      hydrateVisibleImages();
+    } else if (state.selectedId === live.id) {
+      const footer = document.getElementById("notesEditImgFooter");
+      if (footer) {
+        footer.innerHTML = renderNotesImgStrip(live.images, true);
+        hydrateVisibleImages();
+      } else {
+        renderDetail({ preserveFocus: true });
+      }
+    }
+    return res.url;
+  })();
+
+  mediaUploadInFlight.set(meta.id, work);
+  try {
+    return await work;
+  } finally {
+    mediaUploadInFlight.delete(meta.id);
+  }
+}
+
+async function copyImageUrlWithAutoUpload(imgId: string): Promise<void> {
+  const zh = state.locale === "zh";
+  const found = state.selectedId ? findTaskWithPath(state.selectedId, state.tasks) : null;
+  if (!found) return;
+  const meta = found.task.images.find((im) => im.id === imgId);
+  if (!meta) return;
+
+  let url = meta.url || "";
+  if (!url) {
+    if (!isMediaS3Configured()) {
+      showToast(zh ? "请先在「同步与图床设置」中配置 S3 对象存储" : "Configure S3 storage first");
+      openSyncModal(state.syncCfg.syncProvider === "s3" ? "sync" : "media");
+      return;
+    }
+    showToast(zh ? "正在上传到 S3 图床…" : "Uploading to S3…");
+    try {
+      url = await uploadImageMetaToS3(found.task, meta);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast(zh ? `上传失败：${msg}` : `Upload failed: ${msg}`);
+      return;
+    }
+  }
+
+  const copied = await copyTextToClipboard(url);
+  if (copied) {
+    showToast(zh ? "外链已复制，可直接发到钉钉" : "Public URL copied");
+  } else {
+    showToast(url);
+  }
+
+  // Refresh lightbox button label if open on the same image
+  if (document.getElementById("lightboxMask")?.classList.contains("open")) {
+    const lbCopyBtn = document.getElementById("lbCopyUrl");
+    if (lbCopyBtn) lbCopyBtn.textContent = zh ? "复制链接" : "Copy URL";
+  }
+}
+
 async function addImagesToSelectedTask(fileList: FileList | File[]): Promise<void> {
   const found = state.selectedId ? findTaskWithPath(state.selectedId, state.tasks) : null;
   if (!found) return;
@@ -3578,16 +3857,45 @@ async function addImagesToSelectedTask(fileList: FileList | File[]): Promise<voi
   if (files.length === 0) return;
 
   let added = 0;
+  const addedMetas: TodoNode["images"] = [];
   for (const file of files) {
     try {
       const meta = await processAndStoreImage(file);
       found.task.images.push(meta);
+      addedMetas.push(meta);
       added++;
     } catch (err) {
       window.mcode.log.error(`Failed to store image: ${String(err)}`);
     }
   }
   if (added === 0) return;
+
+  const scheduleAutoUpload = () => {
+    // When S3 sync is active with auto-sync, runCloudSync uploads the binary & backfills URL.
+    if (state.syncCfg.syncProvider === "s3" && state.syncCfg.syncAuto && isSyncConfigured()) {
+      return;
+    }
+    if (state.mediaCfg.mediaUploadMode !== "auto" || !isMediaS3Configured()) return;
+    const zh = state.locale === "zh";
+    void (async () => {
+      let okCount = 0;
+      let lastErr = "";
+      for (const meta of addedMetas) {
+        try {
+          await uploadImageMetaToS3(found.task, meta);
+          okCount++;
+        } catch (err) {
+          lastErr = err instanceof Error ? err.message : String(err);
+          window.mcode.log.warn(`Auto-upload image ${meta.id} failed: ${lastErr}`);
+        }
+      }
+      if (okCount === addedMetas.length) {
+        showToast(zh ? `已自动上传 ${okCount} 张图到 S3` : `Uploaded ${okCount} image(s) to S3`);
+      } else if (lastErr) {
+        showToast(zh ? `部分图片自动上传失败：${lastErr}` : `Auto-upload failed: ${lastErr}`);
+      }
+    })();
+  };
 
   const readerOpen = Boolean(document.getElementById("readerModalMask")?.classList.contains("open"));
   const detailTa =
@@ -3604,6 +3912,7 @@ async function addImagesToSelectedTask(fileList: FileList | File[]): Promise<voi
     renderTaskList();
     hydrateVisibleImages();
     showToast(L().toastImgAdded(added));
+    scheduleAutoUpload();
     return;
   }
 
@@ -3617,6 +3926,7 @@ async function addImagesToSelectedTask(fileList: FileList | File[]): Promise<voi
     hydrateVisibleImages();
     detailTa.focus();
     showToast(L().toastImgAdded(added));
+    scheduleAutoUpload();
     return;
   }
 
@@ -3625,6 +3935,7 @@ async function addImagesToSelectedTask(fileList: FileList | File[]): Promise<voi
   await persistNow();
   renderAll();
   showToast(L().toastImgAdded(added));
+  scheduleAutoUpload();
 }
 
 async function openLightboxById(imgId: string): Promise<void> {
@@ -3650,7 +3961,18 @@ async function openLightbox(idx: number): Promise<void> {
   imgEl.src = url;
   imgEl.style.transform = `scale(${lbZoom})`;
   const dim = meta.width && meta.height ? ` · ${meta.width}×${meta.height}` : "";
-  capEl.textContent = `${meta.name} (${formatBytes(meta.sizeBytes)}${dim}) · ${lbIndex + 1}/${imgs.length}`;
+  const uploadedTag = meta.url ? (state.locale === "zh" ? " · 已上传外链" : " · Uploaded") : "";
+  capEl.textContent = `${meta.name} (${formatBytes(meta.sizeBytes)}${dim}${uploadedTag}) · ${lbIndex + 1}/${imgs.length}`;
+  const lbCopyBtn = document.getElementById("lbCopyUrl");
+  if (lbCopyBtn) {
+    lbCopyBtn.textContent = meta.url
+      ? state.locale === "zh"
+        ? "复制链接"
+        : "Copy URL"
+      : state.locale === "zh"
+        ? "上传并复制链接"
+        : "Upload & Copy URL";
+  }
   mask.classList.add("open");
 }
 
@@ -3908,14 +4230,23 @@ function undoLastDelete(): void {
   showToast(L().toastRestored);
 }
 
-/* ── Cloud Sync Engine & Configuration Modal (Default Local, Optional Nutstore WebDAV) ── */
+/* ── Cloud Sync Engine & Configuration Modal (Local / Nutstore WebDAV / S3) ── */
 
 const SYNC_UPLOADED_IMGS_KEY = "mcode-todos-synced-images";
 const NUTSTORE_SAFETY_URL = "https://www.jianguoyun.com/d/home#/safety";
 
-function loadUploadedImageSet(): Set<string> {
+function uploadedImagesStorageKey(cfg = state.syncCfg, mCfg = state.mediaCfg): string {
+  if (cfg.syncProvider === "s3") {
+    const bucket = mCfg.s3Bucket.trim() || "default";
+    const prefix = mCfg.s3Prefix.trim().replace(/^\/+|\/+$/g, "") || "root";
+    return `${SYNC_UPLOADED_IMGS_KEY}:s3:${bucket}:${prefix}`;
+  }
+  return SYNC_UPLOADED_IMGS_KEY;
+}
+
+function loadUploadedImageSet(storageKey = uploadedImagesStorageKey()): Set<string> {
   try {
-    const raw = window.localStorage.getItem(SYNC_UPLOADED_IMGS_KEY);
+    const raw = window.localStorage.getItem(storageKey);
     if (raw) {
       const arr = JSON.parse(raw) as unknown;
       if (Array.isArray(arr)) return new Set(arr.map(String));
@@ -3926,17 +4257,28 @@ function loadUploadedImageSet(): Set<string> {
   return new Set();
 }
 
-function saveUploadedImageSet(set: Set<string>): void {
+function saveUploadedImageSet(set: Set<string>, storageKey = uploadedImagesStorageKey()): void {
   try {
-    window.localStorage.setItem(SYNC_UPLOADED_IMGS_KEY, JSON.stringify(Array.from(set)));
+    window.localStorage.setItem(storageKey, JSON.stringify(Array.from(set)));
   } catch {
     // ignore
   }
 }
 
-function isSyncConfigured(cfg = state.syncCfg): boolean {
-  if (cfg.syncProvider !== "nutstore") return false;
-  return Boolean(cfg.nutstoreUsername.trim() && cfg.nutstorePassword.trim());
+function isSyncConfigured(cfg = state.syncCfg, mCfg = state.mediaCfg): boolean {
+  if (cfg.syncProvider === "nutstore") {
+    return Boolean(cfg.nutstoreUsername.trim() && cfg.nutstorePassword.trim());
+  }
+  if (cfg.syncProvider === "s3") {
+    return hasS3Credentials(mCfg);
+  }
+  return false;
+}
+
+function syncProviderDisplayName(provider: SyncProvider, zh: boolean): string {
+  if (provider === "s3") return zh ? "S3 对象存储" : "S3 Storage";
+  if (provider === "nutstore") return zh ? "坚果云" : "Nutstore";
+  return zh ? "仅本地" : "Local";
 }
 
 function formatSyncTime(ts: number): string {
@@ -3950,6 +4292,7 @@ function updateSyncStatusButton(): void {
   const brandSync = document.getElementById("navBrandSync");
   const c = L();
   const zh = state.locale === "zh";
+  const provName = syncProviderDisplayName(state.syncCfg.syncProvider, zh);
   const phase: SyncPhase =
     state.syncCfg.syncProvider === "local"
       ? "local"
@@ -3962,20 +4305,20 @@ function updateSyncStatusButton(): void {
   let title = "";
   let shortText = c.syncShortLocal;
   if (phase === "local") {
-    title = zh ? "数据同步：仅本地（点击配置坚果云同步）" : "Sync: Local only (click to configure)";
+    title = zh ? "数据同步：仅本地（点击配置坚果云或 S3 同步）" : "Sync: Local only (click to configure)";
     shortText = c.syncShortLocal;
   } else if (phase === "syncing") {
-    title = zh ? "正在同步至坚果云…" : "Syncing with Nutstore…";
+    title = zh ? `正在同步至${provName}…` : `Syncing with ${provName}…`;
     shortText = c.syncShortSyncing;
   } else if (phase === "synced") {
     const tm = formatSyncTime(state.lastSyncedAt);
-    title = zh ? `已同步${tm ? ` (${tm})` : ""}` : `Synced${tm ? ` (${tm})` : ""}`;
+    title = zh ? `已同步至${provName}${tm ? ` (${tm})` : ""}` : `Synced with ${provName}${tm ? ` (${tm})` : ""}`;
     shortText = c.syncShortSynced;
   } else if (phase === "error") {
     title = zh ? `同步失败：${state.syncError}` : `Sync error: ${state.syncError}`;
     shortText = c.syncShortError;
   } else {
-    title = zh ? "坚果云同步已启用（点击设置或立即同步）" : "Nutstore sync ready";
+    title = zh ? `${provName}同步已启用（点击设置或立即同步）` : `${provName} sync ready`;
     shortText = c.syncShortIdle;
   }
 
@@ -4004,6 +4347,38 @@ function scheduleAutoSync(): void {
   }, 2200);
 }
 
+function patchImageMetaInTree(
+  tasks: TodoNode[],
+  imgId: string,
+  patch: Partial<Pick<TodoNode["images"][number], "url" | "storageKey" | "provider">>,
+): boolean {
+  let changed = false;
+  const now = Date.now();
+  const walk = (nodes: TodoNode[]) => {
+    for (const node of nodes) {
+      let touchedNode = false;
+      for (const im of node.images) {
+        if (im.id !== imgId) continue;
+        if (
+          (patch.url && im.url !== patch.url) ||
+          (patch.storageKey && im.storageKey !== patch.storageKey) ||
+          (patch.provider && im.provider !== patch.provider)
+        ) {
+          if (patch.url) im.url = patch.url;
+          if (patch.storageKey) im.storageKey = patch.storageKey;
+          if (patch.provider) im.provider = patch.provider;
+          touchedNode = true;
+          changed = true;
+        }
+      }
+      if (touchedNode) node.updatedAt = now;
+      if (node.children.length > 0) walk(node.children);
+    }
+  };
+  walk(tasks);
+  return changed;
+}
+
 async function runCloudSync(silent = false): Promise<boolean> {
   if (!isSyncConfigured()) {
     state.syncPhase = "local";
@@ -4014,6 +4389,9 @@ async function runCloudSync(silent = false): Promise<boolean> {
 
   syncInFlight = (async () => {
     const zh = state.locale === "zh";
+    const activeProvider = state.syncCfg.syncProvider;
+    const isS3Sync = activeProvider === "s3";
+    const uploadedKey = uploadedImagesStorageKey();
     state.syncPhase = "syncing";
     state.syncError = "";
     updateSyncStatusButton();
@@ -4029,27 +4407,63 @@ async function runCloudSync(silent = false): Promise<boolean> {
 
       const merged = mergeRemotePayloads(localPayload, remote);
       const mergedImgIds = Array.from(new Set(collectAllImageIds(merged.tasks)));
+      const imgMetaById = new Map<string, TodoNode["images"][number]>();
+      for (const task of flattenTasks(merged.tasks)) {
+        for (const im of task.images) {
+          if (!imgMetaById.has(im.id)) imgMetaById.set(im.id, im);
+        }
+      }
       const localImgKeys = new Set(await listStoredImageIds());
-      const uploadedSet = loadUploadedImageSet();
+      const uploadedSet = loadUploadedImageSet(uploadedKey);
 
       for (const imgId of mergedImgIds) {
-        if (localImgKeys.has(imgId) && !uploadedSet.has(imgId)) {
+        const meta = imgMetaById.get(imgId);
+        const alreadyOnS3 = isS3Sync && Boolean(meta?.provider === "s3" && meta?.url && meta?.storageKey);
+        if (localImgKeys.has(imgId) && !uploadedSet.has(imgId) && !alreadyOnS3) {
           const rec = await getImageBlob(imgId);
           if (rec) {
             const base64 = await blobToBase64(rec.blob);
-            await window.mcode.plugin.request("sync.uploadImage", {
+            const upRes = await window.mcode.plugin.request<{
+              ok?: boolean;
+              url?: string;
+              storageKey?: string;
+              provider?: string;
+            }>("sync.uploadImage", {
               image: { id: rec.id, mimeType: rec.mimeType, name: rec.name, base64 },
             });
+            if (isS3Sync && upRes?.url) {
+              patchImageMetaInTree(merged.tasks, imgId, {
+                url: upRes.url,
+                storageKey: upRes.storageKey,
+                provider: upRes.provider || "s3",
+              });
+            }
             uploadedSet.add(imgId);
           }
+        } else if (alreadyOnS3) {
+          uploadedSet.add(imgId);
         }
       }
 
       for (const imgId of mergedImgIds) {
         if (!localImgKeys.has(imgId)) {
+          const hint = imgMetaById.get(imgId);
           const dl = await window.mcode.plugin.request<{
-            image: { id: string; mimeType: string; name: string; base64: string } | null;
-          }>("sync.downloadImage", { imageId: imgId });
+            image: {
+              id: string;
+              mimeType: string;
+              name: string;
+              base64: string;
+              url?: string;
+              storageKey?: string;
+              provider?: string;
+            } | null;
+          }>("sync.downloadImage", {
+            imageId: imgId,
+            ...(hint
+              ? { imageMeta: { storageKey: hint.storageKey, mimeType: hint.mimeType, name: hint.name, url: hint.url } }
+              : {}),
+          });
           if (dl?.image?.base64) {
             const blob = base64ToBlob(dl.image.base64, dl.image.mimeType);
             await putImageBlob({
@@ -4060,11 +4474,18 @@ async function runCloudSync(silent = false): Promise<boolean> {
               sizeBytes: blob.size,
               createdAt: Date.now(),
             });
+            if (isS3Sync && dl.image.url && !hint?.url) {
+              patchImageMetaInTree(merged.tasks, imgId, {
+                url: dl.image.url,
+                storageKey: dl.image.storageKey,
+                provider: dl.image.provider || "s3",
+              });
+            }
             uploadedSet.add(imgId);
           }
         }
       }
-      saveUploadedImageSet(uploadedSet);
+      saveUploadedImageSet(uploadedSet, uploadedKey);
 
       await window.mcode.plugin.request("sync.push", { payload: merged });
 
@@ -4113,43 +4534,87 @@ async function runCloudSync(silent = false): Promise<boolean> {
   return syncInFlight;
 }
 
-/* ── Sync Configuration Modal ── */
+/* ── Sync & Media Host Configuration Modal ── */
 
+let syncModalTab: "sync" | "media" = "sync";
 let syncDraft: SyncConfig | null = null;
+let mediaDraft: MediaConfig | null = null;
 let syncBusyMsg = "";
+let mediaBusyMsg = "";
+let mediaError = "";
+let mediaTestDetail = "";
 let showNutstoreGuide = true;
 let showSyncPassword = false;
+let showS3Secret = false;
 
-function openSyncModal(): void {
+function openSyncModal(initialTab: "sync" | "media" = "sync"): void {
+  syncModalTab = initialTab;
   syncDraft = { ...state.syncCfg };
+  mediaDraft = { ...state.mediaCfg };
   syncBusyMsg = "";
+  mediaBusyMsg = "";
+  mediaError = "";
+  mediaTestDetail = "";
   showNutstoreGuide = !syncDraft.nutstorePassword.trim();
   showSyncPassword = false;
+  showS3Secret = false;
   renderSyncModal();
   document.getElementById("syncModalMask")?.classList.add("open");
 }
 
 function closeSyncModal(): void {
   syncDraft = null;
+  mediaDraft = null;
   showSyncPassword = false;
+  showS3Secret = false;
+  mediaError = "";
+  mediaTestDetail = "";
   document.getElementById("syncModalMask")?.classList.remove("open");
 }
 
 function readDraftInputsIntoSyncDraft(): void {
-  if (!syncDraft) return;
   const val = (id: string) =>
     (document.getElementById(id) as HTMLInputElement | null)?.value ?? "";
   const chk = (id: string) =>
     Boolean((document.getElementById(id) as HTMLInputElement | null)?.checked);
 
-  if (document.getElementById("syncNutstoreUserInput")) {
-    syncDraft.nutstoreUsername = val("syncNutstoreUserInput").trim();
+  if (syncDraft) {
+    if (document.getElementById("syncNutstoreUserInput")) {
+      syncDraft.nutstoreUsername = val("syncNutstoreUserInput").trim();
+    }
+    if (document.getElementById("syncNutstorePassInput")) {
+      syncDraft.nutstorePassword = val("syncNutstorePassInput").trim();
+    }
+    if (document.getElementById("syncAutoCheckbox")) {
+      syncDraft.syncAuto = chk("syncAutoCheckbox");
+    }
   }
-  if (document.getElementById("syncNutstorePassInput")) {
-    syncDraft.nutstorePassword = val("syncNutstorePassInput").trim();
-  }
-  if (document.getElementById("syncAutoCheckbox")) {
-    syncDraft.syncAuto = chk("syncAutoCheckbox");
+
+  if (mediaDraft) {
+    if (document.getElementById("s3EndpointInput")) {
+      mediaDraft.s3Endpoint = val("s3EndpointInput").trim();
+    }
+    if (document.getElementById("s3RegionInput")) {
+      mediaDraft.s3Region = val("s3RegionInput").trim();
+    }
+    if (document.getElementById("s3BucketInput")) {
+      mediaDraft.s3Bucket = val("s3BucketInput").trim();
+    }
+    if (document.getElementById("s3AccessKeyInput")) {
+      mediaDraft.s3AccessKey = val("s3AccessKeyInput").trim();
+    }
+    if (document.getElementById("s3SecretKeyInput")) {
+      mediaDraft.s3SecretKey = val("s3SecretKeyInput").trim();
+    }
+    if (document.getElementById("s3PublicBaseUrlInput")) {
+      mediaDraft.s3PublicBaseUrl = val("s3PublicBaseUrlInput").trim();
+    }
+    if (document.getElementById("s3PrefixInput")) {
+      mediaDraft.s3Prefix = val("s3PrefixInput").trim();
+    }
+    if (document.getElementById("s3ForcePathStyleCheckbox")) {
+      mediaDraft.s3ForcePathStyle = chk("s3ForcePathStyleCheckbox");
+    }
   }
 }
 
@@ -4166,65 +4631,290 @@ async function persistSyncConfig(cfg: SyncConfig): Promise<void> {
   updateSyncStatusButton();
 }
 
+async function persistMediaConfig(cfg: MediaConfig): Promise<void> {
+  state.mediaCfg = { ...cfg };
+  await window.mcode.settings.set({
+    mediaProvider: cfg.mediaProvider,
+    mediaUploadMode: cfg.mediaUploadMode,
+    s3Preset: cfg.s3Preset,
+    s3Endpoint: cfg.s3Endpoint,
+    s3Region: cfg.s3Region,
+    s3Bucket: cfg.s3Bucket,
+    s3AccessKey: cfg.s3AccessKey,
+    s3SecretKey: cfg.s3SecretKey,
+    s3PublicBaseUrl: cfg.s3PublicBaseUrl,
+    s3Prefix: cfg.s3Prefix,
+    s3ForcePathStyle: cfg.s3ForcePathStyle,
+  });
+}
+
+function renderS3FieldsBlock(
+  draft: MediaConfig,
+  zh: boolean,
+  opts: { showUploadMode: boolean; showSyncAuto?: boolean; syncAutoChecked?: boolean },
+): string {
+  const presetInfo = S3_PRESETS[draft.s3Preset] ?? S3_PRESETS.r2;
+  return `
+      <div class="sync-field">
+        <label class="sync-field-label"><span>${zh ? "服务商预设" : "Provider Preset"}</span></label>
+        <div class="s3-preset-row">
+          ${(Object.keys(S3_PRESETS) as S3Preset[])
+            .map(
+              (key) => `
+            <button class="s3-preset-chip ${draft.s3Preset === key ? "active" : ""}" data-s3-preset="${key}" type="button">
+              ${escapeHtml(zh ? S3_PRESETS[key].label.zh : S3_PRESETS[key].label.en)}
+            </button>`,
+            )
+            .join("")}
+        </div>
+      </div>
+
+      <div class="sync-field">
+        <label class="sync-field-label">
+          <span>Endpoint</span>
+          <span style="font-weight:400;color:var(--content-subtle)">${zh ? "S3 API 地址（支持 http/https）" : "S3 API endpoint"}</span>
+        </label>
+        <input class="sync-input" id="s3EndpointInput" type="text" placeholder="${escapeHtml(presetInfo.endpointHint)}" value="${escapeHtml(draft.s3Endpoint)}" />
+      </div>
+
+      <div class="sync-field-grid">
+        <div class="sync-field">
+          <label class="sync-field-label"><span>Bucket</span></label>
+          <input class="sync-input" id="s3BucketInput" type="text" placeholder="my-todos-bucket" value="${escapeHtml(draft.s3Bucket)}" />
+        </div>
+        <div class="sync-field">
+          <label class="sync-field-label"><span>Region</span></label>
+          <input class="sync-input" id="s3RegionInput" type="text" placeholder="${escapeHtml(presetInfo.regionHint)}" value="${escapeHtml(draft.s3Region)}" />
+        </div>
+      </div>
+
+      <div class="sync-field-grid">
+        <div class="sync-field">
+          <label class="sync-field-label"><span>Access Key ID</span></label>
+          <input class="sync-input" id="s3AccessKeyInput" type="text" autocomplete="off" placeholder="AKIA..." value="${escapeHtml(draft.s3AccessKey)}" />
+        </div>
+        <div class="sync-field">
+          <label class="sync-field-label"><span>Secret Access Key</span></label>
+          <div class="sync-pass-wrap">
+            <input class="sync-input" id="s3SecretKeyInput" type="${showS3Secret ? "text" : "password"}" autocomplete="off" placeholder="${zh ? "粘贴 Secret Key" : "Paste secret key"}" value="${escapeHtml(draft.s3SecretKey)}" />
+            <button class="sync-pass-toggle" id="toggleS3SecretBtn" type="button" title="${zh ? (showS3Secret ? "隐藏密钥" : "显示密钥") : showS3Secret ? "Hide" : "Show"}">${showS3Secret ? IC.eyeOff : IC.eye}</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="sync-field">
+        <label class="sync-field-label">
+          <span>${zh ? "公网访问域名（Public Base URL）" : "Public Base URL"}</span>
+          <span style="font-weight:400;color:var(--content-subtle)">${zh ? "给钉钉访问的直链前缀（可选）" : "Optional CDN domain"}</span>
+        </label>
+        <input class="sync-input" id="s3PublicBaseUrlInput" type="text" placeholder="${escapeHtml(presetInfo.publicHint)}" value="${escapeHtml(draft.s3PublicBaseUrl)}" />
+      </div>
+
+      ${
+        opts.showUploadMode
+          ? `<div class="sync-field-grid">
+        <div class="sync-field">
+          <label class="sync-field-label"><span>${zh ? "路径前缀（Prefix）" : "Key Prefix"}</span></label>
+          <input class="sync-input" id="s3PrefixInput" type="text" placeholder="mcode-todos" value="${escapeHtml(draft.s3Prefix)}" />
+        </div>
+        <div class="sync-field">
+          <label class="sync-field-label"><span>${zh ? "上传时机" : "Upload Mode"}</span></label>
+          <div class="sync-mode-grid two-col">
+            <button class="sync-mode-card ${draft.mediaUploadMode === "onDemand" ? "active" : ""}" data-media-upload-mode="onDemand" type="button" style="padding:6px 8px">
+              <span class="sync-mode-name" style="font-size:11.5px">${zh ? "按需上传" : "On Demand"}</span>
+            </button>
+            <button class="sync-mode-card ${draft.mediaUploadMode === "auto" ? "active" : ""}" data-media-upload-mode="auto" type="button" style="padding:6px 8px">
+              <span class="sync-mode-name" style="font-size:11.5px">${zh ? "自动上传" : "Auto"}</span>
+            </button>
+          </div>
+        </div>
+      </div>`
+          : `<div class="sync-field">
+        <label class="sync-field-label"><span>${zh ? "路径前缀（Prefix）" : "Key Prefix"}</span></label>
+        <input class="sync-input" id="s3PrefixInput" type="text" placeholder="mcode-todos" value="${escapeHtml(draft.s3Prefix)}" />
+      </div>`
+      }
+
+      <label class="sync-check-row">
+        <span>${zh ? "使用 Path-Style 访问（MinIO / 部分自建 S3 需开启）" : "Use path-style addressing (MinIO / self-hosted)"}</span>
+        <input id="s3ForcePathStyleCheckbox" type="checkbox" ${draft.s3ForcePathStyle ? "checked" : ""} />
+      </label>
+
+      ${
+        opts.showSyncAuto
+          ? `<label class="sync-check-row">
+        <span>${zh ? "数据变更及切回窗口时自动同步（含图片）" : "Auto-sync tasks & images on changes & focus"}</span>
+        <input id="syncAutoCheckbox" type="checkbox" ${opts.syncAutoChecked ? "checked" : ""} />
+      </label>`
+          : ""
+      }
+
+      <div class="s3-url-preview">${escapeHtml(zh ? "图片外链示例：" : "Sample URL: ")}${escapeHtml(buildS3UrlPreview(draft))}</div>
+      ${mediaTestDetail ? `<div class="sync-info-box" style="border-color:var(--success);color:var(--success)">${escapeHtml(mediaTestDetail)}</div>` : ""}`;
+}
+
+function renderMediaConfigBody(draft: MediaConfig, syncProvider: SyncProvider, zh: boolean): string {
+  if (syncProvider === "s3") {
+    return `
+      <div class="sync-info-box">
+        ${
+          zh
+            ? `当前已选择 <b>S3 兼容对象存储</b> 作为云端同步方案：任务数据（<code style="font-size:11px">mcode-todos-snapshot.json</code>）与图片（<code style="font-size:11px">images/&lt;id&gt;.&lt;ext&gt;</code>）都会同步至同一 Bucket，且图片同步后会自动回填公网直链，<b>无需重复配置</b>。<div style="margin-top:8px"><button class="btn-secondary-sm" data-goto-sync-s3="1" type="button">前往修改 S3 配置</button></div>`
+            : `<b>S3-compatible storage</b> is already active as your cloud sync provider. Both tasks and binary images sync to the same bucket and get public URLs automatically.<div style="margin-top:8px"><button class="btn-secondary-sm" data-goto-sync-s3="1" type="button">Edit S3 Sync Settings</button></div>`
+        }
+      </div>
+      <div class="s3-url-preview">${escapeHtml(zh ? "当前外链示例：" : "Sample URL: ")}${escapeHtml(buildS3UrlPreview(draft))}</div>`;
+  }
+
+  const isS3 = draft.mediaProvider === "s3";
+
+  const modeCards = [
+    {
+      id: "none",
+      name: zh ? "停用（仅本地）" : "Disabled",
+      desc: zh ? "图片仅保存在本地，不生成公网链接" : "Keep images local only",
+    },
+    {
+      id: "s3",
+      name: zh ? "独立 S3 图床" : "Standalone S3",
+      desc: zh ? "仅图片外链走 S3（同步仍保持当前方案）" : "Use S3 for image links only",
+    },
+  ];
+
+  const body = !isS3
+    ? `
+      <div class="sync-info-box">
+        ${
+          zh
+            ? "如果你正在使用「仅本地」或「坚果云」同步，可以在这里单独启用 S3 图床生成外链；也可以直接切回「云端同步」选择 <b>S3 对象存储</b>，一站式同步任务和图片。"
+            : "You can enable S3 just for image links while keeping Local or Nutstore sync, or switch Cloud Sync directly to <b>S3 Storage</b> for all-in-one sync."
+        }
+      </div>`
+    : renderS3FieldsBlock(draft, zh, { showUploadMode: true });
+
+  return `
+    <div class="sync-mode-grid two-col">
+      ${modeCards
+        .map((m) => {
+          const active = m.id === "none" ? !isS3 : isS3;
+          return `
+        <button class="sync-mode-card ${active ? "active" : ""}" data-media-provider="${m.id}" type="button">
+          <span class="sync-mode-name">${escapeHtml(m.name)}</span>
+          <span class="sync-mode-desc">${escapeHtml(m.desc)}</span>
+        </button>`;
+        })
+        .join("")}
+    </div>
+    ${body}
+    ${mediaError && isS3 ? `<div class="sync-error-banner">${escapeHtml(mediaError)}</div>` : ""}
+  `;
+}
+
 function renderSyncModal(): void {
   const card = document.getElementById("syncModalCard");
   if (!card) return;
   const draft = syncDraft ?? state.syncCfg;
+  const mDraft = mediaDraft ?? state.mediaCfg;
   const zh = state.locale === "zh";
 
-  const pillCls =
-    state.syncPhase === "synced"
+  const isMediaTab = syncModalTab === "media";
+  const isMediaS3 = mDraft.mediaProvider === "s3" || draft.syncProvider === "s3";
+
+  const pillCls = isMediaTab
+    ? mediaError
+      ? "error"
+      : isMediaS3Configured(mDraft, draft)
+        ? "synced"
+        : ""
+    : state.syncPhase === "synced"
       ? "synced"
       : state.syncPhase === "syncing"
         ? "syncing"
         : state.syncPhase === "error"
           ? "error"
           : "";
-  const pillText =
-    state.syncPhase === "local"
-      ? zh
-        ? "仅本地"
-        : "Local Only"
-      : state.syncPhase === "syncing"
+  const pillText = isMediaTab
+    ? mediaBusyMsg ||
+      (draft.syncProvider === "s3"
         ? zh
-          ? "同步中…"
-          : "Syncing…"
-        : state.syncPhase === "synced"
-          ? zh
-            ? `已同步 ${formatSyncTime(state.lastSyncedAt)}`
-            : `Synced ${formatSyncTime(state.lastSyncedAt)}`
-          : state.syncPhase === "error"
+          ? "复用 S3 同步"
+          : "Uses S3 Sync"
+        : isMediaS3
+          ? isMediaS3Configured(mDraft, draft)
             ? zh
-              ? "连接异常"
-              : "Error"
+              ? "S3 已就绪"
+              : "S3 Ready"
             : zh
-              ? "已就绪"
-              : "Ready";
+              ? "待配置"
+              : "Incomplete"
+          : zh
+            ? "未启用"
+            : "Disabled")
+    : syncBusyMsg ||
+      (state.syncPhase === "local"
+        ? zh
+          ? "仅本地"
+          : "Local Only"
+        : state.syncPhase === "syncing"
+          ? zh
+            ? "同步中…"
+            : "Syncing…"
+          : state.syncPhase === "synced"
+            ? zh
+              ? `已同步 ${formatSyncTime(state.lastSyncedAt)}`
+              : `Synced ${formatSyncTime(state.lastSyncedAt)}`
+            : state.syncPhase === "error"
+              ? zh
+                ? "连接异常"
+                : "Error"
+              : zh
+                ? "已就绪"
+                : "Ready");
 
   const isCloud = draft.syncProvider !== "local";
-  const topModeCards = [
+  const topModeCards: Array<{ id: SyncProvider; name: string; desc: string }> = [
     {
       id: "local",
       name: zh ? "仅本地（默认）" : "Local Only",
-      desc: zh ? "数据仅存本机，不发起网络请求" : "Stored locally on this device",
+      desc: zh ? "数据仅存本机，零网络请求" : "Stored locally on this device",
     },
     {
-      id: "cloud",
+      id: "nutstore",
       name: zh ? "坚果云同步" : "Nutstore WebDAV",
-      desc: zh ? "国内直连稳定，填账号与应用密码即可" : "Sync via Nutstore WebDAV",
+      desc: zh ? "国内直连稳定，账号+应用密码" : "Sync via Nutstore WebDAV",
+    },
+    {
+      id: "s3",
+      name: zh ? "S3 对象存储" : "S3 Storage",
+      desc: zh ? "同步任务与图片并生成外链" : "Tasks, images & public URLs",
     },
   ];
 
-  const providerBody = !isCloud
-    ? `
+  const providerBody =
+    draft.syncProvider === "local"
+      ? `
       <div class="sync-info-box">
         ${
           zh
-            ? "当前为<b>仅本地模式</b>，所有任务和图片仅保存在当前设备。切换到右侧「坚果云同步」即可通过 WebDAV 同步到你的坚果云网盘 <code style=\"font-size:11px\">/McodeTodos</code> 目录，已有本地数据不会丢失。"
-            : "Running in <b>Local-Only mode</b>. Switch to Nutstore WebDAV anytime to sync tasks & images to your Nutstore <code style=\"font-size:11px\">/McodeTodos</code> folder."
+            ? "当前为<b>仅本地模式</b>，所有任务和图片仅保存在当前设备。切换到 <b>坚果云同步</b> 或 <b>S3 对象存储</b> 即可开启跨设备同步；选择 S3 时，图片会以二进制直传并自动生成可用于钉钉的公网外链。"
+            : "Running in <b>Local-Only mode</b>. Switch to <b>Nutstore WebDAV</b> or <b>S3 Storage</b> anytime; S3 syncs tasks & binary images with direct public URLs."
         }
       </div>`
-    : `
+      : draft.syncProvider === "s3"
+        ? `
+      <div class="sync-info-box">
+        ${
+          zh
+            ? "使用同一套 <b>S3 兼容对象存储</b> 同步任务 JSON（<code style=\"font-size:11px\">mcode-todos-snapshot.json</code>）与图片（<code style=\"font-size:11px\">images/&lt;id&gt;.&lt;ext&gt;</code>），并自动生成可发给钉钉的公网直链。"
+            : "Syncs both tasks JSON and binary images to the same <b>S3-compatible bucket</b> and automatically populates public image URLs."
+        }
+      </div>
+      ${renderS3FieldsBlock(mDraft, zh, {
+        showUploadMode: false,
+        showSyncAuto: true,
+        syncAutoChecked: draft.syncAuto,
+      })}`
+        : `
       <div class="sync-guide-card">
         <div class="sync-guide-head">
           <strong>${zh ? "30 秒获取坚果云「应用密码」" : "Get your Nutstore App Password"}</strong>
@@ -4294,20 +4984,13 @@ function renderSyncModal(): void {
         <input id="syncAutoCheckbox" type="checkbox" ${draft.syncAuto ? "checked" : ""} />
       </label>`;
 
-  card.innerHTML = `
-    <div class="sync-modal-head">
-      <div class="sync-modal-title-wrap">
-        <span class="sync-modal-title">${zh ? "云端同步设置" : "Cloud Sync Settings"}</span>
-        <span class="sync-pill ${pillCls}">${escapeHtml(syncBusyMsg || pillText)}</span>
-      </div>
-      <button class="icon-btn" id="syncModalCloseBtn" type="button">✕</button>
-    </div>
-
-    <div class="sync-modal-body">
-      <div class="sync-mode-grid two-col">
+  const modalBody = isMediaTab
+    ? renderMediaConfigBody(mDraft, draft.syncProvider, zh)
+    : `
+      <div class="sync-mode-grid">
         ${topModeCards
           .map((m) => {
-            const active = m.id === "local" ? !isCloud : isCloud;
+            const active = draft.syncProvider === m.id;
             return `
           <button class="sync-mode-card ${active ? "active" : ""}" data-sync-mode="${m.id}" type="button">
             <span class="sync-mode-name">${escapeHtml(m.name)}</span>
@@ -4318,17 +5001,38 @@ function renderSyncModal(): void {
       </div>
 
       ${providerBody}
-      ${state.syncError && isCloud ? `<div class="sync-error-banner">${escapeHtml(state.syncError)}</div>` : ""}
+      ${state.syncError && isCloud ? `<div class="sync-error-banner">${escapeHtml(state.syncError)}</div>` : ""}`;
+
+  const footLeft = isMediaTab
+    ? isMediaS3 && draft.syncProvider !== "s3"
+      ? `<button class="btn-secondary-sm" id="mediaTestBtn" type="button">${zh ? "测试连接" : "Test S3"}</button>`
+      : ""
+    : isCloud
+      ? `<button class="btn-secondary-sm" id="syncTestBtn" type="button">${zh ? "测试连接" : "Test"}</button>
+         <button class="btn-secondary-sm" id="syncNowBtn" type="button">${zh ? "立即同步" : "Sync Now"}</button>`
+      : "";
+
+  card.innerHTML = `
+    <div class="sync-modal-head">
+      <div class="sync-modal-title-wrap">
+        <span class="sync-modal-title">${zh ? "同步与图床设置" : "Sync & Image Host"}</span>
+        <span class="sync-pill ${pillCls}">${escapeHtml(pillText)}</span>
+      </div>
+      <button class="icon-btn" id="syncModalCloseBtn" type="button">✕</button>
+    </div>
+
+    <div class="sync-tab-bar">
+      <button class="sync-tab-btn ${!isMediaTab ? "active" : ""}" data-settings-tab="sync" type="button">${zh ? "云端同步" : "Cloud Sync"}</button>
+      <button class="sync-tab-btn ${isMediaTab ? "active" : ""}" data-settings-tab="media" type="button">${zh ? "图床外链 (S3)" : "Image Host (S3)"}</button>
+    </div>
+
+    <div class="sync-modal-body">
+      ${modalBody}
     </div>
 
     <div class="sync-modal-foot">
       <div class="sync-foot-group">
-        ${
-          isCloud
-            ? `<button class="btn-secondary-sm" id="syncTestBtn" type="button">${zh ? "测试连接" : "Test"}</button>
-               <button class="btn-secondary-sm" id="syncNowBtn" type="button">${zh ? "立即同步" : "Sync Now"}</button>`
-            : ""
-        }
+        ${footLeft}
       </div>
       <div class="sync-foot-group">
         <button class="btn-secondary-sm" id="syncCancelBtn" type="button">${escapeHtml(L().cancelBtn)}</button>
@@ -4639,7 +5343,7 @@ function bindEvents(): void {
       return;
     }
 
-    // Sync settings modal & actions
+    // Sync & media host settings modal & actions
     if (target.closest("#syncStatusBtn") || target.closest("#navBrandSync")) {
       openSyncModal();
       return;
@@ -4652,16 +5356,99 @@ function bindEvents(): void {
       closeSyncModal();
       return;
     }
+    const settingsTabBtn = target.closest<HTMLElement>("[data-settings-tab]");
+    if (settingsTabBtn && settingsTabBtn.dataset.settingsTab) {
+      readDraftInputsIntoSyncDraft();
+      syncModalTab = settingsTabBtn.dataset.settingsTab === "media" ? "media" : "sync";
+      renderSyncModal();
+      return;
+    }
+    if (target.closest("[data-goto-sync-s3]")) {
+      readDraftInputsIntoSyncDraft();
+      syncModalTab = "sync";
+      renderSyncModal();
+      return;
+    }
+    const mediaProvBtn = target.closest<HTMLElement>("[data-media-provider]");
+    if (mediaProvBtn && mediaDraft) {
+      readDraftInputsIntoSyncDraft();
+      mediaDraft.mediaProvider = mediaProvBtn.dataset.mediaProvider === "s3" ? "s3" : "none";
+      mediaBusyMsg = "";
+      mediaError = "";
+      mediaTestDetail = "";
+      renderSyncModal();
+      return;
+    }
+    const s3PresetBtn = target.closest<HTMLElement>("[data-s3-preset]");
+    if (s3PresetBtn && mediaDraft) {
+      readDraftInputsIntoSyncDraft();
+      const preset = s3PresetBtn.dataset.s3Preset as S3Preset;
+      if (S3_PRESETS[preset]) {
+        const p = S3_PRESETS[preset];
+        mediaDraft.s3Preset = preset;
+        mediaDraft.s3Region = p.region;
+        mediaDraft.s3ForcePathStyle = p.forcePathStyle;
+        mediaError = "";
+        mediaTestDetail = "";
+        renderSyncModal();
+      }
+      return;
+    }
+    const mediaModeBtn = target.closest<HTMLElement>("[data-media-upload-mode]");
+    if (mediaModeBtn && mediaDraft) {
+      readDraftInputsIntoSyncDraft();
+      mediaDraft.mediaUploadMode = mediaModeBtn.dataset.mediaUploadMode === "auto" ? "auto" : "onDemand";
+      renderSyncModal();
+      return;
+    }
+    if (target.closest("#toggleS3SecretBtn")) {
+      readDraftInputsIntoSyncDraft();
+      showS3Secret = !showS3Secret;
+      renderSyncModal();
+      return;
+    }
+    if (target.closest("#mediaTestBtn") && mediaDraft) {
+      readDraftInputsIntoSyncDraft();
+      const zh = state.locale === "zh";
+      mediaBusyMsg = zh ? "测试中…" : "Testing…";
+      mediaError = "";
+      mediaTestDetail = "";
+      renderSyncModal();
+      void window.mcode.plugin
+        .request<{ ok: boolean; bucket?: string; sampleUrl?: string; warning?: string }>(
+          "media.test",
+          mediaDraft,
+        )
+        .then((res: { ok: boolean; bucket?: string; sampleUrl?: string; warning?: string }) => {
+          mediaBusyMsg = res?.ok ? (zh ? "连接正常" : "Connected") : zh ? "连接失败" : "Failed";
+          mediaError = "";
+          mediaTestDetail = res?.warning
+            ? res.warning
+            : zh
+              ? `读写测试通过（Bucket: ${res?.bucket || mediaDraft?.s3Bucket}）`
+              : `Read/write probe OK (Bucket: ${res?.bucket || mediaDraft?.s3Bucket})`;
+          renderSyncModal();
+          showToast(zh ? "S3 连接测试成功" : "S3 connection OK");
+        })
+        .catch((err: unknown) => {
+          mediaBusyMsg = "";
+          mediaTestDetail = "";
+          mediaError = err instanceof Error ? err.message : String(err);
+          renderSyncModal();
+        });
+      return;
+    }
     const syncModeBtn = target.closest<HTMLElement>("[data-sync-mode]");
     if (syncModeBtn && syncDraft) {
       readDraftInputsIntoSyncDraft();
       const m = syncModeBtn.dataset.syncMode;
-      if (m === "local") {
-        syncDraft.syncProvider = "local";
-      } else if (m === "cloud" && syncDraft.syncProvider === "local") {
-        syncDraft.syncProvider = "nutstore";
+      if (m === "local" || m === "nutstore" || m === "s3") {
+        syncDraft.syncProvider = m;
       }
       syncBusyMsg = "";
+      mediaTestDetail = "";
+      mediaError = "";
+      state.syncError = "";
       renderSyncModal();
       return;
     }
@@ -4689,17 +5476,30 @@ function bindEvents(): void {
       const zh = state.locale === "zh";
       syncBusyMsg = zh ? "测试中…" : "Testing…";
       state.syncError = "";
+      mediaTestDetail = "";
       renderSyncModal();
+      const override =
+        syncDraft.syncProvider === "s3" && mediaDraft
+          ? { ...syncDraft, ...mediaDraft }
+          : syncDraft;
       void window.mcode.plugin
-        .request<{ ok: boolean; detail?: string }>("sync.test", syncDraft)
-        .then((res: { ok: boolean; detail?: string }) => {
+        .request<{ ok: boolean; detail?: string; warning?: string }>("sync.test", override)
+        .then((res: { ok: boolean; detail?: string; warning?: string }) => {
           syncBusyMsg = res?.ok ? (zh ? "连接正常" : "Connected") : zh ? "连接失败" : "Failed";
           state.syncError = "";
+          if (syncDraft?.syncProvider === "s3") {
+            mediaTestDetail = res?.warning
+              ? res.warning
+              : zh
+                ? `读写测试通过（Bucket: ${res?.detail || mediaDraft?.s3Bucket}）`
+                : `Read/write probe OK (Bucket: ${res?.detail || mediaDraft?.s3Bucket})`;
+          }
           renderSyncModal();
           showToast(zh ? "连接测试成功" : "Connection OK");
         })
         .catch((err: unknown) => {
           syncBusyMsg = "";
+          mediaTestDetail = "";
           state.syncError = err instanceof Error ? err.message : String(err);
           renderSyncModal();
         });
@@ -4707,22 +5507,41 @@ function bindEvents(): void {
     }
     if (target.closest("#syncNowBtn") && syncDraft) {
       readDraftInputsIntoSyncDraft();
-      const snapshotCfg = { ...syncDraft };
+      const snapshotSync = { ...syncDraft };
+      const snapshotMedia = mediaDraft ? { ...mediaDraft } : { ...state.mediaCfg };
       syncBusyMsg = "";
-      void persistSyncConfig(snapshotCfg).then(() => runCloudSync(false));
+      void Promise.all([persistMediaConfig(snapshotMedia), persistSyncConfig(snapshotSync)]).then(
+        () => runCloudSync(false),
+      );
       return;
     }
-    if (target.closest("#syncSaveBtn") && syncDraft) {
+    if (target.closest("#syncSaveBtn") && (syncDraft || mediaDraft)) {
       readDraftInputsIntoSyncDraft();
-      const snapshotCfg = { ...syncDraft };
+      const snapshotSync = syncDraft ? { ...syncDraft } : { ...state.syncCfg };
+      const snapshotMedia = mediaDraft ? { ...mediaDraft } : { ...state.mediaCfg };
+      const activeTab = syncModalTab;
       const zh = state.locale === "zh";
-      void persistSyncConfig(snapshotCfg).then(async () => {
-        closeSyncModal();
-        showToast(zh ? "同步配置已保存" : "Sync settings saved");
-        if (snapshotCfg.syncProvider !== "local" && isSyncConfigured(snapshotCfg)) {
-          await runCloudSync(false);
-        }
-      });
+      void persistMediaConfig(snapshotMedia)
+        .then(() => persistSyncConfig(snapshotSync))
+        .then(async () => {
+          closeSyncModal();
+          showToast(
+            activeTab === "media"
+              ? zh
+                ? "图床配置已保存"
+                : "Image host settings saved"
+              : zh
+                ? "同步配置已保存"
+                : "Sync settings saved",
+          );
+          if (
+            activeTab === "sync" &&
+            snapshotSync.syncProvider !== "local" &&
+            isSyncConfigured(snapshotSync, snapshotMedia)
+          ) {
+            await runCloudSync(false);
+          }
+        });
       return;
     }
 
@@ -5250,6 +6069,14 @@ function bindEvents(): void {
       return;
     }
 
+    // Copy / upload image public URL
+    const copyImgUrlBtn = target.closest<HTMLElement>("[data-copy-img-url]");
+    if (copyImgUrlBtn && copyImgUrlBtn.dataset.copyImgUrl) {
+      e.stopPropagation();
+      void copyImageUrlWithAutoUpload(copyImgUrlBtn.dataset.copyImgUrl);
+      return;
+    }
+
     // Delete single image (also strip inline markdown reference)
     const delImgBtn = target.closest<HTMLElement>("[data-del-img]");
     if (delImgBtn && delImgBtn.dataset.delImg) {
@@ -5283,6 +6110,12 @@ function bindEvents(): void {
     if (lbByIdEl && lbByIdEl.dataset.openLbId) {
       e.stopPropagation();
       void openLightboxById(lbByIdEl.dataset.openLbId);
+      return;
+    }
+    if (target.closest("#lbCopyUrl")) {
+      const found = state.selectedId ? findTaskWithPath(state.selectedId, state.tasks) : null;
+      const meta = found?.task.images[lbIndex];
+      if (meta) void copyImageUrlWithAutoUpload(meta.id);
       return;
     }
     if (target.closest("#lbPrev")) {
@@ -5420,7 +6253,7 @@ function bindEvents(): void {
   // Double-click notes preview to enter edit mode (ignore clicks on images)
   document.addEventListener("dblclick", (e) => {
     const target = e.target as HTMLElement;
-    if (target.closest("[data-open-lb-id]") || target.closest("[data-del-img]")) return;
+    if (target.closest("[data-open-lb-id]") || target.closest("[data-del-img]") || target.closest("[data-copy-img-url]")) return;
     if (target.closest("#detailNotesPreview")) {
       state.notesMode = "edit";
       renderDetail();
@@ -5435,6 +6268,21 @@ function bindEvents(): void {
   // Live text inputs
   document.addEventListener("input", (e) => {
     const el = e.target as HTMLInputElement | HTMLTextAreaElement;
+    if (
+      mediaDraft &&
+      (el.id === "s3EndpointInput" ||
+        el.id === "s3BucketInput" ||
+        el.id === "s3PublicBaseUrlInput" ||
+        el.id === "s3PrefixInput")
+    ) {
+      readDraftInputsIntoSyncDraft();
+      const previewEl = document.querySelector<HTMLElement>(".s3-url-preview");
+      if (previewEl) {
+        const prefix = state.locale === "zh" ? "链接示例：" : "Sample URL: ";
+        previewEl.textContent = `${prefix}${buildS3UrlPreview(mediaDraft)}`;
+      }
+      return;
+    }
     if (el.id === "searchInput") {
       state.search = el.value;
       captureActiveEditFromElement(el);
@@ -5511,6 +6359,13 @@ function bindEvents(): void {
       const parsed = coerceTimeInput(el.value);
       if (parsed !== null) setActiveTimeValue(parsed);
       else renderDatePopover();
+    } else if (el.id === "s3ForcePathStyleCheckbox" && mediaDraft) {
+      readDraftInputsIntoSyncDraft();
+      const previewEl = document.querySelector<HTMLElement>(".s3-url-preview");
+      if (previewEl) {
+        const prefix = state.locale === "zh" ? "链接示例：" : "Sample URL: ";
+        previewEl.textContent = `${prefix}${buildS3UrlPreview(mediaDraft)}`;
+      }
     }
   });
 
@@ -6040,13 +6895,28 @@ async function boot(): Promise<void> {
       syncAuto?: boolean;
       nutstoreUsername?: string;
       nutstorePassword?: string;
+      mediaProvider?: MediaProvider;
+      mediaUploadMode?: MediaUploadMode;
+      s3Preset?: S3Preset;
+      s3Endpoint?: string;
+      s3Region?: string;
+      s3Bucket?: string;
+      s3AccessKey?: string;
+      s3SecretKey?: string;
+      s3PublicBaseUrl?: string;
+      s3Prefix?: string;
+      s3ForcePathStyle?: boolean;
     }>();
     if (settings.defaultPriority === "high") state.qa.priority = 0;
     else if (settings.defaultPriority === "low") state.qa.priority = 2;
     else state.qa.priority = 1;
     if (typeof settings.showCompleted === "boolean") state.showCompleted = settings.showCompleted;
 
-    if (settings.syncProvider === "local" || settings.syncProvider === "nutstore") {
+    if (
+      settings.syncProvider === "local" ||
+      settings.syncProvider === "nutstore" ||
+      settings.syncProvider === "s3"
+    ) {
       state.syncCfg.syncProvider = settings.syncProvider;
     }
     if (typeof settings.syncAuto === "boolean") state.syncCfg.syncAuto = settings.syncAuto;
@@ -6055,6 +6925,26 @@ async function boot(): Promise<void> {
     }
     if (typeof settings.nutstorePassword === "string") {
       state.syncCfg.nutstorePassword = settings.nutstorePassword;
+    }
+
+    if (settings.mediaProvider === "none" || settings.mediaProvider === "s3") {
+      state.mediaCfg.mediaProvider = settings.mediaProvider;
+    }
+    if (settings.mediaUploadMode === "onDemand" || settings.mediaUploadMode === "auto") {
+      state.mediaCfg.mediaUploadMode = settings.mediaUploadMode;
+    }
+    if (settings.s3Preset && settings.s3Preset in S3_PRESETS) {
+      state.mediaCfg.s3Preset = settings.s3Preset;
+    }
+    if (typeof settings.s3Endpoint === "string") state.mediaCfg.s3Endpoint = settings.s3Endpoint;
+    if (typeof settings.s3Region === "string") state.mediaCfg.s3Region = settings.s3Region;
+    if (typeof settings.s3Bucket === "string") state.mediaCfg.s3Bucket = settings.s3Bucket;
+    if (typeof settings.s3AccessKey === "string") state.mediaCfg.s3AccessKey = settings.s3AccessKey;
+    if (typeof settings.s3SecretKey === "string") state.mediaCfg.s3SecretKey = settings.s3SecretKey;
+    if (typeof settings.s3PublicBaseUrl === "string") state.mediaCfg.s3PublicBaseUrl = settings.s3PublicBaseUrl;
+    if (typeof settings.s3Prefix === "string") state.mediaCfg.s3Prefix = settings.s3Prefix;
+    if (typeof settings.s3ForcePathStyle === "boolean") {
+      state.mediaCfg.s3ForcePathStyle = settings.s3ForcePathStyle;
     }
   } catch {
     // defaults apply

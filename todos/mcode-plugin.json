@@ -1,6 +1,6 @@
 {
   "id": "todos",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "displayName": {
     "zh": "待办事项",
     "en": "Todos"
@@ -85,7 +85,8 @@
       "default": "local",
       "options": [
         { "value": "local", "label": { "zh": "仅本地", "en": "Local only" } },
-        { "value": "nutstore", "label": { "zh": "坚果云 WebDAV", "en": "Nutstore WebDAV" } }
+        { "value": "nutstore", "label": { "zh": "坚果云 WebDAV", "en": "Nutstore WebDAV" } },
+        { "value": "s3", "label": { "zh": "S3 兼容对象存储", "en": "S3-compatible storage" } }
       ]
     },
     {
@@ -119,6 +120,131 @@
       "type": "string",
       "default": "",
       "sensitive": true
+    },
+    {
+      "key": "mediaProvider",
+      "title": {
+        "zh": "图床 / 对象存储",
+        "en": "Image host / Object storage"
+      },
+      "type": "select",
+      "default": "none",
+      "options": [
+        { "value": "none", "label": { "zh": "停用（仅本地）", "en": "Disabled (local only)" } },
+        { "value": "s3", "label": { "zh": "S3 兼容对象存储", "en": "S3-compatible storage" } }
+      ]
+    },
+    {
+      "key": "mediaUploadMode",
+      "title": {
+        "zh": "图床上传时机",
+        "en": "Image host upload mode"
+      },
+      "type": "select",
+      "default": "onDemand",
+      "options": [
+        { "value": "onDemand", "label": { "zh": "按需上传（推荐）", "en": "On demand (recommended)" } },
+        { "value": "auto", "label": { "zh": "添加图片时自动上传", "en": "Auto-upload on add" } }
+      ]
+    },
+    {
+      "key": "s3Preset",
+      "title": {
+        "zh": "S3 服务商预设",
+        "en": "S3 provider preset"
+      },
+      "type": "select",
+      "default": "r2",
+      "options": [
+        { "value": "r2", "label": { "zh": "Cloudflare R2", "en": "Cloudflare R2" } },
+        { "value": "oss", "label": { "zh": "阿里云 OSS", "en": "Aliyun OSS" } },
+        { "value": "cos", "label": { "zh": "腾讯云 COS", "en": "Tencent COS" } },
+        { "value": "kodo", "label": { "zh": "七牛 Kodo", "en": "Qiniu Kodo" } },
+        { "value": "minio", "label": { "zh": "MinIO", "en": "MinIO" } },
+        { "value": "custom", "label": { "zh": "自定义 S3", "en": "Custom S3" } }
+      ]
+    },
+    {
+      "key": "s3Endpoint",
+      "title": {
+        "zh": "S3 Endpoint",
+        "en": "S3 Endpoint"
+      },
+      "type": "string",
+      "default": ""
+    },
+    {
+      "key": "s3Region",
+      "title": {
+        "zh": "S3 Region",
+        "en": "S3 Region"
+      },
+      "type": "string",
+      "default": "auto"
+    },
+    {
+      "key": "s3Bucket",
+      "title": {
+        "zh": "S3 Bucket",
+        "en": "S3 Bucket"
+      },
+      "type": "string",
+      "default": ""
+    },
+    {
+      "key": "s3AccessKey",
+      "title": {
+        "zh": "S3 Access Key ID",
+        "en": "S3 Access Key ID"
+      },
+      "type": "string",
+      "default": "",
+      "sensitive": true
+    },
+    {
+      "key": "s3SecretKey",
+      "title": {
+        "zh": "S3 Secret Access Key",
+        "en": "S3 Secret Access Key"
+      },
+      "type": "string",
+      "default": "",
+      "sensitive": true
+    },
+    {
+      "key": "s3PublicBaseUrl",
+      "title": {
+        "zh": "公网访问域名（Public Base URL）",
+        "en": "Public Base URL"
+      },
+      "description": {
+        "zh": "用于生成给钉钉/Markdown 使用的直链前缀（如 https://img.example.com），留空则使用 Endpoint 默认地址",
+        "en": "CDN or public bucket domain used to build direct links (e.g. https://img.example.com)"
+      },
+      "type": "string",
+      "default": ""
+    },
+    {
+      "key": "s3Prefix",
+      "title": {
+        "zh": "对象存储路径前缀",
+        "en": "Object key prefix"
+      },
+      "type": "string",
+      "default": "mcode-todos"
+    },
+    {
+      "key": "s3ForcePathStyle",
+      "title": {
+        "zh": "使用 Path-Style 访问",
+        "en": "Use path-style addressing"
+      },
+      "description": {
+        "zh": "MinIO 或部分自建 S3 服务需要开启",
+        "en": "Enable for MinIO or self-hosted S3 endpoints"
+      },
+      "type": "boolean",
+      "default": false
     }
   ]
 }

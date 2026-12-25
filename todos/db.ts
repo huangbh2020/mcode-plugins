@@ -16,6 +16,9 @@ export interface ImageAttachmentMeta {
   sizeBytes: number;
   width?: number;
   height?: number;
+  url?: string;
+  storageKey?: string;
+  provider?: string;
   createdAt: number;
 }
 
